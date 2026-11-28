@@ -5,3 +5,6 @@
 - [02. Карта возможностей Adrenaline Bot](02-adrenaline-features.md)
 - [03. Каталог открытых проектов и реализаций протокола](03-projects.md)
 - [04. Источники и методика поиска](04-sources.md)
+- [10. Восемь источников о пакетном обмене Lineage II](10-packet-resources.md) — авторские публикации, Packet Scanner, два эксперимента с игровым клиентом, OOG для High Five, таблица Interlude и диссектор Wireshark.
+- [21. Что исходники L2J говорят о пакетном обмене](../client-reference/21-l2j-server.md) — оригинальный сервер, публичная ветка aCis и Mobius.
+- [22. Происхождение и схемы дополнительных семейств L2J](22-l2j-forks.md) — RUSaCis, Eternity, Master, Brasil и Frozen.

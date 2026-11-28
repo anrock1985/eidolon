@@ -1,7 +1,28 @@
-# Системные файлы macOS и Windows
+### IDE и редакторы ###
+.idea/
+*.iws
+*.iml
+*.ipr
+.vscode/
+
+### Локальная конфигурация и секреты ###
+.env
+.env.*
+!.env.example
+!.env.template
+*.properties.local
+/client-path.txt
+
+### Временные и системные файлы ###
+*.tmp
+*.swp
+*.swo
+*~
+*.log
+!docs/**/*.log
 .DS_Store
 Thumbs.db
 
-# Локальные сборки Go и Rust
+### Локальные сборки Go и Rust ###
 /ig/go/ig-go.exe
 /ig/rust/target/
