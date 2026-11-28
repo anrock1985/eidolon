@@ -1,0 +1,47 @@
+digraph StageOne {
+    graph [
+        bgcolor="white"
+        pad="0.22"
+        nodesep="0.52"
+        ranksep="0.38"
+    ]
+    node [
+        shape=box
+        style="rounded,filled"
+        fontname="Arial"
+        fontsize=14
+        fontcolor="#172d3d"
+        color="#82a3b7"
+        fillcolor="#f2f7fa"
+        margin="0.22,0.13"
+        penwidth=1.25
+    ]
+    edge [
+        color="#53778b"
+        arrowsize=0.72
+        penwidth=1.3
+    ]
+
+    stand [label="Один стенд Interlude на Windows\nСборка клиента, профиль, сценарии и записи"]
+    go [label="Система на Go\nОдна самостоятельная сборка"]
+    rust [label="Система на Rust\nОдна самостоятельная сборка"]
+    series [
+        label="Приёмка и замеры по очереди\nЗапуск A → восстановление стенда → запуск B"
+        fillcolor="#e5f2ed"
+        color="#548674"
+    ]
+    goReport [label="Отчёт Go\nЖивая сессия и повтор записи"]
+    rustReport [label="Отчёт Rust\nЖивая сессия и повтор записи"]
+    decision [
+        label="Решение о языках\nКорректность, отклик, CPU и память"
+        fillcolor="#e5f2ed"
+        color="#548674"
+    ]
+
+    { rank=same; go; rust }
+    { rank=same; goReport; rustReport }
+    stand -> {go rust}
+    {go rust} -> series
+    series -> {goReport rustReport}
+    {goReport rustReport} -> decision
+}

@@ -1,0 +1,13 @@
+self,0,0,0
+upsert,10,npc,2,0,0
+upsert,20,player,8,0,0
+upsert,30,item,7,0,0
+upsert,20,player,9,0,0
+self,7,0,0
+choose
+confirm,20
+remove,20
+choose
+confirm,10
+disconnect
+choose
