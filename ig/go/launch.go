@@ -26,20 +26,28 @@ func launchClient(settingsPath string) error {
 	if err != nil || !info.Mode().IsRegular() {
 		return fmt.Errorf("ERR-IG-003: исполняемый файл клиента недоступен")
 	}
+	pid, window, err := launchExecutable(clientPath)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("client_window_found pid=%d hwnd=0x%x\n", pid, window)
+	return nil
+}
+
+func launchExecutable(clientPath string) (int, uintptr, error) {
 	command := exec.Command(clientPath)
 	command.Dir = filepath.Dir(clientPath)
 	if err := command.Start(); err != nil {
-		return fmt.Errorf("ERR-IG-004: Windows не запустила процесс клиента: %w", err)
+		return 0, 0, fmt.Errorf("ERR-IG-004: Windows не запустила процесс клиента: %w", err)
 	}
 	pid := command.Process.Pid
 	window, err := waitForWindow(pid)
 	releaseError := command.Process.Release()
 	if err != nil {
-		return err
+		return pid, 0, err
 	}
 	if releaseError != nil {
-		return fmt.Errorf("ERR-IG-004: не удалось освободить дескриптор процесса: %w", releaseError)
+		return pid, window, fmt.Errorf("ERR-IG-004: не удалось освободить дескриптор процесса: %w", releaseError)
 	}
-	fmt.Printf("client_window_found pid=%d hwnd=0x%x\n", pid, window)
-	return nil
+	return pid, window, nil
 }

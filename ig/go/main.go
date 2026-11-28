@@ -25,7 +25,7 @@ func main() {
 		return
 	}
 	if len(os.Args) != 3 {
-		fmt.Fprintln(os.Stderr, "ERR-IG-001: укажите replay <запись>, replay-l2ex <кадры> или launch <файл настроек>")
+		fmt.Fprintln(os.Stderr, "ERR-IG-001: укажите replay <запись>, replay-l2ex <кадры>, launch <файл настроек> или ls-preflight <l2.exe>")
 		os.Exit(2)
 	}
 	var err error
@@ -36,6 +36,8 @@ func main() {
 		err = replay(os.Args[2], world.ReplayL2ex)
 	case "launch":
 		err = launchClient(os.Args[2])
+	case "ls-preflight":
+		err = runLSPreflight(os.Args[2])
 	default:
 		err = fmt.Errorf("ERR-IG-001: неизвестная команда")
 	}
