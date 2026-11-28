@@ -1,0 +1,24 @@
+digraph WpfPanel {
+    graph [bgcolor="white", pad=0.18, nodesep=0.45, ranksep=0.48, compound=true];
+    node [shape=box, style="rounded,filled", fontname="Helvetica", fontsize=13, margin="0.18,0.12", fillcolor="#edf4fa", color="#486882"];
+    edge [color="#486882", fontname="Helvetica", fontsize=11, arrowsize=0.72];
+    subgraph cluster_panel {
+        label="Внешнее приложение IG · процесс Client"; fontname="Helvetica"; fontsize=16; color="#7891a5"; style=rounded;
+        click [label="Оператор выбирает строку NPC"];
+        command [label="Команда модели представления\n→ WorldHandler → транспорт"];
+        receive [label="Транспорт → Dispatcher\n→ обработчик сущности"];
+        display [label="Коллекция AbnormalEffects\n→ строка во вкладке Buffs"];
+        {rank=same; click; display}
+        {rank=same; command; receive}
+        click -> command;
+        display -> receive [dir=back];
+    }
+    subgraph cluster_game {
+        label="Процесс игрового клиента · DLL бота"; labelloc=b; fontname="Helvetica"; fontsize=16; color="#7e9c86"; style=rounded;
+        request [label="Доставлен запрос выбора цели", fillcolor="#eaf4e9"];
+        observation [label="Опубликовано изменение эффекта", fillcolor="#eaf4e9"];
+        {rank=same; request; observation}
+    }
+    command -> request [label=" запрос по каналу"];
+    receive -> observation [dir=back, label=" событие по каналу"];
+}
