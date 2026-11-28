@@ -1,0 +1,7 @@
+# Системные файлы macOS и Windows
+.DS_Store
+Thumbs.db
+
+# Локальные сборки Go и Rust
+/ig/go/ig-go.exe
+/ig/rust/target/
