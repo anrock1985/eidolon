@@ -67,15 +67,18 @@ $timer.Add_Tick({
     $timer.Stop()
     try {
         if ($script:worker.ExitCode -eq 0) {
-            $status.Text = 'Окно клиента найдено. ' + $script:output.Result.Trim()
+            $status.Text = 'Окно клиента найдено. ' + [IO.File]::ReadAllText($script:stdoutPath, $utf8).Trim()
         } else {
-            $status.Text = $script:errors.Result.Trim()
+            $status.Text = [IO.File]::ReadAllText($script:stderrPath, $utf8).Trim()
             if (-not $status.Text) {
                 $status.Text = 'ERR-IG-004 — проверка запуска клиента завершилась с ошибкой.'
             }
         }
+    } catch {
+        $status.Text = "ERR-IG-004 - " + $_.Exception.Message
     } finally {
         $script:worker.Dispose()
+        Remove-Item -LiteralPath $script:stdoutPath, $script:stderrPath -ErrorAction SilentlyContinue
         $script:worker = $null
         $browse.Enabled = $true
         $run.Enabled = $true
@@ -87,21 +90,12 @@ $run.Add_Click({
         $status.Text = 'ERR-IG-003 — выберите существующий исполняемый файл клиента.'
         return
     }
-    $start = [Diagnostics.ProcessStartInfo]::new()
-    $start.FileName = $executable
-    $start.Arguments = 'launch "' + $settings + '"'
-    $start.UseShellExecute = $false
-    $start.CreateNoWindow = $true
-    $start.RedirectStandardOutput = $true
-    $start.RedirectStandardError = $true
-    $start.StandardOutputEncoding = $utf8
-    $start.StandardErrorEncoding = $utf8
-    $start.EnvironmentVariables.Remove('LINEAGE2_IG_EXE')
-    $start.EnvironmentVariables.Remove('LINEAGE2_IG_UI')
     try {
-        $script:worker = [Diagnostics.Process]::Start($start)
-        $script:output = $script:worker.StandardOutput.ReadToEndAsync()
-        $script:errors = $script:worker.StandardError.ReadToEndAsync()
+        $script:stdoutPath = [IO.Path]::GetTempFileName()
+        $script:stderrPath = [IO.Path]::GetTempFileName()
+        $script:worker = Start-Process -FilePath $executable -ArgumentList ('launch "' + $settings + '"') -WindowStyle Hidden -RedirectStandardOutput $script:stdoutPath -RedirectStandardError $script:stderrPath -PassThru
+        # Windows PowerShell теряет ExitCode после выхода процесса, если не удержать его дескриптор.
+        [void]$script:worker.Handle
         $browse.Enabled = $false
         $run.Enabled = $false
         $status.Text = 'Запускаем клиент и ждём его окно…'

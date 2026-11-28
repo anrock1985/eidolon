@@ -23,7 +23,9 @@ func showLauncher() error {
 	command := exec.Command(powershell, "-NoProfile", "-NonInteractive", "-STA", "-Command",
 		"& ([scriptblock]::Create($env:LINEAGE2_IG_UI))")
 	command.Env = append(os.Environ(), "LINEAGE2_IG_EXE="+executable, "LINEAGE2_IG_UI="+launcherScript)
-	command.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	// Скрываем консоль PowerShell, сохраняя видимость первого окна WinForms.
+	const createNoWindow = 0x08000000
+	command.SysProcAttr = &syscall.SysProcAttr{CreationFlags: createNoWindow}
 	if output, err := command.CombinedOutput(); err != nil {
 		return fmt.Errorf("ERR-IG-007: не удалось открыть окно IG: %w\n%s", err, output)
 	}
