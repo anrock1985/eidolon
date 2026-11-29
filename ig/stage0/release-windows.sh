@@ -214,9 +214,17 @@ if ($igExitCode -ne 0) {
 Write-Host "Passed. Report: $debugLog"
 EOF
 
-# 6. Копирование общих файлов и README
+# 6. Копирование общих файлов, генерация README и BUILD-INFO
 cp -- "$host_sources/run-matrix.ps1" "$bundle/run-matrix.ps1"
-# Копируем исправленный README (он будет сгенерирован ниже в bundle)
+
+{
+    printf 'version=%s\nhost_revision=%s\npreflight_revision=%s\n' \
+        "$version" "$host_revision" "$preflight_revision"
+    go version
+    rustc --version
+    "${STAGE0_CC:-x86_64-w64-mingw32-gcc}" -dumpfullversion
+} > "$bundle/BUILD-INFO.txt"
+
 cat > "$bundle/README.md" <<'EOF'
 # Стенд этапа 0 (Windows x64 / x86)
 
