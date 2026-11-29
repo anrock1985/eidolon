@@ -51,13 +51,13 @@ mkdir -p "$bundle/x86-injection/go" "$bundle/x86-injection/rust"
         go build -trimpath -buildmode=c-shared -o "$bundle/x86-injection/go/stage0_adapter_x86.dll" .
     GOOS=windows GOARCH=386 CGO_ENABLED=0 \
         go build -trimpath -o "$bundle/x86-injection/go/stage0-ig_x86.exe" ./ig
+    # Переименовываем заголовок, который Go кладет рядом с DLL
+    if [[ -f "$bundle/x86-injection/go/stage0_adapter_x86.h" ]]; then
+        mv "$bundle/x86-injection/go/stage0_adapter_x86.h" "$bundle/x86-injection/go/adapter.h"
+    fi
+    # Удаляем файл импорта, если он создался
+    rm -f "$bundle/x86-injection/go/stage0_adapter_x86.dll.a"
 )
-# Переносим сгенерированный заголовок
-if [[ -f "$host_sources/go/stage0_adapter_x86.h" ]]; then
-    mv "$host_sources/go/stage0_adapter_x86.h" "$bundle/x86-injection/go/adapter.h"
-elif [[ -f "$host_sources/go/stage0_adapter.h" ]]; then
-    mv "$host_sources/go/stage0_adapter.h" "$bundle/x86-injection/go/adapter.h"
-fi
 
 # Rust x86
 (
@@ -65,6 +65,8 @@ fi
     rustc --edition 2024 --target i686-pc-windows-gnu --crate-type cdylib \
         -C opt-level=3 -C panic=abort -C linker=i686-w64-mingw32-gcc \
         adapter.rs -o "$bundle/x86-injection/rust/stage0_adapter_x86.dll"
+    # Удаляем импорт-библиотеку MinGW, которая не нужна в релизе
+    rm -f "$bundle/x86-injection/rust/libstage0_adapter_x86.dll.a"
     rustc --edition 2024 --target i686-pc-windows-gnu \
         -C opt-level=3 -C linker=i686-w64-mingw32-gcc \
         ig.rs -o "$bundle/x86-injection/rust/stage0-ig_x86.exe"
