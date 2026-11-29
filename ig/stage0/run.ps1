@@ -11,6 +11,9 @@ $debugLog = Join-Path $root 'debug.log'
 $success = $false
 $hostProcess = $null
 $igProcess = $null
+$igStarted = $false
+$igStreams = @()
+$igCopies = @()
 $hostCpu = $null
 $hostPrivate = $null
 $igCpu = $null
@@ -43,16 +46,32 @@ try {
     $hostProcess = Start-Process -FilePath (Join-Path $PSScriptRoot 'stage0.exe') -WorkingDirectory $PSScriptRoot `
         -RedirectStandardOutput (Join-Path $root 'host.stdout.log') `
         -RedirectStandardError (Join-Path $root 'host.stderr.log') -PassThru
-    $igProcess = Start-Process -FilePath (Join-Path $PSScriptRoot 'stage0-ig.exe') -WorkingDirectory $PSScriptRoot `
-        -ArgumentList @($hostProcess.Id, $Samples, $mode) -RedirectStandardOutput (Join-Path $root 'ig.stdout.log') `
-        -RedirectStandardError (Join-Path $root 'ig.stderr.log') -NoNewWindow -PassThru
+    $igOutput = Join-Path $root 'ig.stdout.log'
+    foreach ($path in @($igOutput, (Join-Path $root 'ig.stderr.log'))) {
+        # Буфер размером в один байт позволяет читать диагностический вывод во время прогона.
+        $igStreams += [IO.FileStream]::new($path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write,
+            [IO.FileShare]::ReadWrite, 1, $true)
+    }
+    $igProcess = [Diagnostics.Process]::new()
+    $igProcess.StartInfo.FileName = Join-Path $PSScriptRoot 'stage0-ig.exe'
+    $igProcess.StartInfo.WorkingDirectory = $PSScriptRoot
+    $igProcess.StartInfo.Arguments = "$($hostProcess.Id) $Samples $mode"
+    $igProcess.StartInfo.UseShellExecute = $false
+    $igProcess.StartInfo.CreateNoWindow = $true
+    $igProcess.StartInfo.RedirectStandardOutput = $true
+    $igProcess.StartInfo.RedirectStandardError = $true
+    $igStarted = $igProcess.Start()
+    if (-not $igStarted) {
+        throw 'ERR-STAGE0-032 could not start IG'
+    }
+    $igCopies += $igProcess.StandardOutput.BaseStream.CopyToAsync($igStreams[0])
+    $igCopies += $igProcess.StandardError.BaseStream.CopyToAsync($igStreams[1])
     Write-DebugLine "phase=processes_started host_pid=$($hostProcess.Id) ig_pid=$($igProcess.Id) elapsed_ms=$($timer.ElapsedMilliseconds)"
     $timeout = 30000 + 100 * $Samples
     if ($Watch) {
         $readyDeadline = $timer.ElapsedMilliseconds + $timeout
-        $igOutput = Join-Path $root 'ig.stdout.log'
         while (-not $igProcess.HasExited -and $timer.ElapsedMilliseconds -lt $readyDeadline) {
-            if (Select-String -LiteralPath $igOutput -Pattern 'phase=watch_ready' -Quiet) {
+            if ((Get-Content -LiteralPath $igOutput -Raw) -match 'phase=watch_ready') {
                 Write-Host 'Confirm Marker 731 in the host window, then minimize and restore it.'
                 break
             }
@@ -63,9 +82,13 @@ try {
     if (-not $igProcess.WaitForExit($timeout)) {
         throw 'ERR-STAGE0-030 timed out waiting for IG'
     }
-    Write-DebugLine "phase=ig_exited exit=$($igProcess.ExitCode) elapsed_ms=$($timer.ElapsedMilliseconds)"
-    if ($igProcess.ExitCode -ne 0) {
-        throw 'ERR-STAGE0-031 IG exited with an error'
+    $igExitCode = $igProcess.ExitCode
+    if ($null -eq $igExitCode) {
+        throw 'ERR-STAGE0-032 IG exit code unavailable'
+    }
+    Write-DebugLine "phase=ig_exited exit=$igExitCode elapsed_ms=$($timer.ElapsedMilliseconds)"
+    if ($igExitCode -ne 0) {
+        throw "ERR-STAGE0-031 IG exited with code $igExitCode"
     }
     $success = $true
 } catch {
@@ -82,21 +105,44 @@ try {
             Write-DebugLine "phase=host_metrics_unavailable error=$($_.Exception.Message)"
         }
     }
-    if ($null -ne $igProcess) {
+    if ($igStarted) {
         try {
             $igCpu = $igProcess.TotalProcessorTime.TotalMilliseconds
             $igPeak = $igProcess.PeakWorkingSet64
-            Write-DebugLine "ig_cpu_ms=$igCpu ig_peak_working_set_bytes=$igPeak"
+            Write-DebugLine "ig_cpu_ms=$igCpu"
+            if ($null -eq $igPeak) {
+                Write-DebugLine 'phase=ig_peak_memory_unavailable'
+            } else {
+                Write-DebugLine "ig_peak_working_set_bytes=$igPeak"
+            }
         } catch {
             Write-DebugLine "phase=ig_metrics_unavailable error=$($_.Exception.Message)"
         }
     }
-    foreach ($entry in @(@{Process = $igProcess; Close = $false}, @{Process = $hostProcess; Close = $true})) {
+    $startedIg = if ($igStarted) { $igProcess } else { $null }
+    foreach ($entry in @(@{Process = $startedIg; Close = $false}, @{Process = $hostProcess; Close = $true})) {
         try {
             Stop-RunProcess $entry.Process $entry.Close
         } catch {
             $success = $false
             Write-DebugLine "phase=cleanup_failed error=$($_.Exception.Message)"
+        }
+    }
+    try {
+        foreach ($copy in $igCopies) {
+            if (-not $copy.Wait(3000)) {
+                throw 'Timed out waiting for IG output'
+            }
+        }
+    } catch {
+        $success = $false
+        Write-DebugLine "phase=log_copy_failed error=$($_.Exception.Message)"
+    } finally {
+        foreach ($stream in $igStreams) {
+            $stream.Dispose()
+        }
+        if ($null -ne $igProcess) {
+            $igProcess.Dispose()
         }
     }
     $igOutput = Join-Path $root 'ig.stdout.log'

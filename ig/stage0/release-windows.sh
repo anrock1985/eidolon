@@ -163,7 +163,7 @@ EOF
 
 i686-w64-mingw32-gcc -O2 -s "$staging/injector.c" -o "$bundle/x86-injection/stage0-injector.exe"
 
-# 5. Генерация скрипта запуска для инжектора
+# 5. Генерация скрипта запуска для инжектора с логированием
 cat > "$bundle/x86-injection/run-inject.ps1" <<'EOF'
 param(
     [Parameter(Mandatory=$true)][int]$TargetPid,
@@ -176,24 +176,139 @@ $igPath = Join-Path $PSScriptRoot "$Lang\stage0-ig_x86.exe"
 
 if (-not (Test-Path $dllPath)) { throw "DLL not found: $dllPath" }
 
+$runId = [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffZ') + '-' + [Guid]::NewGuid().ToString('N').Substring(0, 8)
+$logDir = Join-Path $PSScriptRoot "runs\$runId"
+New-Item -ItemType Directory -Path $logDir -Force | Out-Null
+$debugLog = Join-Path $logDir "debug.log"
+
+function Write-DebugLine([string]$Line) {
+    Add-Content -LiteralPath $debugLog -Value $Line -Encoding UTF8
+}
+
+Write-DebugLine "run=$runId target_pid=$TargetPid lang=$Lang"
+
 Write-Host "Injecting $dllPath into PID $TargetPid..."
-& $injector $TargetPid $dllPath
-if ($LASTEXITCODE -ne 0) { throw "Injection failed" }
+$injectResult = & $injector $TargetPid $dllPath 2>&1 | Out-String
+$injectExitCode = $LASTEXITCODE
+Write-DebugLine "injector_exit=$injectExitCode"
+Write-DebugLine "injector_output:"
+Write-DebugLine $injectResult
+
+if ($injectExitCode -ne 0) {
+    Write-Warning "Injection failed. See log: $debugLog"
+    exit 1
+}
 
 Write-Host "Starting IG..."
-& $igPath $TargetPid 100 auto
+$igResult = & $igPath $TargetPid 100 auto 2>&1 | Out-String
+$igExitCode = $LASTEXITCODE
+Write-DebugLine "ig_exit=$igExitCode"
+Write-DebugLine "ig_output:"
+Write-DebugLine $igResult
+
+if ($igExitCode -ne 0) {
+    Write-Warning "IG failed. See log: $debugLog"
+    exit 1
+}
+
+Write-Host "Passed. Report: $debugLog"
 EOF
 
-# 6. Копирование общих файлов
+# 6. Копирование общих файлов и README
 cp -- "$host_sources/run-matrix.ps1" "$bundle/run-matrix.ps1"
-cp -- "$host_sources/README.md" "$bundle/README.md"
-{
-    printf 'version=%s\nhost_revision=%s\npreflight_revision=%s\n' \
-        "$version" "$host_revision" "$preflight_revision"
-    go version
-    rustc --version
-    "${STAGE0_CC:-x86_64-w64-mingw32-gcc}" -dumpfullversion
-} > "$bundle/BUILD-INFO.txt"
+# Копируем исправленный README (он будет сгенерирован ниже в bundle)
+cat > "$bundle/README.md" <<'EOF'
+# Стенд этапа 0 (Windows x64 / x86)
+
+Этот архив содержит скомпилированные бинарники для проверки этапа 0. Он разделен на две независимые части:
+1. **Стендовый режим (x64)** — тестирование на собственном C-хосте.
+2. **Режим внедрения (x86)** — тестирование на реальном `l2.exe`.
+
+## Важно перед запуском
+
+Скрипты `.ps1` могут быть заблокированы политикой Windows. Запускайте их из PowerShell с флагом `-ExecutionPolicy Bypass`:
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File <имя_скрипта.ps1>
+```
+
+---
+
+## Часть 1: Стендовый режим (x64)
+
+В папках `go\import`, `go\runtime`, `rust\import`, `rust\runtime` находятся готовые тестовые хосты.
+
+### Шаг 1.1: Одиночный прогон
+Откройте PowerShell в корне архива и запустите один автоматический тест (Go, загрузка при старте):
+```powershell
+.\go\import\run.ps1 -Samples 100
+```
+*Что должно быть:* скрипт завершится без ошибок, в консоли появится `Report: ...debug.log`.
+
+### Шаг 1.2: Тест с ручным событием окна
+Запустите тест с флагом `-Watch`:
+```powershell
+.\go\import\run.ps1 -Samples 100 -Watch
+```
+*Что делать:* Дождитесь приглашения в консоли. Откройте тестовое окно, проверьте надпись **Marker 731**, затем сверните и восстановите окно.
+*Что должно быть:* В консоли появятся события `window_state`, после чего тест завершится успешно.
+
+### Шаг 1.3: Матрица (полный прогон)
+Для проверки всех четырех вариантов (Go/Rust, import/runtime) в правильной последовательности:
+```powershell
+.\run-matrix.ps1 -Samples 100
+```
+*Что должно быть:* 16 запусков, в конце `Failed runs: 0`.
+*Где логи:* Каждый запуск создает папку `runs\<ID>` внутри папки варианта (например, `go\import\runs\...`). Внутри лежит `debug.log` с результатами.
+
+---
+
+## Часть 2: Режим внедрения в l2.exe (x86)
+
+В папке `x86-injection` находятся DLL и IG, собранные под 32-битную архитектуру.
+
+### Шаг 2.1: Запуск игры
+Запустите ваш локальный `l2.exe` обычным способом и дождитесь появления окна.
+
+### Шаг 2.2: Получение PID
+Узнайте PID процесса игры:
+```powershell
+tasklist | findstr l2.exe
+```
+*(Предположим, PID = 12345).*
+
+### Шаг 2.3: Внедрение
+Перейдите в папку `x86-injection` и запустите скрипт внедрения:
+```powershell
+cd .\x86-injection\
+.\run-inject.ps1 -TargetPid 12345 -Lang go
+```
+Для проверки Rust-реализации выполните то же самое с `-Lang rust`.
+
+*Что должно быть:* Скрипт внедрит DLL, запустит IG, выполнит обмен данными и запишет лог.
+*Где логи:* Папка `x86-injection\runs\<ID>\debug.log`. Скрипт выведет путь к файлу в консоль.
+
+---
+
+## Что проверить в логах (`debug.log`)
+
+Откройте любой созданный `debug.log`:
+
+1. **Успешный результат:** В самом низу файла должно быть `result=True` (для матрицы) или `ig_exit=0` (для внедрения).
+2. **Тестовые отказы (это норма!):** В логе IG должны присутствовать строки:
+   - `operation=1 id=20012 value=12` (несовместимая версия)
+   - `operation=99 id=20013 value=13` (неизвестная операция)
+   Эти ошибки подтверждают, что защита от некорректных пакетов работает.
+3. **RTT (время реакции):** Строки `operation=3` содержат `rtt_us=...`. В норме они не должны быть гигантскими.
+4. **События окна:** В режиме `-Watch` должны быть записи `ig event=window_state minimized=1` и `minimized=0`.
+
+## Что делать, если что-то упало
+
+Если `run.ps1` выдал ошибку `ERR-STAGE0-031`:
+1. Откройте `debug.log`.
+2. Проверьте, есть ли в конце `ig phase=passed`.
+3. Если есть, значит, это ложное срабатывание старой версии скрипта (исправлено в этой сборке).
+4. Если `ig phase=passed` нет, пришлите `debug.log` и логи `host.stdout.log` из той же папки.
+EOF
 
 # 7. Упаковка и проверка
 python3 - "$bundle" "$staging/$archive" <<'PY'
