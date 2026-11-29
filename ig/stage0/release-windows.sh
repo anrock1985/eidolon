@@ -16,309 +16,445 @@ if [[ -e "$destination/$archive" || -e "$destination/SHA256SUMS" ]]; then
     exit 2
 fi
 
-host_revision=$(git -C "$source_dir" rev-parse HEAD)
-preflight_revision=$(git -C "$source_dir" rev-parse HEAD)
+# Комплект собирается из рабочего дерева: незакоммиченные изменения должны
+# попадать в артефакты. Ревизия и состояние дерева фиксируются в BUILD-INFO.
+source_revision=$(git -C "$repo" rev-parse HEAD)
+if [[ -n $(git -C "$repo" status --porcelain) ]]; then
+    source_state=dirty
+else
+    source_state=clean
+fi
 
 staging=$(mktemp -d)
 trap 'rm -rf -- "$staging"' EXIT
-mkdir -- "$staging/sources" "$staging/bundle"
-
-# Извлекаем исходники
-git -C "$repo" archive "$host_revision" ig/stage0 | tar -xf - -C "$staging/sources"
-git -C "$repo" archive "$preflight_revision" ig/go | tar -xf - -C "$staging/sources"
-host_sources="$staging/sources/ig/stage0"
 bundle="$staging/bundle"
+mkdir -- "$bundle"
 
 # 1. Сборка x64 для стенда (import/runtime)
-bash "$host_sources/build-go.sh" "$bundle/go"
-bash "$host_sources/build-rust.sh" "$bundle/rust"
+bash "$source_dir/build-go.sh" "$bundle/go"
+bash "$source_dir/build-rust.sh" "$bundle/rust"
 
 # 2. Сборка LS-Preflight.exe (x64)
 (
-    cd -- "$staging/sources/ig/go"
+    cd -- "$repo/ig/go"
     GOOS=windows GOARCH=amd64 CGO_ENABLED=0 \
         go build -trimpath -o "$bundle/LS-Preflight.exe" .
 )
 
 # 3. Сборка x86 для внедрения в l2.exe
 mkdir -p "$bundle/x86-injection/go" "$bundle/x86-injection/rust"
+cc32=${STAGE0_CC32:-i686-w64-mingw32-gcc}
 
 # Go x86
 (
-    cd -- "$host_sources/go"
-    GOOS=windows GOARCH=386 CGO_ENABLED=1 CC=i686-w64-mingw32-gcc \
-        go build -trimpath -buildmode=c-shared -o "$bundle/x86-injection/go/stage0_adapter_x86.dll" .
+    cd -- "$source_dir/go"
+    GOOS=windows GOARCH=386 CGO_ENABLED=1 CC="$cc32" \
+        go build -trimpath -buildmode=c-shared -o "$bundle/x86-injection/go/stage0_adapter_go_x86.dll" .
     GOOS=windows GOARCH=386 CGO_ENABLED=0 \
         go build -trimpath -o "$bundle/x86-injection/go/stage0-ig_x86.exe" ./ig
-    if [[ -f "$bundle/x86-injection/go/stage0_adapter_x86.h" ]]; then
-        mv "$bundle/x86-injection/go/stage0_adapter_x86.h" "$bundle/x86-injection/go/adapter.h"
+    if [[ -f "$bundle/x86-injection/go/stage0_adapter_go_x86.h" ]]; then
+        mv "$bundle/x86-injection/go/stage0_adapter_go_x86.h" "$bundle/x86-injection/go/adapter.h"
     fi
-    rm -f "$bundle/x86-injection/go/stage0_adapter_x86.dll.a"
+    rm -f "$bundle/x86-injection/go/stage0_adapter_go_x86.dll.a"
 )
 
-# Rust x86
+# Rust x86. Для i686-pc-windows-gnu компоновщик mingw требует заглушку
+# _Unwind_Resume, иначе сборка падает на неразрешённом символе.
+cat > "$staging/unwind_stub.c" <<'EOF'
+#include <stdlib.h>
+void _Unwind_Resume(void *exception) { (void)exception; abort(); }
+EOF
+"$cc32" -c -O2 "$staging/unwind_stub.c" -o "$staging/unwind_stub.o"
 (
-    cd -- "$host_sources/rust"
+    cd -- "$source_dir/rust"
     rustc --edition 2024 --target i686-pc-windows-gnu --crate-type cdylib \
-        -C opt-level=3 -C panic=abort -C linker=i686-w64-mingw32-gcc \
-        adapter.rs -o "$bundle/x86-injection/rust/stage0_adapter_x86.dll"
-    rm -f "$bundle/x86-injection/rust/libstage0_adapter_x86.dll.a"
+        -C opt-level=3 -C panic=abort -C linker="$cc32" \
+        -C link-arg="$staging/unwind_stub.o" \
+        adapter.rs -o "$bundle/x86-injection/rust/stage0_adapter_rust_x86.dll"
+    rm -f "$bundle/x86-injection/rust/libstage0_adapter_rust_x86.dll.a"
     rustc --edition 2024 --target i686-pc-windows-gnu \
-        -C opt-level=3 -C linker=i686-w64-mingw32-gcc \
+        -C opt-level=3 -C panic=abort -C linker="$cc32" \
+        -C link-arg="$staging/unwind_stub.o" \
         ig.rs -o "$bundle/x86-injection/rust/stage0-ig_x86.exe"
 )
 
 # 4. Сборка инжектора (x86)
 cat > "$staging/injector.c" <<'EOF'
+#define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <tlhelp32.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <wchar.h>
 
-typedef struct { DWORD pid; HWND hwnd; } EnumData;
+typedef struct {
+    DWORD pid;
+    HWND hwnd;
+    long long best_area;
+} EnumData;
 
-BOOL CALLBACK EnumWindowsProc(HWND hwnd, LPARAM lParam) {
-    EnumData* data = (EnumData*)lParam;
+static BOOL CALLBACK EnumWindowsProc(HWND hwnd, LPARAM lParam)
+{
+    EnumData *data = (EnumData *)lParam;
     DWORD pid;
     GetWindowThreadProcessId(hwnd, &pid);
-    if (pid == data->pid && IsWindowVisible(hwnd)) {
-        char title[256];
-        GetWindowTextA(hwnd, title, sizeof(title));
-        if (strlen(title) > 0) {
-            data->hwnd = hwnd;
-            return FALSE;
-        }
+    if (pid != data->pid || !IsWindowVisible(hwnd)) {
+        return TRUE;
+    }
+    wchar_t title[512];
+    if (GetWindowTextW(hwnd, title, ARRAYSIZE(title)) == 0) {
+        return TRUE;
+    }
+    RECT rect;
+    if (!GetWindowRect(hwnd, &rect)) {
+        return TRUE;
+    }
+    const long long area = (long long)(rect.right - rect.left) * (rect.bottom - rect.top);
+    if (area > data->best_area) {
+        data->best_area = area;
+        data->hwnd = hwnd;
     }
     return TRUE;
 }
 
-int main(int argc, char** argv) {
+static void print_utf8(const wchar_t *text)
+{
+    char buffer[1024];
+    const int size = WideCharToMultiByte(CP_UTF8, 0, text, -1, buffer, sizeof(buffer), NULL, NULL);
+    if (size > 0) {
+        printf("%s", buffer);
+    }
+}
+
+static BOOL is_64bit_os(void)
+{
+    SYSTEM_INFO info;
+    GetNativeSystemInfo(&info);
+    return info.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_AMD64
+        || info.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_ARM64;
+}
+
+static const char *process_architecture(HANDLE process)
+{
+    BOOL wow64 = FALSE;
+    if (!IsWow64Process(process, &wow64)) {
+        return "unknown";
+    }
+    if (wow64) {
+        return "x86";
+    }
+    return is_64bit_os() ? "x64" : "x86";
+}
+
+static BOOL find_remote_adapter(
+    DWORD pid,
+    const wchar_t *target_name,
+    DWORD *same_base,
+    wchar_t *conflict_name,
+    size_t conflict_cap)
+{
+    *same_base = 0;
+    conflict_name[0] = L'\0';
+    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid);
+    if (snapshot == INVALID_HANDLE_VALUE) {
+        return FALSE;
+    }
+    MODULEENTRY32W entry;
+    entry.dwSize = sizeof(entry);
+    if (Module32FirstW(snapshot, &entry)) {
+        do {
+            if (_wcsicmp(entry.szModule, target_name) == 0) {
+                *same_base = (DWORD)(uintptr_t)entry.modBaseAddr;
+            } else if (_wcsnicmp(entry.szModule, L"stage0_adapter", 14) == 0) {
+                wcsncpy(conflict_name, entry.szModule, conflict_cap - 1);
+                conflict_name[conflict_cap - 1] = L'\0';
+            }
+        } while (Module32NextW(snapshot, &entry));
+    }
+    CloseHandle(snapshot);
+    return TRUE;
+}
+
+int wmain(int argc, wchar_t **argv)
+{
     if (argc != 3) {
-        printf("Usage: %s <PID> <DLL_PATH>\n", argv[0]);
+        printf("Usage: stage0-injector.exe <PID> <DLL_PATH>\n");
+        return 2;
+    }
+    wchar_t *end = NULL;
+    const DWORD pid = wcstoul(argv[1], &end, 10);
+    if (pid == 0 || end == argv[1] || *end != L'\0') {
+        printf("Invalid PID\n");
+        return 2;
+    }
+    wchar_t abs_path[MAX_PATH];
+    if (GetFullPathNameW(argv[2], MAX_PATH, abs_path, NULL) == 0) {
+        printf("GetFullPathNameW failed: %lu\n", GetLastError());
         return 1;
     }
-    DWORD pid = strtoul(argv[1], NULL, 10);
-    const char* dllPath = argv[2];
-    char absPath[MAX_PATH];
-    GetFullPathNameA(dllPath, MAX_PATH, absPath, NULL);
 
-    HANDLE hProc = OpenProcess(PROCESS_ALL_ACCESS, FALSE, pid);
-    if (!hProc) { printf("OpenProcess failed: %lu\n", GetLastError()); return 1; }
-
-    size_t dllPathLen = strlen(absPath) + 1;
-    LPVOID remoteDllPath = VirtualAllocEx(hProc, NULL, dllPathLen, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    if (!remoteDllPath) { printf("VirtualAllocEx failed: %lu\n", GetLastError()); return 1; }
-    if (!WriteProcessMemory(hProc, remoteDllPath, absPath, dllPathLen, NULL)) {
-        printf("WriteProcessMemory failed: %lu\n", GetLastError()); return 1;
+    const DWORD access = PROCESS_CREATE_THREAD | PROCESS_QUERY_INFORMATION
+        | PROCESS_VM_OPERATION | PROCESS_VM_WRITE | PROCESS_VM_READ;
+    HANDLE process = OpenProcess(access, FALSE, pid);
+    if (process == NULL) {
+        printf("OpenProcess failed: %lu (run PowerShell as administrator)\n", GetLastError());
+        return 1;
+    }
+    const char *arch = process_architecture(process);
+    printf("target_pid=%lu architecture=%s dll=", pid, arch);
+    print_utf8(abs_path);
+    printf("\n");
+    if (strcmp(arch, "x86") != 0) {
+        printf("Target process is not 32-bit; x86 injection refused\n");
+        CloseHandle(process);
+        return 3;
     }
 
-    HMODULE hKernel32 = GetModuleHandleA("kernel32.dll");
-    LPTHREAD_START_ROUTINE loadLibrary = (LPTHREAD_START_ROUTINE)GetProcAddress(hKernel32, "LoadLibraryA");
-    HANDLE hThread = CreateRemoteThread(hProc, NULL, 0, loadLibrary, remoteDllPath, 0, NULL);
-    if (!hThread) { printf("CreateRemoteThread (LoadLibrary) failed: %lu\n", GetLastError()); return 1; }
-    WaitForSingleObject(hThread, INFINITE);
-    CloseHandle(hThread);
+    const wchar_t *dll_name = wcsrchr(abs_path, L'\\');
+    dll_name = dll_name == NULL ? abs_path : dll_name + 1;
 
-    EnumData data = { pid, NULL };
-    for (int i = 0; i < 50 && !data.hwnd; ++i) {
-        EnumWindows(EnumWindowsProc, (LPARAM)&data);
-        if (!data.hwnd) Sleep(100);
-    }
-    if (!data.hwnd) { printf("Window not found\n"); return 1; }
-
-    HMODULE localMod = LoadLibraryA(absPath);
-    if (!localMod) { printf("Local LoadLibrary failed\n"); return 1; }
-    FARPROC localInit = GetProcAddress(localMod, "Stage0Init");
-    if (!localInit) { printf("Stage0Init not found locally\n"); return 1; }
-    DWORD initRva = (DWORD)localInit - (DWORD)localMod;
-
-    DWORD remoteBase = 0;
-    HANDLE hSnap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, pid);
-    if (hSnap != INVALID_HANDLE_VALUE) {
-        MODULEENTRY32 me32;
-        me32.dwSize = sizeof(MODULEENTRY32);
-        if (Module32First(hSnap, &me32)) {
-            do {
-                if (_stricmp(me32.szModule, "stage0_adapter_x86.dll") == 0) {
-                    remoteBase = (DWORD)me32.modBaseAddr;
-                    break;
-                }
-            } while (Module32Next(hSnap, &me32));
+    DWORD remote_base = 0;
+    wchar_t conflict_name[MAX_MODULE_NAME32 + 1];
+    if (find_remote_adapter(pid, dll_name, &remote_base, conflict_name, ARRAYSIZE(conflict_name))) {
+        if (conflict_name[0] != L'\0') {
+            printf("ERR-STAGE0-070 conflicting adapter already loaded: ");
+            print_utf8(conflict_name);
+            printf(" (restart target process before switching adapter language)\n");
+            CloseHandle(process);
+            return 4;
         }
-        CloseHandle(hSnap);
     }
-    if (!remoteBase) { printf("Remote DLL module not found\n"); return 1; }
 
-    DWORD remoteInit = remoteBase + initRva;
-    HANDLE hThread2 = CreateRemoteThread(hProc, NULL, 0, (LPTHREAD_START_ROUTINE)remoteInit, (LPVOID)(uintptr_t)data.hwnd, 0, NULL);
-    if (!hThread2) { printf("CreateRemoteThread (Stage0Init) failed: %lu\n", GetLastError()); return 1; }
-    WaitForSingleObject(hThread2, INFINITE);
-    CloseHandle(hThread2);
+    if (remote_base != 0) {
+        printf("adapter_already_loaded=1 base=0x%08lx\n", remote_base);
+    } else {
+        const size_t path_bytes = (wcslen(abs_path) + 1) * sizeof(wchar_t);
+        void *remote_path = VirtualAllocEx(process, NULL, path_bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        if (remote_path == NULL) {
+            printf("VirtualAllocEx failed: %lu\n", GetLastError());
+            CloseHandle(process);
+            return 1;
+        }
+        if (!WriteProcessMemory(process, remote_path, abs_path, path_bytes, NULL)) {
+            printf("WriteProcessMemory failed: %lu\n", GetLastError());
+            VirtualFreeEx(process, remote_path, 0, MEM_RELEASE);
+            CloseHandle(process);
+            return 1;
+        }
 
-    printf("Injection successful\n");
+        HMODULE kernel32 = GetModuleHandleW(L"kernel32.dll");
+        LPTHREAD_START_ROUTINE load_library =
+            (LPTHREAD_START_ROUTINE)GetProcAddress(kernel32, "LoadLibraryW");
+        HANDLE thread = CreateRemoteThread(process, NULL, 0, load_library, remote_path, 0, NULL);
+        if (thread == NULL) {
+            printf("CreateRemoteThread (LoadLibraryW) failed: %lu\n", GetLastError());
+            VirtualFreeEx(process, remote_path, 0, MEM_RELEASE);
+            CloseHandle(process);
+            return 1;
+        }
+        const DWORD wait_rc = WaitForSingleObject(thread, 15000);
+        DWORD remote_module = 0;
+        GetExitCodeThread(thread, &remote_module);
+        CloseHandle(thread);
+        VirtualFreeEx(process, remote_path, 0, MEM_RELEASE);
+        if (wait_rc != WAIT_OBJECT_0) {
+            printf("LoadLibraryW thread wait failed: %lu\n", wait_rc);
+            CloseHandle(process);
+            return 1;
+        }
+        if (remote_module == 0) {
+            printf("Remote LoadLibraryW returned NULL\n");
+            CloseHandle(process);
+            return 1;
+        }
+        remote_base = remote_module;
+    }
+
+    EnumData window = {pid, NULL, 0};
+    for (int attempt = 0; attempt < 50 && window.hwnd == NULL; ++attempt) {
+        EnumWindows(EnumWindowsProc, (LPARAM)&window);
+        if (window.hwnd == NULL) {
+            Sleep(100);
+        }
+    }
+    if (window.hwnd == NULL) {
+        printf("Window not found\n");
+        CloseHandle(process);
+        return 1;
+    }
+    wchar_t title[512];
+    GetWindowTextW(window.hwnd, title, ARRAYSIZE(title));
+    printf("window hwnd=%p title=", (void *)window.hwnd);
+    print_utf8(title);
+    printf("\n");
+
+    // DONT_RESOLVE_DLL_REFERENCES позволяет вычислить RVA экспорта без
+    // запуска DllMain Go/Rust рантайма внутри самого инжектора.
+    HMODULE local_module = LoadLibraryExW(abs_path, NULL, DONT_RESOLVE_DLL_REFERENCES);
+    if (local_module == NULL) {
+        printf("Local LoadLibraryExW failed: %lu\n", GetLastError());
+        CloseHandle(process);
+        return 1;
+    }
+    FARPROC local_init = GetProcAddress(local_module, "Stage0Init");
+    if (local_init == NULL) {
+        printf("Stage0Init not found locally\n");
+        FreeLibrary(local_module);
+        CloseHandle(process);
+        return 1;
+    }
+    const DWORD init_rva = (DWORD)((BYTE *)local_init - (BYTE *)local_module);
+    FreeLibrary(local_module);
+
+    if (remote_base == 0) {
+        find_remote_adapter(pid, dll_name, &remote_base, conflict_name, ARRAYSIZE(conflict_name));
+    }
+    if (remote_base == 0) {
+        printf("Remote DLL module not found: ");
+        print_utf8(dll_name);
+        printf("\n");
+        CloseHandle(process);
+        return 1;
+    }
+
+    const DWORD remote_init = remote_base + init_rva;
+    HANDLE init_thread = CreateRemoteThread(process, NULL, 0,
+        (LPTHREAD_START_ROUTINE)(uintptr_t)remote_init, (LPVOID)(uintptr_t)window.hwnd, 0, NULL);
+    if (init_thread == NULL) {
+        printf("CreateRemoteThread (Stage0Init) failed: %lu\n", GetLastError());
+        CloseHandle(process);
+        return 1;
+    }
+    const DWORD init_wait = WaitForSingleObject(init_thread, 15000);
+    DWORD init_exit = 0;
+    GetExitCodeThread(init_thread, &init_exit);
+    CloseHandle(init_thread);
+    if (init_wait != WAIT_OBJECT_0 || init_exit != 0) {
+        printf("Stage0Init failed wait=%lu exit=%lu\n", init_wait, init_exit);
+        CloseHandle(process);
+        return 1;
+    }
+
+    printf("Injection successful pid=%lu hwnd=%p base=0x%08lx\n", pid, (void *)window.hwnd, remote_base);
+    CloseHandle(process);
     return 0;
 }
 EOF
 
-i686-w64-mingw32-gcc -O2 -s "$staging/injector.c" -o "$bundle/x86-injection/stage0-injector.exe"
+"$cc32" -O2 -s -municode "$staging/injector.c" -o "$bundle/x86-injection/stage0-injector.exe"
+cp -- "$source_dir/run-inject.ps1" "$bundle/x86-injection/run-inject.ps1"
 
-# 5. Генерация скрипта запуска для инжектора с логированием
-cat > "$bundle/x86-injection/run-inject.ps1" <<'EOF'
-param(
-    [Parameter(Mandatory=$true)][int]$TargetPid,
-    [ValidateSet("go", "rust")][string]$Lang = "go"
-)
-$ErrorActionPreference = 'Stop'
-$injector = Join-Path $PSScriptRoot "stage0-injector.exe"
-$dllPath = Join-Path $PSScriptRoot "$Lang\stage0_adapter_x86.dll"
-$igPath = Join-Path $PSScriptRoot "$Lang\stage0-ig_x86.exe"
-
-if (-not (Test-Path $dllPath)) { throw "DLL not found: $dllPath" }
-
-$runId = [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffZ') + '-' + [Guid]::NewGuid().ToString('N').Substring(0, 8)
-$logDir = Join-Path $PSScriptRoot "runs\$runId"
-New-Item -ItemType Directory -Path $logDir -Force | Out-Null
-$debugLog = Join-Path $logDir "debug.log"
-
-function Write-DebugLine([string]$Line) {
-    Add-Content -LiteralPath $debugLog -Value $Line -Encoding UTF8
-}
-
-Write-DebugLine "run=$runId target_pid=$TargetPid lang=$Lang"
-
-Write-Host "Injecting $dllPath into PID $TargetPid..."
-$injectResult = & $injector $TargetPid $dllPath 2>&1 | Out-String
-$injectExitCode = $LASTEXITCODE
-Write-DebugLine "injector_exit=$injectExitCode"
-Write-DebugLine "injector_output:"
-Write-DebugLine $injectResult
-
-if ($injectExitCode -ne 0) {
-    Write-Warning "Injection failed. See log: $debugLog"
-    exit 1
-}
-
-Write-Host "Starting IG..."
-$igResult = & $igPath $TargetPid 100 auto 2>&1 | Out-String
-$igExitCode = $LASTEXITCODE
-Write-DebugLine "ig_exit=$igExitCode"
-Write-DebugLine "ig_output:"
-Write-DebugLine $igResult
-
-if ($igExitCode -ne 0) {
-    Write-Warning "IG failed. See log: $debugLog"
-    exit 1
-}
-
-Write-Host "Passed. Report: $debugLog"
-EOF
-
-# 6. Копирование общих файлов, генерация README и BUILD-INFO
-cp -- "$host_sources/run-matrix.ps1" "$bundle/run-matrix.ps1"
+# 5. Копирование общих файлов, генерация README и BUILD-INFO
+cp -- "$source_dir/run-matrix.ps1" "$bundle/run-matrix.ps1"
 
 {
-    printf 'version=%s\nhost_revision=%s\npreflight_revision=%s\n' \
-        "$version" "$host_revision" "$preflight_revision"
+    printf 'version=%s\nsource_revision=%s\nsource_state=%s\n' \
+        "$version" "$source_revision" "$source_state"
     go version
     rustc --version
     "${STAGE0_CC:-x86_64-w64-mingw32-gcc}" -dumpfullversion
+    "$cc32" -dumpfullversion
 } > "$bundle/BUILD-INFO.txt"
 
 cat > "$bundle/README.md" <<'EOF'
 # Стенд этапа 0 (Windows x64 / x86)
 
-Этот архив содержит скомпилированные бинарники для проверки этапа 0. Он разделен на две независимые части:
-1. **Стендовый режим (x64)** — тестирование на собственном C-хосте.
-2. **Режим внедрения (x86)** — тестирование на реальном `l2.exe`.
+Архив содержит две независимые части:
+1. **Стендовый режим (x64)** — проверка собственного оконного хоста.
+2. **Режим внедрения (x86)** — проверка на реальном `l2.exe`.
 
-## Важно перед запуском
-
-Скрипты `.ps1` могут быть заблокированы политикой Windows. Запускайте их из PowerShell с флагом `-ExecutionPolicy Bypass`:
+Скрипты `.ps1` запускайте из PowerShell с обходом политики:
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File <имя_скрипта.ps1>
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File <скрипт.ps1>
 ```
 
 ---
 
-## Часть 1: Стендовый режим (x64)
+## Часть 1. Стендовый режим (x64)
 
-В папках `go\import`, `go\runtime`, `rust\import`, `rust\runtime` находятся готовые тестовые хосты.
+В папках `go\import`, `go\runtime`, `rust\import`, `rust\runtime` лежат готовые хосты.
 
-### Шаг 1.1: Одиночный прогон
-Откройте PowerShell в корне архива и запустите один автоматический тест (Go, загрузка при старте):
+### 1.1. Одиночный прогон
 ```powershell
 .\go\import\run.ps1 -Samples 100
 ```
-*Что должно быть:* скрипт завершится без ошибок, в консоли появится `Report: ...debug.log`.
+Ожидается `Report: ...debug.log` и `result=True`.
 
-### Шаг 1.2: Тест с ручным событием окна
-Запустите тест с флагом `-Watch`:
+### 1.2. События окна вручную
 ```powershell
 .\go\import\run.ps1 -Samples 100 -Watch
 ```
-*Что делать:* Дождитесь приглашения в консоли. Откройте тестовое окно, проверьте надпись **Marker 731**, затем сверните и восстановите окно.
-*Что должно быть:* В консоли появятся события `window_state`, после чего тест завершится успешно.
+Дождитесь приглашения, проверьте заголовок `PID <PID> | Marker 731`, сверните и восстановите окно. В журнале появятся `ig event=window_state` с `sequence=1 minimized=1` и `sequence=2 minimized=0`.
 
-### Шаг 1.3: Матрица (полный прогон)
-Для проверки всех четырех вариантов (Go/Rust, import/runtime) в правильной последовательности:
+### 1.3. Полная приёмка отказов
+```powershell
+.\go\import\run-acceptance.ps1 -Samples 100 -AutoWindowEvents
+```
+Скрипт последовательно проверяет: базовый обмен, видимую метку и снимок окна, события окна, перезапуск панели, потерю хоста при ожидающем запросе, отсутствующую и несовместимую DLL, неполный и слишком большой кадр, медленного получателя, изоляцию двух окон и повторный прогон без остаточных процессов. Без `-AutoWindowEvents` шаг событий окна ждёт ручного сворачивания и восстановления.
+
+Каждый прогон создаёт `runs\<ID>\debug.log`, снимки `*.png`, журналы `*.stdout.log` и `*.stderr.log`. Для отладочных прогонов доступны `-SkipFaults` и `-SkipIsolation`.
+
+### 1.4. Матрица
 ```powershell
 .\run-matrix.ps1 -Samples 100
 ```
-*Что должно быть:* 16 запусков, в конце `Failed runs: 0`.
-*Где логи:* Каждый запуск создает папку `runs\<ID>` внутри папки варианта (например, `go\import\runs\...`). Внутри лежит `debug.log` с результатами.
+16 запусков, в конце `Failed runs: 0`.
 
 ---
 
-## Часть 2: Режим внедрения в l2.exe (x86)
+## Часть 2. Внедрение в `l2.exe` (x86)
 
-В папке `x86-injection` находятся DLL и IG, собранные под 32-битную архитектуру.
+Нужны права администратора, оконный режим клиента и запущенный клиент до окна игры.
 
-### Шаг 2.1: Запуск игры
-Запустите ваш локальный `l2.exe` обычным способом и дождитесь появления окна.
-
-### Шаг 2.2: Получение PID
-Узнайте PID процесса игры:
-```powershell
-tasklist | findstr l2.exe
-```
-*(Предположим, PID = 12345).*
-
-### Шаг 2.3: Внедрение
-Перейдите в папку `x86-injection` и запустите скрипт внедрения:
+### 2.1. Полная приёмка на целевом клиенте
 ```powershell
 cd .\x86-injection\
-.\run-inject.ps1 -TargetPid 12345 -Lang go
+.\run-inject.ps1 -TargetPid 12345 -Lang go -AutoWindowEvents
 ```
-Для проверки Rust-реализации выполните то же самое с `-Lang rust`.
 
-*Что должно быть:* Скрипт внедрит DLL, запустит IG, выполнит обмен данными и запишет лог.
-*Где логи:* Папка `x86-injection\runs\<ID>\debug.log`. Скрипт выведет путь к файлу в консоль.
+Скрипт фиксирует PID, путь, SHA-256 и версию клиента, архитектуру процесса, HWND и заголовок окна, хеши адаптера и IG. Затем:
+1. внедряет `stage0_adapter_<lang>_x86.dll` и проверяет контракт `protocol=2`, `adapter_abi=1` и язык отвечающей DLL `lang=<lang>`;
+2. ставит уникальную метку, снимает окно в `marker-<значение>.png` и текстовый `marker-<значение>.txt`, затем сбрасывает метку;
+3. ждёт самостоятельные события сворачивания и восстановления;
+4. дважды перезапускает IG при живом клиенте и проверяет смену `session`;
+5. дважды повторяет автоматический обмен и проверяет четыре разных `session` без повторных событий;
+6. завершает клиент при ожидающем запросе `HOLD_REQUEST` и ожидает исход `unknown` с кодом 22.
+
+Без `-AutoWindowEvents` шаг событий окна ждёт ручного сворачивания и восстановления. Шаг завершения клиента разрушительный; для прогона без него добавьте `-SkipKill`. Если DLL уже внедрена, добавьте `-SkipInjection`.
+
+Для Rust: `-Lang rust`.
+
+### 2.2. Где результаты
+`x86-injection\runs\<ID>\debug.log` и файлы рядом: снимок метки, журналы IG, копия журнала адаптера `adapter-<PID>-*.log`. Журнал адаптера создаётся в `%TEMP%\lineage2-stage0-adapter-<PID>.log`.
 
 ---
 
-## Что проверить в логах (`debug.log`)
+## Что проверить в журналах
 
-Откройте любой созданный `debug.log`:
+1. `client_summary` содержит PID, путь, SHA-256, версию и архитектуру клиента, `protocol=2`, `adapter_abi=1`.
+2. `visible-marker`: `ig phase=marker_visible`, `ig phase=marker_snapshot`, `ig phase=marker_cleared`; в `marker-<значение>.txt` заголовок содержит `Marker <значение>`.
+3. `watch-events`: ровно `sequence=1 minimized=1` и `sequence=2 minimized=0`.
+4. `panel-restart`: две разные `ig phase=session`, обе метки сброшены.
+5. `repeat-clean`: четыре разные `session`, ни одной строки `sequence=` из прошлого прогона.
+6. `client-termination`: `ig phase=request_outcome=unknown` и код 22.
+7. В конце `result=True` и нет процессов `stage0-ig_x86`.
 
-1. **Успешный результат:** В самом низу файла должно быть `result=True` (для матрицы) или `ig_exit=0` (для внедрения).
-2. **Тестовые отказы (это норма!):** В логе IG должны присутствовать строки:
-   - `operation=1 id=20012 value=12` (несовместимая версия)
-   - `operation=99 id=20013 value=13` (неизвестная операция)
-   Эти ошибки подтверждают, что защита от некорректных пакетов работает.
-3. **RTT (время реакции):** Строки `operation=3` содержат `rtt_us=...`. В норме они не должны быть гигантскими.
-4. **События окна:** В режиме `-Watch` должны быть записи `ig event=window_state minimized=1` и `minimized=0`.
+## Коды ошибок
 
-## Что делать, если что-то упало
+| Код | Значение |
+|---|---|
+| 2 | Неверные аргументы или неподдерживаемый режим |
+| 21 | Запрос не отправлен или нарушен протокол |
+| 22 | Запрос отправлен, исход неизвестен |
+| 23 | Медленный получатель потерял сессию |
 
-Если `run.ps1` выдал ошибку `ERR-STAGE0-031`:
-1. Откройте `debug.log`.
-2. Проверьте, есть ли в конце `ig phase=passed`.
-3. Если есть, значит, это ложное срабатывание старой версии скрипта (исправлено в этой сборке).
-4. Если `ig phase=passed` нет, пришлите `debug.log` и логи `host.stdout.log` из той же папки.
+## Если что-то упало
+
+Пришлите каталог `runs\<ID>` целиком: `debug.log`, `*.stdout.log`, `*.stderr.log`, снимки и журнал адаптера. Не удаляйте исходные файлы прогона.
 EOF
 
-# 7. Упаковка и проверка
+# 6. Упаковка и проверка
 python3 - "$bundle" "$staging/$archive" <<'PY'
 import hashlib
 from pathlib import Path
@@ -329,13 +465,14 @@ bundle, archive = map(Path, sys.argv[1:])
 expected = {
     "README.md", "BUILD-INFO.txt", "run-matrix.ps1", "LS-Preflight.exe",
     "x86-injection/stage0-injector.exe", "x86-injection/run-inject.ps1",
-    "x86-injection/go/stage0_adapter_x86.dll", "x86-injection/go/stage0-ig_x86.exe",
+    "x86-injection/go/stage0_adapter_go_x86.dll", "x86-injection/go/stage0-ig_x86.exe",
     "x86-injection/go/adapter.h",
-    "x86-injection/rust/stage0_adapter_x86.dll", "x86-injection/rust/stage0-ig_x86.exe"
+    "x86-injection/rust/stage0_adapter_rust_x86.dll", "x86-injection/rust/stage0-ig_x86.exe",
 }
 for language in ("go", "rust"):
     for mode in ("import", "runtime"):
-        for name in ("stage0.exe", "stage0-ig.exe", "stage0_adapter.dll", "run.ps1", "loader.txt"):
+        for name in ("stage0.exe", "stage0-ig.exe", "stage0_adapter.dll", "stage0-fault.exe",
+                     "stage0_bad_abi.dll", "run.ps1", "run-acceptance.ps1", "loader.txt"):
             expected.add(f"{language}/{mode}/{name}")
     for name in ("stage0_adapter.dll", "stage0-ig.exe"):
         assert (bundle / language / "import" / name).read_bytes() == (
@@ -354,8 +491,8 @@ with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as target:
             offset = int.from_bytes(payload[60:64], "little")
             if payload[:2] != b"MZ" or payload[offset:offset + 4] != b"PE\0\0":
                 sys.exit(f"Expected PE file: {name}")
-            machine = int.from_bytes(payload[offset+4:offset+6], "little")
-            if name.startswith("x86-injection") or "_x86" in name:
+            machine = int.from_bytes(payload[offset + 4:offset + 6], "little")
+            if name.startswith("x86-injection"):
                 if machine != 0x014c:
                     sys.exit(f"Expected x86 PE file: {name}")
             else:

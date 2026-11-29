@@ -18,6 +18,8 @@ $hostCpu = $null
 $hostPrivate = $null
 $igCpu = $null
 $igPeak = $null
+$igPrivateMax = $null
+$igWorkingSetMax = $null
 
 function Write-DebugLine([string]$Line) {
     Add-Content -LiteralPath $debugLog -Value $Line -Encoding UTF8
@@ -79,7 +81,24 @@ try {
         }
         $timeout += 60000
     }
-    if (-not $igProcess.WaitForExit($timeout)) {
+    $igDeadline = $timer.ElapsedMilliseconds + $timeout
+    while (-not $igProcess.HasExited -and $timer.ElapsedMilliseconds -lt $igDeadline) {
+        try {
+            $igProcess.Refresh()
+            if ($null -eq $igPrivateMax -or $igProcess.PrivateMemorySize64 -gt $igPrivateMax) {
+                $igPrivateMax = $igProcess.PrivateMemorySize64
+            }
+            if ($null -eq $igWorkingSetMax -or $igProcess.WorkingSet64 -gt $igWorkingSetMax) {
+                $igWorkingSetMax = $igProcess.WorkingSet64
+            }
+            if ($null -eq $igPeak -or $igProcess.PeakWorkingSet64 -gt $igPeak) {
+                $igPeak = $igProcess.PeakWorkingSet64
+            }
+        } catch {
+        }
+        Start-Sleep -Milliseconds 50
+    }
+    if (-not $igProcess.WaitForExit(1000)) {
         throw 'ERR-STAGE0-030 timed out waiting for IG'
     }
     $igExitCode = $igProcess.ExitCode
@@ -108,12 +127,11 @@ try {
     if ($igStarted) {
         try {
             $igCpu = $igProcess.TotalProcessorTime.TotalMilliseconds
-            $igPeak = $igProcess.PeakWorkingSet64
             Write-DebugLine "ig_cpu_ms=$igCpu"
             if ($null -eq $igPeak) {
                 Write-DebugLine 'phase=ig_peak_memory_unavailable'
             } else {
-                Write-DebugLine "ig_peak_working_set_bytes=$igPeak"
+                Write-DebugLine "ig_peak_working_set_bytes=$igPeak ig_private_bytes_max=$igPrivateMax ig_working_set_bytes_max=$igWorkingSetMax"
             }
         } catch {
             Write-DebugLine "phase=ig_metrics_unavailable error=$($_.Exception.Message)"

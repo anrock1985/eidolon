@@ -7,9 +7,21 @@
 
 #define MARKER_CONTROL 100
 #define PIPE_TIMER 1
+#define MAX_HOLD_MS 60000
+#define PIPE_OUT_BUFFER 256
 
 enum message_kind {
-    HELLO = 1, SET_MARKER, SNAPSHOT, GET_WINDOW_STATE, RESPONSE = 100, WINDOW_EVENT, ERROR_RESPONSE
+    HELLO = 1,
+    SET_MARKER,
+    SNAPSHOT,
+    GET_WINDOW_STATE,
+    SESSION_INFO,
+    HOLD_REQUEST,
+    VERSION_INFO,
+    ADAPTER_INFO,
+    RESPONSE = 100,
+    WINDOW_EVENT,
+    ERROR_RESPONSE
 };
 
 typedef struct {
@@ -25,6 +37,7 @@ typedef uint32_t (*ReadAdapter)(void);
 typedef uint32_t (*WriteAdapter)(uint32_t);
 
 static ReadAdapter adapter_version;
+static ReadAdapter adapter_lang;
 static ReadAdapter adapter_snapshot;
 static ReadAdapter adapter_marker;
 static WriteAdapter adapter_set_marker;
@@ -38,23 +51,40 @@ static BOOL pipe_connected;
 static BOOL handshake_complete;
 static uint32_t event_sequence;
 static uint32_t window_minimized;
+static uint32_t session_id;
+static uint32_t session_counter;
+
+static uint32_t new_session_id(void)
+{
+    const uint32_t id = (uint32_t)(GetTickCount64() ^ ((uint64_t)GetCurrentProcessId() << 16) ^ ++session_counter);
+    return id ? id : 1;
+}
 
 static void reset_pipe(void)
 {
-    DisconnectNamedPipe(pipe_handle);
+    if (pipe_connected) {
+        printf("host phase=pipe_disconnected session=%08x tick_ms=%llu\n", session_id, GetTickCount64());
+    }
+    if (pipe_handle != INVALID_HANDLE_VALUE) {
+        DisconnectNamedPipe(pipe_handle);
+    }
     pipe_connected = FALSE;
     handshake_complete = FALSE;
     event_sequence = 0;
+    session_id = 0;
 }
 
 static void send_message(uint32_t kind, uint32_t id, uint32_t value)
 {
-    const pipe_message response = {STAGE0_ABI_VERSION, kind, id, value};
+    const pipe_message response = {STAGE0_PROTOCOL_VERSION, kind, id, value};
     DWORD size;
     const BOOL written = WriteFile(pipe_handle, &response, sizeof(response), &size, NULL);
     if (!written || size != sizeof(response)) {
+        // В неблокирующем режиме WriteFile для переполненного буфера
+        // возвращает успех с нулевым числом записанных байт.
         const DWORD error = written ? ERROR_INSUFFICIENT_BUFFER : GetLastError();
-        fprintf(stderr, "ERR-STAGE0-014 pipe_write id=%u win32=%lu\n", id, error);
+        fprintf(stderr, "ERR-STAGE0-014 pipe_write id=%u win32=%lu tick_ms=%llu\n",
+            id, error, GetTickCount64());
         reset_pipe();
     } else if (kind == ERROR_RESPONSE) {
         fprintf(stderr, "ERR-STAGE0-%03u rejected_request id=%u tick_ms=%llu\n", value, id, GetTickCount64());
@@ -73,7 +103,7 @@ static BOOL start_pipe(HWND window)
     SECURITY_ATTRIBUTES security = {sizeof(security), descriptor, FALSE};
     pipe_handle = CreateNamedPipeW(name, PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
         PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_NOWAIT | PIPE_REJECT_REMOTE_CLIENTS,
-        1, 4096, 4096, 0, &security);
+        1, PIPE_OUT_BUFFER, 4096, 0, &security);
     const DWORD error = GetLastError();
     LocalFree(descriptor);
     if (pipe_handle == INVALID_HANDLE_VALUE) {
@@ -81,6 +111,21 @@ static BOOL start_pipe(HWND window)
         return FALSE;
     }
     return SetTimer(window, PIPE_TIMER, 10, NULL) != 0;
+}
+
+static BOOL accept_pipe(void)
+{
+    if (ConnectNamedPipe(pipe_handle, NULL)) {
+        return TRUE;
+    }
+    const DWORD error = GetLastError();
+    if (error == ERROR_PIPE_CONNECTED) {
+        return TRUE;
+    }
+    if (error == ERROR_NO_DATA) {
+        reset_pipe();
+    }
+    return FALSE;
 }
 
 static BOOL bind_adapter(void)
@@ -91,6 +136,10 @@ static BOOL bind_adapter(void)
     adapter_marker = Stage0Marker;
     adapter_set_marker = Stage0SetMarker;
     adapter_observe_window = Stage0ObserveWindow;
+    {
+        HMODULE module = GetModuleHandleW(L"stage0_adapter.dll");
+        adapter_lang = module ? (ReadAdapter)GetProcAddress(module, "Stage0Lang") : NULL;
+    }
 #elif defined(STAGE0_RUNTIME)
     HMODULE module = LoadLibraryExW(
         L"stage0_adapter.dll", NULL, LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -98,6 +147,7 @@ static BOOL bind_adapter(void)
         return FALSE;
     }
     adapter_version = (ReadAdapter)GetProcAddress(module, "Stage0Version");
+    adapter_lang = (ReadAdapter)GetProcAddress(module, "Stage0Lang");
     adapter_snapshot = (ReadAdapter)GetProcAddress(module, "Stage0Snapshot");
     adapter_marker = (ReadAdapter)GetProcAddress(module, "Stage0Marker");
     adapter_set_marker = (WriteAdapter)GetProcAddress(module, "Stage0SetMarker");
@@ -132,18 +182,14 @@ static BOOL show_marker(HWND window, uint32_t marker)
 static void poll_pipe(HWND window)
 {
     if (!pipe_connected) {
-        if (ConnectNamedPipe(pipe_handle, NULL)) {
-            return; // A nonblocking instance became available for a client.
-        }
-        const DWORD error = GetLastError();
-        if (error != ERROR_PIPE_CONNECTED) {
-            if (error == ERROR_NO_DATA) {
-                reset_pipe();
-            }
+        if (!accept_pipe()) {
             return;
         }
         pipe_connected = TRUE;
-        puts("host phase=pipe_connected");
+        handshake_complete = FALSE;
+        event_sequence = 0;
+        session_id = new_session_id();
+        printf("host phase=pipe_connected session=%08x tick_ms=%llu\n", session_id, GetTickCount64());
     }
 
     for (unsigned count = 0; count < 32 && pipe_connected; ++count) {
@@ -151,18 +197,24 @@ static void poll_pipe(HWND window)
         DWORD size;
         if (!ReadFile(pipe_handle, &request, sizeof(request), &size, NULL)) {
             const DWORD error = GetLastError();
-            if (error != ERROR_NO_DATA) {
-                fprintf(stderr, "host phase=pipe_disconnected win32=%lu\n", error);
-                reset_pipe();
+            if (error == ERROR_NO_DATA) {
+                return;
             }
-            return;
-        }
-        if (size != sizeof(request)) {
-            fputs("ERR-STAGE0-011 frame_size\n", stderr);
+            if (error == ERROR_MORE_DATA) {
+                fputs("ERR-STAGE0-012 frame_oversize\n", stderr);
+            } else {
+                fprintf(stderr, "host phase=pipe_disconnected win32=%lu tick_ms=%llu\n",
+                    error, GetTickCount64());
+            }
             reset_pipe();
             return;
         }
-        if (request.version != STAGE0_ABI_VERSION || (!handshake_complete && request.kind != HELLO)) {
+        if (size != sizeof(request)) {
+            fprintf(stderr, "ERR-STAGE0-011 frame_size actual=%lu\n", size);
+            reset_pipe();
+            return;
+        }
+        if (request.version != STAGE0_PROTOCOL_VERSION || (!handshake_complete && request.kind != HELLO)) {
             send_message(ERROR_RESPONSE, request.id, 12);
             continue;
         }
@@ -173,6 +225,25 @@ static void poll_pipe(HWND window)
             send_message(RESPONSE, request.id, adapter_marker());
         } else if (request.kind == GET_WINDOW_STATE) {
             send_message(RESPONSE, request.id, adapter_snapshot());
+        } else if (request.kind == SESSION_INFO) {
+            send_message(RESPONSE, request.id, session_id);
+        } else if (request.kind == VERSION_INFO) {
+            send_message(RESPONSE, request.id,
+                ((uint32_t)STAGE0_PROTOCOL_VERSION << 16) | (uint32_t)STAGE0_ABI_VERSION);
+        } else if (request.kind == ADAPTER_INFO) {
+            send_message(RESPONSE, request.id, adapter_lang ? adapter_lang() : 0);
+        } else if (request.kind == HOLD_REQUEST) {
+            uint32_t hold_ms = request.value;
+            if (hold_ms == 0) {
+                hold_ms = 1;
+            } else if (hold_ms > MAX_HOLD_MS) {
+                hold_ms = MAX_HOLD_MS;
+            }
+            printf("host phase=hold_begin id=%u ms=%u tick_ms=%llu\n",
+                request.id, hold_ms, GetTickCount64());
+            Sleep(hold_ms);
+            printf("host phase=hold_end id=%u tick_ms=%llu\n", request.id, GetTickCount64());
+            send_message(RESPONSE, request.id, hold_ms);
         } else if (request.kind == SET_MARKER && show_marker(window, request.value)) {
             send_message(RESPONSE, request.id, adapter_marker());
         } else {
@@ -199,7 +270,8 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM parameter,
                     SetWindowTextW(state_output, minimized ? L"Adapter: minimized" : L"Adapter: visible");
                     if (minimized != window_minimized) {
                         window_minimized = minimized;
-                        printf("host phase=window_state minimized=%u tick_ms=%llu\n", minimized, GetTickCount64());
+                        printf("host phase=window_state minimized=%u tick_ms=%llu\n",
+                            minimized, GetTickCount64());
                         if (handshake_complete) {
                             send_message(WINDOW_EVENT, ++event_sequence, minimized);
                         }
@@ -223,7 +295,8 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM parameter,
 int wmain(int argc, wchar_t **argv)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
-    printf("host phase=start pid=%lu tick_ms=%llu\n", GetCurrentProcessId(), GetTickCount64());
+    printf("host phase=start pid=%lu protocol=%u abi=%u tick_ms=%llu\n",
+        GetCurrentProcessId(), STAGE0_PROTOCOL_VERSION, STAGE0_ABI_VERSION, GetTickCount64());
     const BOOL smoke = argc == 2 && wcscmp(argv[1], L"--smoke") == 0;
     HINSTANCE instance = GetModuleHandleW(NULL);
     WNDCLASSW window_class = {0};

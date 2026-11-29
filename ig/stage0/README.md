@@ -49,12 +49,12 @@ bash ig/stage0/build-rust.sh /tmp/stage0-rust
 ```bash
 # Go (32-bit)
 GOOS=windows GOARCH=386 CGO_ENABLED=1 CC=i686-w64-mingw32-gcc \
-    go build -trimpath -buildmode=c-shared -o stage0_adapter_x86.dll .
+    go build -trimpath -buildmode=c-shared -o stage0_adapter_go_x86.dll .
 
 # Rust (32-bit)
 rustc --edition 2024 --target i686-pc-windows-gnu --crate-type cdylib \
     -C opt-level=3 -C panic=abort -C linker=i686-w64-mingw32-gcc \
-    adapter.rs -o stage0_adapter_x86.dll
+    adapter.rs -o stage0_adapter_rust_x86.dll
 ```
 
 На Windows используйте путь, доступный выбранной оболочке, например `/c/Temp/stage0-go`. В каждом языке появятся папки `import` и `runtime`. Переносите полную папку. EXE и DLL должны находиться рядом.
@@ -86,8 +86,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\run-matrix.ps1 -Sample
 
 *   `stage0-injector.exe` — ищет главное окно процесса игры по PID, внедряет DLL и вызывает `Stage0Init(hwnd)`.
 *   `run-inject.ps1` — скрипт, который автоматизирует внедрение и запуск IG.
-*   `go/stage0_adapter_x86.dll` и `go/stage0-ig_x86.exe` — Go-реализация для x86.
-*   `rust/stage0_adapter_x86.dll` и `rust/stage0-ig_x86.exe` — Rust-реализация для x86.
+*   `go/stage0_adapter_go_x86.dll` и `go/stage0-ig_x86.exe` — Go-реализация для x86.
+*   `rust/stage0_adapter_rust_x86.dll` и `rust/stage0-ig_x86.exe` — Rust-реализация для x86.
 
 **Порядок действий:**
 
@@ -96,17 +96,17 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\run-matrix.ps1 -Sample
 3. Откройте PowerShell в папке `x86-injection` и запустите:
 
 ```powershell
-.\run-inject.ps1 -Pid <PID_ИГРЫ> -Lang go
+.\run-inject.ps1 -TargetPid <PID_ИГРЫ> -Lang go
 ```
 
-*(Замените `<PID_ИГРЫ>` на фактический PID. Для Rust используйте `-Lang rust`.)*
+*(Замените `<PID_ИГРЫ>` на фактический PID. Для Rust используйте `-Lang rust`. Перед переключением языка адаптера перезапустите `l2.exe`.)*
 
-Скрипт выполнит три шага: внедрит DLL, найдёт окно игры и вызовет `Stage0Init`, а затем запустит IG. IG подключится к DLL по именованному каналу, установит метку, и заголовок окна игры изменится на `PID <PID> | Marker 731`. Сворачивание и восстановление окна игры вызовет отправку `windowEvent` в IG.
+Скрипт выполнит три шага: внедрит DLL, найдёт окно игры и вызовет `Stage0Init`, а затем запустит IG. IG подключится к DLL по именованному каналу, проверит контракт и язык адаптера, установит метку, и заголовок окна игры изменится на `PID <PID> | Marker <N>`. Сворачивание и восстановление окна игры вызовет отправку `windowEvent` в IG.
 
 **Ручной запуск (без PowerShell-скрипта):**
 
 ```powershell
-.\stage0-injector.exe <PID_ИГРЫ> .\go\stage0_adapter_x86.dll
+.\stage0-injector.exe <PID_ИГРЫ> .\go\stage0_adapter_go_x86.dll
 .\go\stage0-ig_x86.exe <PID_ИГРЫ> 100 auto
 ```
 
