@@ -31,7 +31,7 @@ High Five.
 | 3 | [Ariakan79/L2Bot](https://github.com/Ariakan79/L2Bot) | High Five CT2.6 | Полный OOG-бот с сетевым клиентом, несколькими сессиями, веб-панелью, геодатой и игровой логикой. Практический референс соединения протокола и поведения бота. | Код целенаправленно привязан к High Five/Mobius-окружению; протокольный слой не так изолирован, как в l2js-client. |
 | 4 | [elberacasa/Lineage2Elbera](https://github.com/elberacasa/Lineage2Elbera) | Interlude | Активный браузерный клиент и gateway, который переводит WebSocket в Interlude login/game TCP; заявлена работа с aCis для перемещения, боя, инвентаря и NPC. Очень большой современный референс именно Interlude-протокола. | Это браузерный игровой клиент и исследовательский проект, не бот; часть локальных входных данных отсутствует в публичной копии. |
 | 5 | [ignaciochemes/L2ex](https://github.com/ignaciochemes/L2ex) | Interlude | Современная серверная реализация login/game протокола на Elixir/OTP, работающая с неизменённым Interlude-клиентом. Полезна для сверки серверной стороны и наборов пакетов. | Серверная сторона не заменяет клиентскую библиотеку; часть поведения ещё развивается. |
-| 6 | [ciws/L2Bot](https://github.com/ciws/L2Bot) | Interlude | Качественный in-game бот: инъекция, чтение состояния, команды, геоданные и pathfinding. Хорошая основа для bot-логики поверх оригинального клиента. | Это не независимая реализация TCP-протокола: он опирается на запущенный клиент. |
+| 6 | [ciws/L2Bot](https://github.com/ciws/L2Bot) | Interlude | Качественный in-game бот: клиентский адаптер, чтение состояния, команды, геоданные и pathfinding. Хорошая основа для bot-логики поверх оригинального клиента. | Это не независимая реализация TCP-протокола: он опирается на запущенный клиент. |
 
 ### Что брать для нужных хроник
 
@@ -62,10 +62,10 @@ High Five.
 
 | Оценка | Проект | Поддержка и назначение |
 |---:|---|---|
-| 5.0 | [ciws/L2Bot](https://github.com/ciws/L2Bot) | Самый цельный свежий in-game бот для Interlude: injected DLL, WPF, AI, A* и L2J geodata. Windows/x86 и конкретный клиент — существенное ограничение. |
+| 5.0 | [ciws/L2Bot](https://github.com/ciws/L2Bot) | Самый цельный свежий in-game бот для Interlude: клиентский модуль, WPF, AI, A* и L2J geodata. Windows/x86 и конкретный клиент — существенное ограничение. |
 | 4.1 | [rdga1afk/rdga1bot](https://github.com/rdga1afk/rdga1bot) | Современный C++17 bot для Kamael: behavior tree, Recast/Detour navmesh, TUI. Очень хорош как архитектурный референс, но узок по серверу/хронике. |
 | 3.8 | [BudongJW/L2Grinder](https://github.com/BudongJW/L2Grinder) | Развитие семейства L2Bot2.0 для Interlude: AI-состояния, pathfinding, работа внутри клиента. История пока короткая. |
-| 3.5 | [xarkes/L2Bot](https://github.com/xarkes/L2Bot) | Базовый injected-бот; важен как исходная точка нескольких последующих C++-проектов. |
+| 3.5 | [xarkes/L2Bot](https://github.com/xarkes/L2Bot) | Базовый in-game бот с локальным IPC; важен как исходная точка нескольких последующих C++-проектов. |
 | 3.4 | [k0t9i/L2Bot2.0](https://github.com/k0t9i/L2Bot2.0) | In-game Interlude-бот с combat/delevel AI, named pipes и geodata; полезный предшественник, но развитие заметно замедлилось. |
 | 3.0 | [Ssttuudd/Rafflesia](https://github.com/Ssttuudd/Rafflesia) | Classic-клиент: карта, packet viewer, несколько аккаунтов, task XML и выбор целей; проект остановлен, но богат историческими идеями. |
 | 2.2 | [Namuro/l2-cv-bot](https://github.com/Namuro/l2-cv-bot) | C++/OpenCV-автоматизация для Gracia Epilogue: target detection, HP/MP/CP, input driver. Старый, но содержательный CV-референс. |
@@ -82,7 +82,7 @@ High Five.
 | 2.6 | [LeshakBanderlog/elpy2](https://github.com/LeshakBanderlog/elpy2) | Небольшой OpenCV/GUI прототип. |
 | 2.5 | [6ftClaud/Lineage-Bot](https://github.com/6ftClaud/Lineage-Bot) | Известный CV/PyAutoGUI пример с combat/death/captcha, но архивный и старый. |
 | 2.3 | [CkimiHoK/Lineage2_Clicker_Bot](https://github.com/CkimiHoK/Lineage2_Clicker_Bot) | Компактная clicker-автоматизация. |
-| 2.2 | [ko9ma7/L2_CV_Bot](https://github.com/ko9ma7/L2_CV_Bot) | Старый CV-вариант без инъекции. |
+| 2.2 | [ko9ma7/L2_CV_Bot](https://github.com/ko9ma7/L2_CV_Bot) | Старый CV-вариант без клиентского адаптера. |
 | 2.1 | [maaaxim/bot](https://github.com/maaaxim/bot) | Популярный исторический Python/CV-прототип; источник идей, но не современная основа. |
 | 1.8 | [AndrewkaUA/l2-opencv-fishing-pixel-bot](https://github.com/AndrewkaUA/l2-opencv-fishing-pixel-bot) | Узкая автоматизация рыбалки. |
 | 1.8 | [oyajiro/l2bot](https://github.com/oyajiro/l2bot) | Ранний CV-эксперимент. |
