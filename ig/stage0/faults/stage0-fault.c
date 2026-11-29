@@ -40,6 +40,11 @@ int wmain(int argc, wchar_t **argv)
     const DWORD error = GetLastError();
     printf("fault mode=%s pid=%lu bytes=%lu written=%lu ok=%d win32=%lu\n",
         partial ? "partial" : "oversize", pid, size, written, result, error);
+    // Даём хосту (таймер опроса 10 мс) успеть принять подключение и прочитать
+    // дефектный кадр до закрытия клиентского конца канала.
+    if (result) {
+        Sleep(100);
+    }
     CloseHandle(pipe);
     return result && written == size ? 0 : 1;
 }

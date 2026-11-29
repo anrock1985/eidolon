@@ -215,62 +215,83 @@ function Start-Captured([string]$FilePath, [string]$Arguments, [string]$Name) {
     }
 }
 
-function Read-Captured($Context) {
-    if (Test-Path -LiteralPath $Context.OutPath) {
-        return [IO.File]::ReadAllText($Context.OutPath)
+function Read-SharedText([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) {
+        return ''
     }
-    return ''
+    $stream = [IO.FileStream]::new(
+        $Path,
+        [IO.FileMode]::Open,
+        [IO.FileAccess]::Read,
+        [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
+    )
+    try {
+        $reader = [IO.StreamReader]::new($stream, [Text.Encoding]::UTF8, $true)
+        try {
+            return $reader.ReadToEnd()
+        } finally {
+            $reader.Dispose()
+        }
+    } finally {
+        $stream.Dispose()
+    }
+}
+
+function Read-Captured($Context) {
+    return Read-SharedText $Context.OutPath
 }
 
 function Read-CapturedError($Context) {
-    if (Test-Path -LiteralPath $Context.ErrPath) {
-        return [IO.File]::ReadAllText($Context.ErrPath)
-    }
-    return ''
+    return Read-SharedText $Context.ErrPath
 }
 
 function Wait-Captured($Context, [int]$TimeoutMs = 60000) {
-    $deadline = [DateTime]::UtcNow.AddMilliseconds($TimeoutMs)
-    $privateMax = $null
-    $wsMax = $null
-    $peakWs = $null
-    while (-not $Context.Process.HasExited -and [DateTime]::UtcNow -lt $deadline) {
+    try {
+        $deadline = [DateTime]::UtcNow.AddMilliseconds($TimeoutMs)
+        $privateMax = $null
+        $wsMax = $null
+        $peakWs = $null
+        while (-not $Context.Process.HasExited -and [DateTime]::UtcNow -lt $deadline) {
+            try {
+                $Context.Process.Refresh()
+                if ($null -eq $privateMax -or $Context.Process.PrivateMemorySize64 -gt $privateMax) {
+                    $privateMax = $Context.Process.PrivateMemorySize64
+                }
+                if ($null -eq $wsMax -or $Context.Process.WorkingSet64 -gt $wsMax) {
+                    $wsMax = $Context.Process.WorkingSet64
+                }
+                if ($null -eq $peakWs -or $Context.Process.PeakWorkingSet64 -gt $peakWs) {
+                    $peakWs = $Context.Process.PeakWorkingSet64
+                }
+            } catch {
+            }
+            Start-Sleep -Milliseconds 50
+        }
+        if (-not $Context.Process.WaitForExit(1000)) {
+            Stop-Captured $Context
+            throw "ERR-STAGE0-030 $($Context.Name) timed out after $TimeoutMs ms"
+        }
+        foreach ($copy in $Context.Copies) {
+            if (-not $copy.Wait(5000)) {
+                Stop-Captured $Context
+                throw "ERR-STAGE0-033 $($Context.Name) output was not collected"
+            }
+        }
+        foreach ($stream in $Context.Streams) {
+            $stream.Dispose()
+        }
+        $Context.Stopped = $true
+        $Context.Process.Refresh()
         try {
-            $Context.Process.Refresh()
-            if ($null -eq $privateMax -or $Context.Process.PrivateMemorySize64 -gt $privateMax) {
-                $privateMax = $Context.Process.PrivateMemorySize64
-            }
-            if ($null -eq $wsMax -or $Context.Process.WorkingSet64 -gt $wsMax) {
-                $wsMax = $Context.Process.WorkingSet64
-            }
-            if ($null -eq $peakWs -or $Context.Process.PeakWorkingSet64 -gt $peakWs) {
-                $peakWs = $Context.Process.PeakWorkingSet64
-            }
+            $cpuMs = $Context.Process.TotalProcessorTime.TotalMilliseconds
+            Write-DebugLine "process_metrics name=$($Context.Name) pid=$($Context.Process.Id) cpu_ms=$cpuMs private_bytes_max=$privateMax working_set_bytes_max=$wsMax peak_working_set_bytes=$peakWs"
         } catch {
         }
-        Start-Sleep -Milliseconds 50
-    }
-    if (-not $Context.Process.WaitForExit(1000)) {
-        try { $Context.Process.Kill() } catch { }
-        $Context.Process.WaitForExit()
-        throw "ERR-STAGE0-030 $($Context.Name) timed out after $TimeoutMs ms"
-    }
-    foreach ($copy in $Context.Copies) {
-        if (-not $copy.Wait(5000)) {
-            throw "ERR-STAGE0-033 $($Context.Name) output was not collected"
-        }
-    }
-    foreach ($stream in $Context.Streams) {
-        $stream.Dispose()
-    }
-    $Context.Stopped = $true
-    $Context.Process.Refresh()
-    try {
-        $cpuMs = $Context.Process.TotalProcessorTime.TotalMilliseconds
-        Write-DebugLine "process_metrics name=$($Context.Name) pid=$($Context.Process.Id) cpu_ms=$cpuMs private_bytes_max=$privateMax working_set_bytes_max=$wsMax peak_working_set_bytes=$peakWs"
+        return $Context.Process.ExitCode
     } catch {
+        Stop-Captured $Context
+        throw
     }
-    return $Context.Process.ExitCode
 }
 
 function Stop-Captured($Context) {
@@ -430,21 +451,26 @@ function Invoke-IG(
     [scriptblock]$OnReady = $null
 ) {
     $context = Start-Captured $script:igPath $Arguments $Name
-    if ($ReadyPattern -ne '') {
-        if (-not (Wait-ForPattern $context $ReadyPattern 30000)) {
-            $exitCode = Wait-Captured $context 5000
-            throw "ERR-STAGE0-053 $Name did not reach $ReadyPattern exit=$exitCode"
+    try {
+        if ($ReadyPattern -ne '') {
+            if (-not (Wait-ForPattern $context $ReadyPattern 30000)) {
+                $exitCode = if ($context.Process.HasExited) { Wait-Captured $context 5000 } else { 'running' }
+                throw "ERR-STAGE0-053 $Name did not reach $ReadyPattern exit=$exitCode"
+            }
+            if ($null -ne $OnReady) {
+                & $OnReady $context
+            }
         }
-        if ($null -ne $OnReady) {
-            & $OnReady $context
+        $exitCode = Wait-Captured $context $TimeoutMs
+        return New-Object PSObject -Property @{
+            ExitCode = $exitCode
+            Stdout = Read-Captured $context
+            Stderr = Read-CapturedError $context
+            Context = $context
         }
-    }
-    $exitCode = Wait-Captured $context $TimeoutMs
-    return New-Object PSObject -Property @{
-        ExitCode = $exitCode
-        Stdout = Read-Captured $context
-        Stderr = Read-CapturedError $context
-        Context = $context
+    } catch {
+        Stop-Captured $context
+        throw
     }
 }
 
@@ -454,7 +480,7 @@ function Get-SessionIds([string]$Text) {
 }
 
 function Get-FirstSession([string]$Text) {
-    $sessions = Get-SessionIds $Text
+    $sessions = @(Get-SessionIds $Text)
     Assert-True ($sessions.Count -gt 0) 'session id is present'
     return $sessions[0]
 }

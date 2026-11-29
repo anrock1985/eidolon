@@ -156,37 +156,58 @@ function Start-Captured([string]$FilePath, [string]$Arguments, [string]$Name) {
     }
 }
 
-function Read-Captured($Context) {
-    if (Test-Path -LiteralPath $Context.OutPath) {
-        return [IO.File]::ReadAllText($Context.OutPath)
+function Read-SharedText([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) {
+        return ''
     }
-    return ''
+    $stream = [IO.FileStream]::new(
+        $Path,
+        [IO.FileMode]::Open,
+        [IO.FileAccess]::Read,
+        [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
+    )
+    try {
+        $reader = [IO.StreamReader]::new($stream, [Text.Encoding]::UTF8, $true)
+        try {
+            return $reader.ReadToEnd()
+        } finally {
+            $reader.Dispose()
+        }
+    } finally {
+        $stream.Dispose()
+    }
+}
+
+function Read-Captured($Context) {
+    return Read-SharedText $Context.OutPath
 }
 
 function Read-CapturedError($Context) {
-    if (Test-Path -LiteralPath $Context.ErrPath) {
-        return [IO.File]::ReadAllText($Context.ErrPath)
-    }
-    return ''
+    return Read-SharedText $Context.ErrPath
 }
 
 function Wait-Captured($Context, [int]$TimeoutMs = 60000) {
-    if (-not $Context.Process.WaitForExit($TimeoutMs)) {
-        try { $Context.Process.Kill() } catch { }
-        $Context.Process.WaitForExit()
-        throw "ERR-STAGE0-030 $($Context.Name) timed out after $TimeoutMs ms"
-    }
-    foreach ($copy in $Context.Copies) {
-        if (-not $copy.Wait(5000)) {
-            throw "ERR-STAGE0-033 $($Context.Name) output was not collected"
+    try {
+        if (-not $Context.Process.WaitForExit($TimeoutMs)) {
+            Stop-Captured $Context
+            throw "ERR-STAGE0-030 $($Context.Name) timed out after $TimeoutMs ms"
         }
+        foreach ($copy in $Context.Copies) {
+            if (-not $copy.Wait(5000)) {
+                Stop-Captured $Context
+                throw "ERR-STAGE0-033 $($Context.Name) output was not collected"
+            }
+        }
+        foreach ($stream in $Context.Streams) {
+            $stream.Dispose()
+        }
+        $Context.Stopped = $true
+        $Context.Process.Refresh()
+        return $Context.Process.ExitCode
+    } catch {
+        Stop-Captured $Context
+        throw
     }
-    foreach ($stream in $Context.Streams) {
-        $stream.Dispose()
-    }
-    $Context.Stopped = $true
-    $Context.Process.Refresh()
-    return $Context.Process.ExitCode
 }
 
 function Stop-Captured($Context) {
@@ -226,11 +247,16 @@ function Wait-ForPattern($Context, [string]$Pattern, [int]$TimeoutMs = 30000) {
 
 function Start-Host([string]$Name) {
     $context = Start-Captured (Join-Path $PSScriptRoot 'stage0.exe') '' $Name
-    if (-not (Wait-ForPattern $context 'phase=pipe_ready' 15000)) {
-        $exitCode = Wait-Captured $context 5000
-        throw "ERR-STAGE0-050 host did not become ready exit=$exitCode"
+    try {
+        if (-not (Wait-ForPattern $context 'phase=pipe_ready' 15000)) {
+            $exitCode = if ($context.Process.HasExited) { Wait-Captured $context 5000 } else { 'running' }
+            throw "ERR-STAGE0-050 host did not become ready exit=$exitCode"
+        }
+        return $context
+    } catch {
+        Stop-Host $context
+        throw
     }
-    return $context
 }
 
 function Stop-Host($Context) {
@@ -297,21 +323,26 @@ function Invoke-IG(
     [scriptblock]$OnReady = $null
 ) {
     $context = Start-Captured (Join-Path $PSScriptRoot 'stage0-ig.exe') $Arguments $Name
-    if ($ReadyPattern -ne '') {
-        if (-not (Wait-ForPattern $context $ReadyPattern 30000)) {
-            $exitCode = Wait-Captured $context 5000
-            throw "ERR-STAGE0-053 $Name did not reach $ReadyPattern exit=$exitCode"
+    try {
+        if ($ReadyPattern -ne '') {
+            if (-not (Wait-ForPattern $context $ReadyPattern 30000)) {
+                $exitCode = if ($context.Process.HasExited) { Wait-Captured $context 5000 } else { 'running' }
+                throw "ERR-STAGE0-053 $Name did not reach $ReadyPattern exit=$exitCode"
+            }
+            if ($null -ne $OnReady) {
+                & $OnReady $context
+            }
         }
-        if ($null -ne $OnReady) {
-            & $OnReady $context
+        $exitCode = Wait-Captured $context $TimeoutMs
+        return New-Object PSObject -Property @{
+            ExitCode = $exitCode
+            Stdout = Read-Captured $context
+            Stderr = Read-CapturedError $context
+            Context = $context
         }
-    }
-    $exitCode = Wait-Captured $context $TimeoutMs
-    return New-Object PSObject -Property @{
-        ExitCode = $exitCode
-        Stdout = Read-Captured $context
-        Stderr = Read-CapturedError $context
-        Context = $context
+    } catch {
+        Stop-Captured $context
+        throw
     }
 }
 
@@ -321,7 +352,7 @@ function Get-SessionIds([string]$Text) {
 }
 
 function Get-FirstSession([string]$Text) {
-    $sessions = Get-SessionIds $Text
+    $sessions = @(Get-SessionIds $Text)
     Assert-True ($sessions.Count -gt 0) 'session id is present'
     return $sessions[0]
 }
@@ -349,28 +380,28 @@ foreach ($file in @('stage0.exe', 'stage0-ig.exe', 'stage0_adapter.dll', 'stage0
 }
 
 Invoke-Step 'basic-auto' {
-    $host = Start-Host 'basic-host'
+    $hostProcess = Start-Host 'basic-host'
     try {
-        $ig = Invoke-IG 'basic-ig' "$($host.Process.Id) $Samples auto" (30000 + 100 * $Samples)
+        $ig = Invoke-IG 'basic-ig' "$($hostProcess.Process.Id) $Samples auto" (30000 + 100 * $Samples)
         Assert-Equal 0 $ig.ExitCode 'basic IG exit'
         Assert-Match $ig.Stdout 'ig phase=passed' 'basic passed'
         Assert-Match $ig.Stdout 'generation=2' 'reconnect generation'
-        $sessions = Get-SessionIds $ig.Stdout
+        $sessions = @(Get-SessionIds $ig.Stdout)
         Assert-True ($sessions.Count -ge 2) 'two sessions'
         Assert-True ($sessions[0] -ne $sessions[1]) 'session id changed'
         $lastSnapshotId = 4 + $Samples
         Assert-Match $ig.Stdout "ig phase=response operation=3 id=$lastSnapshotId value=731" 'last snapshot response'
     } finally {
-        Stop-Host $host
+        Stop-Host $hostProcess
     }
 }
 
 Invoke-Step 'panel-restart-visible' {
-    $host = Start-Host 'restart-host'
+    $hostProcess = Start-Host 'restart-host'
     try {
-        $window = Get-HostWindow $host.Process.Id
+        $window = Get-HostWindow $hostProcess.Process.Id
         $markerOne = 1001
-        $first = Invoke-IG 'restart-visible-1' "$($host.Process.Id) 0 visible $markerOne 5000 6000" 60000 'phase=marker_visible' {
+        $first = Invoke-IG 'restart-visible-1' "$($hostProcess.Process.Id) 0 visible $markerOne 5000 6000" 60000 'phase=marker_visible' {
             param($context)
             $title = Get-WindowTitle $window.Handle
             Write-DebugLine "restart title_during_marker_1=$title"
@@ -381,12 +412,12 @@ Invoke-Step 'panel-restart-visible' {
         Assert-Match $first.Stdout 'ig phase=marker_cleared' 'first marker cleared'
         Assert-Match (Get-WindowTitle $window.Handle) 'Marker cleared' 'first title cleared'
 
-        $snapshotOne = Invoke-IG 'restart-snapshot-1' "$($host.Process.Id) 0 snapshot" 30000
+        $snapshotOne = Invoke-IG 'restart-snapshot-1' "$($hostProcess.Process.Id) 0 snapshot" 30000
         Assert-Equal 0 $snapshotOne.ExitCode 'first snapshot exit'
         Assert-Match $snapshotOne.Stdout 'ig phase=snapshot value=0' 'first snapshot cleared'
 
         $markerTwo = 1002
-        $second = Invoke-IG 'restart-visible-2' "$($host.Process.Id) 0 visible $markerTwo 5000 3000" 60000 'phase=marker_visible' {
+        $second = Invoke-IG 'restart-visible-2' "$($hostProcess.Process.Id) 0 visible $markerTwo 5000 3000" 60000 'phase=marker_visible' {
             param($context)
             $title = Get-WindowTitle $window.Handle
             Write-DebugLine "restart title_during_marker_2=$title"
@@ -396,21 +427,21 @@ Invoke-Step 'panel-restart-visible' {
         Assert-Equal 0 $second.ExitCode 'second visible exit'
         Assert-Match $second.Stdout 'ig phase=marker_cleared' 'second marker cleared'
 
-        $snapshotTwo = Invoke-IG 'restart-snapshot-2' "$($host.Process.Id) 0 snapshot" 30000
+        $snapshotTwo = Invoke-IG 'restart-snapshot-2' "$($hostProcess.Process.Id) 0 snapshot" 30000
         Assert-Equal 0 $snapshotTwo.ExitCode 'second snapshot exit'
         Assert-Match $snapshotTwo.Stdout 'ig phase=snapshot value=0' 'second snapshot cleared'
         Assert-True ((Get-FirstSession $snapshotOne.Stdout) -ne (Get-FirstSession $snapshotTwo.Stdout)) 'panel restart session changed'
     } finally {
-        Stop-Host $host
+        Stop-Host $hostProcess
     }
 }
 
 Invoke-Step 'window-events' {
-    $host = Start-Host 'watch-host'
+    $hostProcess = Start-Host 'watch-host'
     try {
-        $window = Get-HostWindow $host.Process.Id
+        $window = Get-HostWindow $hostProcess.Process.Id
         $marker = 2001
-        $ig = Invoke-IG 'watch-ig' "$($host.Process.Id) 10 watch $marker 5000 1000" 180000 'phase=watch_ready' {
+        $ig = Invoke-IG 'watch-ig' "$($hostProcess.Process.Id) 10 watch $marker 5000 1000" 180000 'phase=watch_ready' {
             param($context)
             if ($AutoWindowEvents) {
                 [Stage0Native]::ShowWindow($window.Handle, 6) | Out-Null
@@ -425,23 +456,23 @@ Invoke-Step 'window-events' {
         Assert-Match $ig.Stdout 'sequence=2 minimized=0' 'restore event'
         Assert-Match $ig.Stdout 'ig phase=marker_cleared' 'watch marker cleared'
     } finally {
-        Stop-Host $host
+        Stop-Host $hostProcess
     }
 }
 
 Invoke-Step 'host-loss-during-request' {
-    $host = Start-Host 'loss-host'
+    $hostProcess = Start-Host 'loss-host'
     try {
-        $ig = Invoke-IG 'loss-ig' "$($host.Process.Id) 0 hold 731 5000 60000" 30000 'phase=hold_sent' {
+        $ig = Invoke-IG 'loss-ig' "$($hostProcess.Process.Id) 0 hold 731 5000 60000" 30000 'phase=hold_sent' {
             param($context)
-            Write-DebugLine "loss killing_host pid=$($host.Process.Id)"
-            Stop-Host $host
+            Write-DebugLine "loss killing_host pid=$($hostProcess.Process.Id)"
+            Stop-Host $hostProcess
         }
         Assert-Equal 22 $ig.ExitCode 'host loss IG exit'
         Assert-Match $ig.Stdout 'ig phase=request_outcome=unknown' 'host loss outcome unknown'
         Assert-Match $ig.Stdout 'ig phase=connection_lost' 'host loss connection lost'
     } finally {
-        Stop-Host $host
+        Stop-Host $hostProcess
     }
 }
 
@@ -476,8 +507,8 @@ Invoke-Step 'incompatible-dll' {
     $adapter = Join-Path $PSScriptRoot 'stage0_adapter.dll'
     $backup = Join-Path $PSScriptRoot 'stage0_adapter.dll.real'
     Copy-Item -LiteralPath $adapter -Destination $backup
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'stage0_bad_abi.dll') -Destination $adapter -Force
     try {
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'stage0_bad_abi.dll') -Destination $adapter -Force
         $context = Start-Captured (Join-Path $PSScriptRoot 'stage0.exe') '--smoke' 'bad-abi'
         $exitCode = Wait-Captured $context 15000
         $stderr = Read-CapturedError $context
@@ -491,33 +522,33 @@ Invoke-Step 'incompatible-dll' {
 
 if (-not $SkipFaults) {
     Invoke-Step 'frame-size-faults' {
-        $host = Start-Host 'frames-host'
+        $hostProcess = Start-Host 'frames-host'
         try {
-            $partial = Start-Captured (Join-Path $PSScriptRoot 'stage0-fault.exe') "partial $($host.Process.Id)" 'fault-partial'
+            $partial = Start-Captured (Join-Path $PSScriptRoot 'stage0-fault.exe') "partial $($hostProcess.Process.Id)" 'fault-partial'
             $partialExit = Wait-Captured $partial 10000
             Assert-Equal 0 $partialExit 'partial probe exit'
             Start-Sleep -Milliseconds 500
-            Assert-Match (Read-CapturedError $host) 'ERR-STAGE0-011' 'partial frame diagnostic'
+            Assert-Match (Read-CapturedError $hostProcess) 'ERR-STAGE0-011' 'partial frame diagnostic'
 
-            $oversize = Start-Captured (Join-Path $PSScriptRoot 'stage0-fault.exe') "oversize $($host.Process.Id)" 'fault-oversize'
+            $oversize = Start-Captured (Join-Path $PSScriptRoot 'stage0-fault.exe') "oversize $($hostProcess.Process.Id)" 'fault-oversize'
             $oversizeExit = Wait-Captured $oversize 10000
             Assert-Equal 0 $oversizeExit 'oversize probe exit'
             Start-Sleep -Milliseconds 500
-            Assert-Match (Read-CapturedError $host) 'ERR-STAGE0-012' 'oversize frame diagnostic'
+            Assert-Match (Read-CapturedError $hostProcess) 'ERR-STAGE0-012' 'oversize frame diagnostic'
 
-            $recovery = Invoke-IG 'frames-recovery' "$($host.Process.Id) 10 auto" 60000
+            $recovery = Invoke-IG 'frames-recovery' "$($hostProcess.Process.Id) 10 auto" 60000
             Assert-Equal 0 $recovery.ExitCode 'frame recovery exit'
             Assert-Match $recovery.Stdout 'ig phase=passed' 'frame recovery passed'
         } finally {
-            Stop-Host $host
+            Stop-Host $hostProcess
         }
     }
 
     Invoke-Step 'slow-receiver' {
-        $host = Start-Host 'slow-host'
+        $hostProcess = Start-Host 'slow-host'
         try {
-            $window = Get-HostWindow $host.Process.Id
-            $ig = Invoke-IG 'slow-ig' "$($host.Process.Id) 0 slow 731 5000 3000" 30000 'phase=slow_ready' {
+            $window = Get-HostWindow $hostProcess.Process.Id
+            $ig = Invoke-IG 'slow-ig' "$($hostProcess.Process.Id) 0 slow 731 5000 3000" 30000 'phase=slow_ready' {
                 param($context)
                 for ($index = 0; $index -lt 40; $index++) {
                     [Stage0Native]::ShowWindow($window.Handle, 6) | Out-Null
@@ -526,26 +557,30 @@ if (-not $SkipFaults) {
                     Start-Sleep -Milliseconds 30
                 }
             }
-            $hostError = Read-CapturedError $host
+            $hostError = Read-CapturedError $hostProcess
             Write-DebugLine "slow host_stderr=$hostError"
             Assert-Match $hostError 'ERR-STAGE0-014' 'slow receiver host overflow'
             Assert-Equal 23 $ig.ExitCode 'slow receiver IG exit'
             Assert-Match $ig.Stdout 'ig phase=slow_connection_lost' 'slow receiver session lost'
 
-            $recovery = Invoke-IG 'slow-recovery' "$($host.Process.Id) 10 auto" 60000
+            $recovery = Invoke-IG 'slow-recovery' "$($hostProcess.Process.Id) 10 auto" 60000
             Assert-Equal 0 $recovery.ExitCode 'slow recovery exit'
             Assert-Match $recovery.Stdout 'ig phase=passed' 'slow recovery passed'
         } finally {
-            Stop-Host $host
+            Stop-Host $hostProcess
         }
     }
 }
 
 if (-not $SkipIsolation) {
     Invoke-Step 'two-window-isolation' {
-        $hostA = Start-Host 'isolation-a-host'
-        $hostB = Start-Host 'isolation-b-host'
+        $hostA = $null
+        $hostB = $null
+        $igA = $null
+        $igB = $null
         try {
+            $hostA = Start-Host 'isolation-a-host'
+            $hostB = Start-Host 'isolation-b-host'
             $windowA = Get-HostWindow $hostA.Process.Id
             $windowB = Get-HostWindow $hostB.Process.Id
             $markerA = 3001
@@ -581,6 +616,8 @@ if (-not $SkipIsolation) {
             Assert-Match $snapshotB.Stdout 'ig phase=snapshot value=0' 'window B snapshot cleared'
             Assert-True ((Get-FirstSession $snapshotA.Stdout) -ne (Get-FirstSession $snapshotB.Stdout)) 'window snapshot sessions differ'
         } finally {
+            Stop-Captured $igA
+            Stop-Captured $igB
             Stop-Host $hostA
             Stop-Host $hostB
         }
@@ -588,17 +625,17 @@ if (-not $SkipIsolation) {
 }
 
 Invoke-Step 'rerun-and-residuals' {
-    $host = Start-Host 'rerun-host'
+    $hostProcess = Start-Host 'rerun-host'
     try {
-        $first = Invoke-IG 'rerun-1' "$($host.Process.Id) 20 auto" 60000
+        $first = Invoke-IG 'rerun-1' "$($hostProcess.Process.Id) 20 auto" 60000
         Assert-Equal 0 $first.ExitCode 'first rerun exit'
         Assert-Match $first.Stdout 'ig phase=passed' 'first rerun passed'
-        $second = Invoke-IG 'rerun-2' "$($host.Process.Id) 20 auto" 60000
+        $second = Invoke-IG 'rerun-2' "$($hostProcess.Process.Id) 20 auto" 60000
         Assert-Equal 0 $second.ExitCode 'second rerun exit'
         Assert-Match $second.Stdout 'ig phase=passed' 'second rerun passed'
         Assert-True ((Get-FirstSession $first.Stdout) -ne (Get-FirstSession $second.Stdout)) 'rerun session changed'
     } finally {
-        Stop-Host $host
+        Stop-Host $hostProcess
     }
     $residual = @(Get-Process -Name 'stage0', 'stage0-ig' -ErrorAction SilentlyContinue)
     Assert-Equal 0 $residual.Count 'no residual stage0 processes'
