@@ -1,12 +1,57 @@
 param(
     [ValidateRange(0, 10000)][int]$Samples = 100,
-    [switch]$Watch
+    [switch]$Watch,
+    [string]$RunsDir = ''
 )
 
 $ErrorActionPreference = 'Stop'
-$runId = [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffZ') + '-' + [Guid]::NewGuid().ToString('N').Substring(0, 8)
-$root = Join-Path $PSScriptRoot ('runs\' + $runId)
-New-Item -ItemType Directory -Path $root | Out-Null
+
+function Resolve-BundleRoot([string]$StartDir) {
+    $dir = $StartDir
+    for ($i = 0; $i -lt 4 -and -not [string]::IsNullOrEmpty($dir); $i++) {
+        if ((Test-Path -LiteralPath (Join-Path $dir 'BUILD-INFO.txt')) -or
+            (Test-Path -LiteralPath (Join-Path $dir 'run-matrix.ps1'))) {
+            return $dir
+        }
+        $parent = Split-Path -Path $dir -Parent
+        if ($parent -eq $dir) {
+            break
+        }
+        $dir = $parent
+    }
+    return $null
+}
+
+function Get-VariantTag([string]$BundleRoot, [string]$ScriptDir) {
+    if ([string]::IsNullOrEmpty($BundleRoot)) {
+        return ''
+    }
+    $normRoot = [IO.Path]::GetFullPath($BundleRoot).TrimEnd('\', '/')
+    $normScript = [IO.Path]::GetFullPath($ScriptDir).TrimEnd('\', '/')
+    $prefix = $normRoot + [IO.Path]::DirectorySeparatorChar
+    if (-not $normScript.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
+        return ''
+    }
+    $rel = $normScript.Substring($prefix.Length).TrimStart('\', '/')
+    return ($rel -replace '[\\/]+', '-')
+}
+
+$bundleRoot = Resolve-BundleRoot $PSScriptRoot
+$runsBase = if ([string]::IsNullOrWhiteSpace($RunsDir)) {
+    if ($bundleRoot) { Join-Path $bundleRoot 'runs' } else { Join-Path $PSScriptRoot 'runs' }
+} else {
+    $RunsDir
+}
+$scenarioTag = if ($Watch) { 'watch' } else { 'run' }
+$variantTag = Get-VariantTag $bundleRoot $PSScriptRoot
+$idParts = @([DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffZ'), $scenarioTag)
+if ($variantTag) {
+    $idParts += $variantTag
+}
+$idParts += [Guid]::NewGuid().ToString('N').Substring(0, 8)
+$runId = $idParts -join '-'
+$root = Join-Path $runsBase $runId
+New-Item -ItemType Directory -Path $root -Force | Out-Null
 $debugLog = Join-Path $root 'debug.log'
 $success = $false
 $hostProcess = $null

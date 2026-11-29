@@ -355,8 +355,98 @@ EOF
 "$cc32" -O2 -s -municode "$staging/injector.c" -o "$bundle/x86-injection/stage0-injector.exe"
 cp -- "$source_dir/run-inject.ps1" "$bundle/x86-injection/run-inject.ps1"
 
-# 5. Копирование общих файлов, генерация README и BUILD-INFO
+# 5. Копирование общих файлов, генерация лаунчеров, README и BUILD-INFO
 cp -- "$source_dir/run-matrix.ps1" "$bundle/run-matrix.ps1"
+
+python3 - "$bundle" <<'PY'
+from pathlib import Path
+import sys
+
+bundle = Path(sys.argv[1])
+
+def write_cmd(name: str, lines: list[str]) -> None:
+    (bundle / name).write_bytes(("\r\n".join(lines) + "\r\n").encode("ascii"))
+
+def make_simple_launcher(ps_rel_path: str, args: str) -> list[str]:
+    return [
+        "@echo off",
+        "setlocal",
+        f'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0{ps_rel_path}" {args}',
+        'set "EXIT_CODE=%ERRORLEVEL%"',
+        "echo.",
+        'if "%EXIT_CODE%"=="0" (',
+        "    echo Done (exit code 0^).",
+        ") else (",
+        "    echo Failed (exit code %EXIT_CODE%^).",
+        ")",
+        'powershell.exe -NoProfile -Command "if ([Console]::IsInputRedirected) { exit 1 } else { exit 0 }" >nul 2>&1',
+        "if not errorlevel 1 pause",
+        "exit /b %EXIT_CODE%",
+    ]
+
+def make_inject_launcher(lang: str) -> list[str]:
+    ps_cmd = (
+        "$targetPid = 0; "
+        "if ($env:STAGE0_PID) { "
+        "if ($env:STAGE0_PID -notmatch '^\\d+$') { Write-Host 'Invalid PID argument.'; exit 2 }; "
+        "$targetPid = [int]$env:STAGE0_PID "
+        "} else { "
+        "$procs = @(Get-Process -Name 'l2' -ErrorAction SilentlyContinue); "
+        "if ($procs.Count -eq 1) { "
+        "$targetPid = $procs[0].Id; Write-Host ('Found l2.exe (PID: ' + $targetPid + ')') "
+        "} else { "
+        "if ($procs.Count -gt 1) { "
+        "Write-Host 'Multiple l2.exe processes found:'; "
+        "foreach ($p in $procs) { Write-Host ('  PID ' + $p.Id + '  Title: ' + $p.MainWindowTitle) } "
+        "} else { "
+        "Write-Host 'Process l2.exe not found. Start l2.exe or enter PID manually.' "
+        "}; "
+        "$raw = Read-Host 'Enter TargetPid (or press Enter to cancel)'; "
+        "if ($null -eq $raw) { exit 1 }; "
+        "$raw = $raw.Trim(); "
+        "if (-not $raw) { exit 1 }; "
+        "if ($raw -notmatch '^\\d+$') { Write-Host 'Invalid PID.'; exit 2 }; "
+        "$targetPid = [int]$raw "
+        "} "
+        "}; "
+        "& $env:STAGE0_SCRIPT -TargetPid $targetPid -Lang $env:STAGE0_LANG -AutoWindowEvents; "
+        "exit $LASTEXITCODE"
+    )
+    return [
+        "@echo off",
+        "setlocal",
+        'set "STAGE0_SELF=%~f0"',
+        'set "STAGE0_SCRIPT=%~dp0x86-injection\\run-inject.ps1"',
+        f'set "STAGE0_LANG={lang}"',
+        'set "STAGE0_PID=%~1"',
+        "",
+        "net session >nul 2>&1",
+        "if errorlevel 1 (",
+        "    echo Requesting Administrator privileges...",
+        '    powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$q = [char]34; $a = $q + $env:STAGE0_SELF + $q; if ($env:STAGE0_PID) { $a += \' \' + $env:STAGE0_PID }; Start-Process -FilePath \'cmd.exe\' -ArgumentList \'/c\', ($q + $a + $q) -Verb RunAs"',
+        "    exit /b %ERRORLEVEL%",
+        ")",
+        "",
+        f'powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "{ps_cmd}"',
+        'set "EXIT_CODE=%ERRORLEVEL%"',
+        "echo.",
+        'if "%EXIT_CODE%"=="0" (',
+        "    echo Done (exit code 0^).",
+        ") else (",
+        "    echo Failed (exit code %EXIT_CODE%^).",
+        ")",
+        'powershell.exe -NoProfile -Command "if ([Console]::IsInputRedirected) { exit 1 } else { exit 0 }" >nul 2>&1',
+        "if not errorlevel 1 pause",
+        "exit /b %EXIT_CODE%",
+    ]
+
+write_cmd("1-run-single.cmd", make_simple_launcher(r"go\import\run.ps1", "-Samples 100"))
+write_cmd("2-run-watch.cmd", make_simple_launcher(r"go\import\run.ps1", "-Samples 100 -Watch"))
+write_cmd("3-run-acceptance.cmd", make_simple_launcher(r"go\import\run-acceptance.ps1", "-Samples 100 -AutoWindowEvents"))
+write_cmd("4-run-matrix.cmd", make_simple_launcher("run-matrix.ps1", "-Samples 100"))
+write_cmd("5-inject-l2-go.cmd", make_inject_launcher("go"))
+write_cmd("6-inject-l2-rust.cmd", make_inject_launcher("rust"))
+PY
 
 {
     printf 'version=%s\nsource_revision=%s\nsource_state=%s\n' \
@@ -374,10 +464,24 @@ cat > "$bundle/README.md" <<'EOF'
 1. **Стендовый режим (x64)** — проверка собственного оконного хоста.
 2. **Режим внедрения (x86)** — проверка на реальном `l2.exe`.
 
-Скрипты `.ps1` запускайте из PowerShell с обходом политики:
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File <скрипт.ps1>
-```
+Распакуйте архив в папку с правом записи. В корне архива лежат готовые файлы запуска (`.cmd`) со всеми нужными параметрами — достаточно запустить их двойным кликом в Проводнике (или из терминала):
+
+| Файл | Назначение |
+|---|---|
+| `1-run-single.cmd` | Одиночный прогон x64 (`go\import\run.ps1 -Samples 100`) |
+| `2-run-watch.cmd` | События окна вручную x64 (`go\import\run.ps1 -Samples 100 -Watch`) |
+| `3-run-acceptance.cmd` | Полная приёмка отказов x64 (`go\import\run-acceptance.ps1 -Samples 100 -AutoWindowEvents`) |
+| `4-run-matrix.cmd` | Матрица 16 прогонов x64 (`run-matrix.ps1 -Samples 100`) |
+| `5-inject-l2-go.cmd` | Внедрение в `l2.exe` x86 (Go): сам запрашивает права администратора и находит PID `l2.exe` |
+| `6-inject-l2-rust.cmd` | Внедрение в `l2.exe` x86 (Rust): сам запрашивает права администратора и находит PID `l2.exe` |
+
+При запуске двойным кликом окно останется открытым после завершения, чтобы можно было увидеть итог и путь к отчёту.
+
+Если нужен ручной запуск из терминала (например, с дополнительными флагами), откройте его в корне архива:
+- **Git Bash (Warp)** — основной вариант.
+- **PowerShell** — второй вариант.
+
+Каждую команду ниже можно копировать и вставлять целиком — политика выполнения обходится автоматически, переходить в подпапки не нужно.
 
 ---
 
@@ -386,28 +490,60 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File <скрипт.ps1>
 В папках `go\import`, `go\runtime`, `rust\import`, `rust\runtime` лежат готовые хосты.
 
 ### 1.1. Одиночный прогон
+Быстрый запуск: двойной клик по `1-run-single.cmd`.
+
+Git Bash (Warp):
+```bash
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./go/import/run.ps1 -Samples 100
+```
+
+PowerShell:
 ```powershell
-.\go\import\run.ps1 -Samples 100
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\go\import\run.ps1 -Samples 100
 ```
 Ожидается `Report: ...debug.log` и `result=True`.
 
 ### 1.2. События окна вручную
+Быстрый запуск: двойной клик по `2-run-watch.cmd`.
+
+Git Bash (Warp):
+```bash
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./go/import/run.ps1 -Samples 100 -Watch
+```
+
+PowerShell:
 ```powershell
-.\go\import\run.ps1 -Samples 100 -Watch
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\go\import\run.ps1 -Samples 100 -Watch
 ```
 Дождитесь приглашения, проверьте заголовок `PID <PID> | Marker 731`, сверните и восстановите окно. В журнале появятся `ig event=window_state` с `sequence=1 minimized=1` и `sequence=2 minimized=0`.
 
 ### 1.3. Полная приёмка отказов
+Быстрый запуск: двойной клик по `3-run-acceptance.cmd`.
+
+Git Bash (Warp):
+```bash
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./go/import/run-acceptance.ps1 -Samples 100 -AutoWindowEvents
+```
+
+PowerShell:
 ```powershell
-.\go\import\run-acceptance.ps1 -Samples 100 -AutoWindowEvents
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\go\import\run-acceptance.ps1 -Samples 100 -AutoWindowEvents
 ```
 Скрипт последовательно проверяет: базовый обмен, видимую метку и снимок окна, события окна, перезапуск панели, потерю хоста при ожидающем запросе, отсутствующую и несовместимую DLL, неполный и слишком большой кадр, медленного получателя, изоляцию двух окон и повторный прогон без остаточных процессов. Без `-AutoWindowEvents` шаг событий окна ждёт ручного сворачивания и восстановления.
 
-Каждый прогон создаёт `runs\<ID>\debug.log`, снимки `*.png`, журналы `*.stdout.log` и `*.stderr.log`. Для отладочных прогонов доступны `-SkipFaults` и `-SkipIsolation`.
+Каждый прогон создаёт `runs\<ID>\debug.log` (в общей папке `runs\` в корне архива), снимки `*.png`, журналы `*.stdout.log` и `*.stderr.log`. Для отладочных прогонов доступны `-SkipFaults` и `-SkipIsolation`.
 
 ### 1.4. Матрица
+Быстрый запуск: двойной клик по `4-run-matrix.cmd`.
+
+Git Bash (Warp):
+```bash
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./run-matrix.ps1 -Samples 100
+```
+
+PowerShell:
 ```powershell
-.\run-matrix.ps1 -Samples 100
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\run-matrix.ps1 -Samples 100
 ```
 16 запусков, в конце `Failed runs: 0`.
 
@@ -415,12 +551,37 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File <скрипт.ps1>
 
 ## Часть 2. Внедрение в `l2.exe` (x86)
 
-Нужны права администратора, оконный режим клиента и запущенный клиент до окна игры.
+Нужны права администратора (запустите Warp или PowerShell от имени администратора), оконный режим клиента и запущенный клиент до окна игры.
 
 ### 2.1. Полная приёмка на целевом клиенте
+Быстрый запуск: запустите `l2.exe` и дважды кликните по `5-inject-l2-go.cmd` (для Go) или `6-inject-l2-rust.cmd` (для Rust). Файл сам запросит права администратора и найдёт PID запущенного `l2.exe` (если запущено несколько окон или процесс называется иначе — попросит ввести PID).
+
+Ручной запуск (PID процесса `l2.exe` определяется автоматически):
+
+Git Bash (Warp):
+```bash
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./x86-injection/run-inject.ps1 -Lang go -AutoWindowEvents
+```
+
+PowerShell:
 ```powershell
-cd .\x86-injection\
-.\run-inject.ps1 -TargetPid 12345 -Lang go -AutoWindowEvents
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\x86-injection\run-inject.ps1 -Lang go -AutoWindowEvents
+```
+Для Rust замените `-Lang go` на `-Lang rust`.
+
+Если запущено несколько окон `l2.exe` или процесс называется иначе, узнайте нужный PID одним из способов:
+- **Диспетчер задач** (`Ctrl+Shift+Esc`) → вкладка **Подробности** → найдите `l2.exe`, столбец **ИД процесса (PID)**;
+- **Git Bash (Warp)**:
+  ```bash
+  tasklist | grep -i l2.exe
+  ```
+- **PowerShell**:
+  ```powershell
+  Get-Process -Name l2 | Select-Object Id, MainWindowTitle
+  ```
+И передайте найденный PID через `-TargetPid <PID>` (например, `-TargetPid 12345`):
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\x86-injection\run-inject.ps1 -TargetPid 12345 -Lang go -AutoWindowEvents
 ```
 
 Скрипт фиксирует PID, путь, SHA-256 и версию клиента, архитектуру процесса, HWND и заголовок окна, хеши адаптера и IG. Затем:
@@ -433,10 +594,8 @@ cd .\x86-injection\
 
 Без `-AutoWindowEvents` шаг событий окна ждёт ручного сворачивания и восстановления. Шаг завершения клиента разрушительный; для прогона без него добавьте `-SkipKill`. Если DLL уже внедрена, добавьте `-SkipInjection`.
 
-Для Rust: `-Lang rust`.
-
 ### 2.2. Где результаты
-`x86-injection\runs\<ID>\debug.log` и файлы рядом: снимок метки, журналы IG, копия журнала адаптера `adapter-<PID>-*.log`. Журнал адаптера создаётся в `%TEMP%\lineage2-stage0-adapter-<PID>.log`.
+Все логи всех сценариев сохраняются в общую папку `runs\` в корне архива: для внедрения это `runs\<timestamp>-inject-<go|rust>-<id>\debug.log` и файлы рядом (снимок метки, журналы IG, копия журнала адаптера `adapter-<PID>-*.log`). Исходный журнал адаптера создаётся в `%TEMP%\lineage2-stage0-adapter-<PID>.log`.
 
 ---
 
@@ -461,7 +620,7 @@ cd .\x86-injection\
 
 ## Если что-то упало
 
-Пришлите каталог `runs\<ID>` целиком: `debug.log`, `*.stdout.log`, `*.stderr.log`, снимки и журнал адаптера. Не удаляйте исходные файлы прогона.
+Все запуски (стенд, приёмка, матрица, внедрение в `l2.exe`, `LS-Preflight.exe`) пишут журналы в общую папку `runs\` в корне архива. Пришлите каталог `runs\<ID>` целиком: `debug.log`, `*.stdout.log`, `*.stderr.log`, снимки и журнал адаптера. Не удаляйте исходные файлы прогона.
 EOF
 
 # 6. Упаковка и проверка
@@ -474,6 +633,8 @@ import zipfile
 bundle, archive = map(Path, sys.argv[1:])
 expected = {
     "README.md", "BUILD-INFO.txt", "run-matrix.ps1", "LS-Preflight.exe",
+    "1-run-single.cmd", "2-run-watch.cmd", "3-run-acceptance.cmd",
+    "4-run-matrix.cmd", "5-inject-l2-go.cmd", "6-inject-l2-rust.cmd",
     "x86-injection/stage0-injector.exe", "x86-injection/run-inject.ps1",
     "x86-injection/go/stage0_adapter_go_x86.dll", "x86-injection/go/stage0-ig_x86.exe",
     "x86-injection/go/adapter.h",

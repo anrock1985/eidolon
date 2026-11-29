@@ -26,3 +26,4 @@ Thumbs.db
 ### Локальные сборки Go и Rust ###
 /ig/go/ig-go.exe
 /ig/rust/target/
+/builds/

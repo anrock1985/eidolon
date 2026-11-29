@@ -1,6 +1,7 @@
 param(
     [ValidateRange(0, 10000)][int]$Samples = 100,
-    [ValidateRange(1, 5)][int]$RepeatsPerBlock = 1
+    [ValidateRange(1, 5)][int]$RepeatsPerBlock = 1,
+    [string]$RunsDir = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -20,7 +21,11 @@ foreach ($order in $orders) {
             $variant = $matrix[$label]
             $runner = Join-Path $PSScriptRoot (Join-Path $variant 'run.ps1')
             Write-Host "Block $order, repeat $($repeat + 1), variant $label"
-            & $shell -NoProfile -ExecutionPolicy Bypass -File $runner -Samples $Samples
+            $runArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $runner, '-Samples', $Samples)
+            if (-not [string]::IsNullOrWhiteSpace($RunsDir)) {
+                $runArgs += @('-RunsDir', $RunsDir)
+            }
+            & $shell @runArgs
             if ($LASTEXITCODE -ne 0) {
                 $failed++
             }

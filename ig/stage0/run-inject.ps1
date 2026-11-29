@@ -1,5 +1,6 @@
 param(
-    [Parameter(Mandatory = $true)][int]$TargetPid,
+    [int]$TargetPid = 0,
+    [string]$ProcessName = 'l2',
     [ValidateSet('go', 'rust')][string]$Lang = 'go',
     [ValidateRange(0, 10000)][int]$Samples = 100,
     [int]$Marker = 0,
@@ -7,13 +8,61 @@ param(
     [ValidateRange(1, 600000)][int]$HoldMs = 10000,
     [switch]$SkipInjection,
     [switch]$SkipKill,
-    [switch]$AutoWindowEvents
+    [switch]$AutoWindowEvents,
+    [string]$RunsDir = ''
 )
 
 $ErrorActionPreference = 'Stop'
-$runId = [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffZ') + '-' + [Guid]::NewGuid().ToString('N').Substring(0, 8)
-$root = Join-Path $PSScriptRoot ('runs\' + $runId)
-New-Item -ItemType Directory -Path $root | Out-Null
+
+if ($PSBoundParameters.ContainsKey('TargetPid')) {
+    if ($TargetPid -le 0) {
+        [Console]::Error.WriteLine("ERR-STAGE0-065 invalid TargetPid: $TargetPid")
+        exit 2
+    }
+} else {
+    $lookupName = $ProcessName -replace '\.exe$', ''
+    $procs = @(Get-Process -Name $lookupName -ErrorAction SilentlyContinue)
+    if ($procs.Count -eq 1) {
+        $TargetPid = $procs[0].Id
+        Write-Host "Auto-detected $lookupName.exe (PID: $TargetPid)"
+    } elseif ($procs.Count -gt 1) {
+        Write-Host "Multiple $lookupName.exe processes found:"
+        foreach ($p in $procs) {
+            Write-Host "  PID $($p.Id)  Title: $($p.MainWindowTitle)"
+        }
+        [Console]::Error.WriteLine("ERR-STAGE0-066 multiple $lookupName.exe processes found; specify -TargetPid <PID>")
+        exit 2
+    } else {
+        [Console]::Error.WriteLine("ERR-STAGE0-060 process $lookupName.exe not found; start $lookupName.exe or pass -TargetPid <PID>")
+        exit 2
+    }
+}
+
+function Resolve-BundleRoot([string]$StartDir) {
+    $dir = $StartDir
+    for ($i = 0; $i -lt 4 -and -not [string]::IsNullOrEmpty($dir); $i++) {
+        if ((Test-Path -LiteralPath (Join-Path $dir 'BUILD-INFO.txt')) -or
+            (Test-Path -LiteralPath (Join-Path $dir 'run-matrix.ps1'))) {
+            return $dir
+        }
+        $parent = Split-Path -Path $dir -Parent
+        if ($parent -eq $dir) {
+            break
+        }
+        $dir = $parent
+    }
+    return $null
+}
+
+$bundleRoot = Resolve-BundleRoot $PSScriptRoot
+$runsBase = if ([string]::IsNullOrWhiteSpace($RunsDir)) {
+    if ($bundleRoot) { Join-Path $bundleRoot 'runs' } else { Join-Path $PSScriptRoot 'runs' }
+} else {
+    $RunsDir
+}
+$runId = [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffZ') + "-inject-$Lang-" + [Guid]::NewGuid().ToString('N').Substring(0, 8)
+$root = Join-Path $runsBase $runId
+New-Item -ItemType Directory -Path $root -Force | Out-Null
 $debugLog = Join-Path $root 'debug.log'
 $script:failedSteps = 0
 $script:stepResults = @()

@@ -63,8 +63,17 @@ rustc --edition 2024 --target i686-pc-windows-gnu --crate-type cdylib \
 
 Готовый архив и описание версии находятся в [каталоге комплектов этапа 0](../../builds/stage0-windows/README.md).
 
-Распакуйте ZIP в обычную папку с правом записи. Из PowerShell в корне архива удобно запустить один автоматический опыт и один опыт с ручным событием в окне.
+Распакуйте ZIP в обычную папку с правом записи. В корне архива лежат готовые файлы запуска (`.cmd`) со всеми нужными параметрами — достаточно запустить нужный файл двойным кликом (`1-run-single.cmd`, `2-run-watch.cmd`, `3-run-acceptance.cmd`, `4-run-matrix.cmd`).
 
+Для ручного запуска откройте терминал в корне архива (основной вариант — Git Bash в Warp, второй вариант — чистый PowerShell). Удобно запустить один автоматический опыт и один опыт с ручным событием в окне.
+
+Git Bash (Warp):
+```bash
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./go/import/run.ps1 -Samples 100
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./go/import/run.ps1 -Samples 100 -Watch
+```
+
+PowerShell:
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\go\import\run.ps1 -Samples 100
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\go\import\run.ps1 -Samples 100 -Watch
@@ -74,6 +83,12 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\go\import\run.ps1 -Sam
 
 Для последовательной серии из корня ZIP запустите:
 
+Git Bash (Warp):
+```bash
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./run-matrix.ps1 -Samples 100
+```
+
+PowerShell:
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\run-matrix.ps1 -Samples 100
 ```
@@ -92,14 +107,20 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\run-matrix.ps1 -Sample
 **Порядок действий:**
 
 1. Запустите ваш локальный `l2.exe` обычным способом.
-2. Узнайте PID игры (например, в Диспетчере задач или через `tasklist | findstr l2.exe`).
-3. Откройте PowerShell в папке `x86-injection` и запустите:
+2. Запустите двойным кликом `5-inject-l2-go.cmd` (для Go) или `6-inject-l2-rust.cmd` (для Rust) в корне архива — файл сам запросит права администратора и найдёт PID процесса `l2.exe`.
+3. Или запустите вручную из Git Bash (в Warp) / PowerShell от имени администратора в корне архива (PID процесса `l2.exe` определяется автоматически):
 
-```powershell
-.\run-inject.ps1 -TargetPid <PID_ИГРЫ> -Lang go
+Git Bash (Warp):
+```bash
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./x86-injection/run-inject.ps1 -Lang go -AutoWindowEvents
 ```
 
-*(Замените `<PID_ИГРЫ>` на фактический PID. Для Rust используйте `-Lang rust`. Перед переключением языка адаптера перезапустите `l2.exe`.)*
+PowerShell:
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\x86-injection\run-inject.ps1 -Lang go -AutoWindowEvents
+```
+
+*(Для Rust используйте `-Lang rust`. Перед переключением языка адаптера перезапустите `l2.exe`. Если запущено несколько окон `l2.exe` или процесс называется иначе, узнайте PID в Диспетчере задач → «Подробности», через `tasklist | grep -i l2.exe` в Git Bash или `Get-Process -Name l2 | Select-Object Id, MainWindowTitle` в PowerShell и передайте `-TargetPid <PID>`.)*
 
 Скрипт выполнит три шага: внедрит DLL, найдёт окно игры и вызовет `Stage0Init`, а затем запустит IG. IG подключится к DLL по именованному каналу, проверит контракт и язык адаптера, установит метку, и заголовок окна игры изменится на `PID <PID> | Marker <N>`. Сворачивание и восстановление окна игры вызовет отправку `windowEvent` в IG.
 
@@ -114,7 +135,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\run-matrix.ps1 -Sample
 
 ## Что вернуть с Windows
 
-После каждого опыта путь к отчёту выводится в консоль. В папке варианта создаётся `runs/<ID>/debug.log`. Удобнее передать целиком папки `runs` использованных вариантов. Каждый `debug.log` уже включает:
+После каждого опыта путь к отчёту выводится в консоль. Все сценарии (одиночный прогон, `-Watch`, приёмка, матрица, внедрение в `l2.exe`, `LS-Preflight.exe`) пишут логи в один общий верхнеуровневый каталог `runs/` в корне архива (`runs/<timestamp>-<сценарий>-<вариант>-<id>/debug.log`). Удобнее передать целиком папку `runs/`. Каждый `debug.log` уже включает:
 
 - время и ID прогона, версию ОС, профиль загрузки, PID и SHA-256 компонентов;
 - стадии запуска и переподключения, порядковые номера событий, ID, операции и ответы, ошибки Windows и коды `ERR-STAGE0-…`;
