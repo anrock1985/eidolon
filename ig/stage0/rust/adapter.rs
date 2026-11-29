@@ -57,6 +57,7 @@ unsafe extern "system" {
     ) -> i32;
 
     fn GetCurrentProcessId() -> u32;
+    fn GetLastError() -> u32;
     fn Sleep(dw_milliseconds: u32);
 }
 
@@ -142,7 +143,7 @@ fn run_pipe_server(hwnd: usize, rx: mpsc::Receiver<[u32; 4]>) {
         pipe = unsafe {
             CreateNamedPipeW(
                 name_w.as_ptr(),
-                3 | 0x00080000, // PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE
+                3,              // PIPE_ACCESS_DUPLEX (без FIRST_PIPE_INSTANCE)
                 4 | 2 | 1 | 8,  // PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_NOWAIT | PIPE_REJECT_REMOTE_CLIENTS
                 1,
                 4096,
@@ -163,7 +164,8 @@ fn run_pipe_server(hwnd: usize, rx: mpsc::Receiver<[u32; 4]>) {
     loop {
         if !connected {
             let res = unsafe { ConnectNamedPipe(pipe, ptr::null_mut()) };
-            if res != 0 {
+            let err = unsafe { GetLastError() };
+            if res != 0 || err == 535 { // ERROR_PIPE_CONNECTED
                 connected = true;
                 handshake_done = false;
             } else {
@@ -189,18 +191,13 @@ fn run_pipe_server(hwnd: usize, rx: mpsc::Receiver<[u32; 4]>) {
         };
 
         if res == 0 || bytes_read != 16 {
-            if !connected {
+            let err = unsafe { GetLastError() };
+            if err == 232 { // ERROR_NO_DATA
                 thread::sleep(Duration::from_millis(10));
                 continue;
             }
-            let zero = [0u8; 16];
-            let zero_res = unsafe {
-                WriteFile(pipe, zero.as_ptr() as *const c_void, 0, &mut bytes_read, ptr::null_mut())
-            };
-            if zero_res == 0 {
-                unsafe { DisconnectNamedPipe(pipe) };
-                connected = false;
-            }
+            unsafe { DisconnectNamedPipe(pipe) };
+            connected = false;
             thread::sleep(Duration::from_millis(10));
             continue;
         }
@@ -223,9 +220,9 @@ fn run_pipe_server(hwnd: usize, rx: mpsc::Receiver<[u32; 4]>) {
         } else if kind == WINDOW_STATE {
             write_msg(pipe, RESPONSE, id, MINIMIZED.load(Ordering::Relaxed), 0);
         } else if kind == SET_MARKER {
-            let prev = MARKER.swap(value, Ordering::Relaxed);
+            MARKER.swap(value, Ordering::Relaxed);
             update_window_title(hwnd);
-            write_msg(pipe, RESPONSE, id, prev, 0);
+            write_msg(pipe, RESPONSE, id, value, 0); // Отправляем новое значение, как host.c
         } else {
             write_msg(pipe, ERROR_REPLY, id, 13, 0);
         }

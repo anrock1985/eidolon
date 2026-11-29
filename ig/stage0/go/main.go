@@ -100,18 +100,15 @@ func runPipeServer(hwnd uintptr) {
 	pipeName, _ := syscall.UTF16PtrFromString(name)
 
 	for {
-		h, _, err := createPipe.Call(
+		h, _, _ := createPipe.Call(
 			uintptr(unsafe.Pointer(pipeName)),
-			uintptr(3|0x00080000), // PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE
-			uintptr(4|2|1|8),      // PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_NOWAIT | PIPE_REJECT_REMOTE_CLIENTS
+			uintptr(3),        // PIPE_ACCESS_DUPLEX (без FIRST_PIPE_INSTANCE)
+			uintptr(4|2|1|8),  // PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_NOWAIT | PIPE_REJECT_REMOTE_CLIENTS
 			1, 4096, 4096, 0, uintptr(unsafe.Pointer(&secAttr)),
 		)
 		if h != uintptr(syscall.InvalidHandle) {
 			activePipe = syscall.Handle(h)
 			break
-		}
-		if err == syscall.ERROR_ACCESS_DENIED {
-			return // Канал уже создан
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
@@ -167,9 +164,9 @@ func runPipeServer(hwnd uintptr) {
 			} else if kind == windowState {
 				sendMsg(response, id, minimized.Load())
 			} else if kind == setMarker {
-				prev := currentMarker.Swap(value)
+				currentMarker.Swap(value)
 				updateWindowTitle(hwnd)
-				sendMsg(response, id, prev)
+				sendMsg(response, id, value) // Отправляем новое значение, как host.c
 			} else {
 				sendMsg(errorReply, id, 13)
 			}

@@ -16,7 +16,6 @@ if [[ -e "$destination/$archive" || -e "$destination/SHA256SUMS" ]]; then
     exit 2
 fi
 
-# Используем HEAD, чтобы собрать текущие изменения
 host_revision=$(git -C "$source_dir" rev-parse HEAD)
 preflight_revision=$(git -C "$source_dir" rev-parse HEAD)
 
@@ -51,11 +50,9 @@ mkdir -p "$bundle/x86-injection/go" "$bundle/x86-injection/rust"
         go build -trimpath -buildmode=c-shared -o "$bundle/x86-injection/go/stage0_adapter_x86.dll" .
     GOOS=windows GOARCH=386 CGO_ENABLED=0 \
         go build -trimpath -o "$bundle/x86-injection/go/stage0-ig_x86.exe" ./ig
-    # Переименовываем заголовок, который Go кладет рядом с DLL
     if [[ -f "$bundle/x86-injection/go/stage0_adapter_x86.h" ]]; then
         mv "$bundle/x86-injection/go/stage0_adapter_x86.h" "$bundle/x86-injection/go/adapter.h"
     fi
-    # Удаляем файл импорта, если он создался
     rm -f "$bundle/x86-injection/go/stage0_adapter_x86.dll.a"
 )
 
@@ -65,7 +62,6 @@ mkdir -p "$bundle/x86-injection/go" "$bundle/x86-injection/rust"
     rustc --edition 2024 --target i686-pc-windows-gnu --crate-type cdylib \
         -C opt-level=3 -C panic=abort -C linker=i686-w64-mingw32-gcc \
         adapter.rs -o "$bundle/x86-injection/rust/stage0_adapter_x86.dll"
-    # Удаляем импорт-библиотеку MinGW, которая не нужна в релизе
     rm -f "$bundle/x86-injection/rust/libstage0_adapter_x86.dll.a"
     rustc --edition 2024 --target i686-pc-windows-gnu \
         -C opt-level=3 -C linker=i686-w64-mingw32-gcc \
@@ -124,7 +120,6 @@ int main(int argc, char** argv) {
     WaitForSingleObject(hThread, INFINITE);
     CloseHandle(hThread);
 
-    // Ждём появления окна
     EnumData data = { pid, NULL };
     for (int i = 0; i < 50 && !data.hwnd; ++i) {
         EnumWindows(EnumWindowsProc, (LPARAM)&data);
@@ -132,7 +127,6 @@ int main(int argc, char** argv) {
     }
     if (!data.hwnd) { printf("Window not found\n"); return 1; }
 
-    // Вычисляем адрес Stage0Init
     HMODULE localMod = LoadLibraryA(absPath);
     if (!localMod) { printf("Local LoadLibrary failed\n"); return 1; }
     FARPROC localInit = GetProcAddress(localMod, "Stage0Init");
@@ -172,7 +166,7 @@ i686-w64-mingw32-gcc -O2 -s "$staging/injector.c" -o "$bundle/x86-injection/stag
 # 5. Генерация скрипта запуска для инжектора
 cat > "$bundle/x86-injection/run-inject.ps1" <<'EOF'
 param(
-    [Parameter(Mandatory=$true)][int]$Pid,
+    [Parameter(Mandatory=$true)][int]$TargetPid,
     [ValidateSet("go", "rust")][string]$Lang = "go"
 )
 $ErrorActionPreference = 'Stop'
@@ -182,12 +176,12 @@ $igPath = Join-Path $PSScriptRoot "$Lang\stage0-ig_x86.exe"
 
 if (-not (Test-Path $dllPath)) { throw "DLL not found: $dllPath" }
 
-Write-Host "Injecting $dllPath into PID $Pid..."
-& $injector $Pid $dllPath
+Write-Host "Injecting $dllPath into PID $TargetPid..."
+& $injector $TargetPid $dllPath
 if ($LASTEXITCODE -ne 0) { throw "Injection failed" }
 
 Write-Host "Starting IG..."
-& $igPath $Pid 100 auto
+& $igPath $TargetPid 100 auto
 EOF
 
 # 6. Копирование общих файлов
@@ -239,10 +233,10 @@ with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as target:
                 sys.exit(f"Expected PE file: {name}")
             machine = int.from_bytes(payload[offset+4:offset+6], "little")
             if name.startswith("x86-injection") or "_x86" in name:
-                if machine != 0x014c:  # IMAGE_FILE_MACHINE_I386
+                if machine != 0x014c:
                     sys.exit(f"Expected x86 PE file: {name}")
             else:
-                if machine != 0x8664:  # IMAGE_FILE_MACHINE_AMD64
+                if machine != 0x8664:
                     sys.exit(f"Expected x64 PE file: {name}")
         manifest.append(f"{hashlib.sha256(payload).hexdigest()}  {name}\n")
         target.writestr(name, payload)
