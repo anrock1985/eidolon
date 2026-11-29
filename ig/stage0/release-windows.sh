@@ -58,23 +58,33 @@ cc32=${STAGE0_CC32:-i686-w64-mingw32-gcc}
     rm -f "$bundle/x86-injection/go/stage0_adapter_go_x86.dll.a"
 )
 
-# Rust x86. Для i686-pc-windows-gnu компоновщик mingw требует заглушку
-# _Unwind_Resume, иначе сборка падает на неразрешённом символе.
-cat > "$staging/unwind_stub.c" <<'EOF'
+# Rust x86. На части сборок MinGW (например, с SJLJ вместо DWARF2) в libgcc_eh
+# нет _Unwind_Resume, и компоновка i686-pc-windows-gnu падает на неразрешённом
+# символе. На MinGW с DWARF2 символ уже есть в libgcc_eh, и безусловная заглушка
+# даёт конфликт определений; поэтому подключаем её только если проба не нашла символ.
+rust_x86_link_args=()
+cat > "$staging/unwind_probe.c" <<'EOF'
+extern void _Unwind_Resume(void *);
+int main(void) { _Unwind_Resume(0); return 0; }
+EOF
+if ! "$cc32" "$staging/unwind_probe.c" -lgcc_eh -o "$staging/unwind_probe.exe" >/dev/null 2>&1; then
+    cat > "$staging/unwind_stub.c" <<'EOF'
 #include <stdlib.h>
 void _Unwind_Resume(void *exception) { (void)exception; abort(); }
 EOF
-"$cc32" -c -O2 "$staging/unwind_stub.c" -o "$staging/unwind_stub.o"
+    "$cc32" -c -O2 "$staging/unwind_stub.c" -o "$staging/unwind_stub.o"
+    rust_x86_link_args=(-C "link-arg=$staging/unwind_stub.o")
+fi
 (
     cd -- "$source_dir/rust"
     rustc --edition 2024 --target i686-pc-windows-gnu --crate-type cdylib \
         -C opt-level=3 -C panic=abort -C linker="$cc32" \
-        -C link-arg="$staging/unwind_stub.o" \
+        ${rust_x86_link_args[@]+"${rust_x86_link_args[@]}"} \
         adapter.rs -o "$bundle/x86-injection/rust/stage0_adapter_rust_x86.dll"
     rm -f "$bundle/x86-injection/rust/libstage0_adapter_rust_x86.dll.a"
     rustc --edition 2024 --target i686-pc-windows-gnu \
         -C opt-level=3 -C panic=abort -C linker="$cc32" \
-        -C link-arg="$staging/unwind_stub.o" \
+        ${rust_x86_link_args[@]+"${rust_x86_link_args[@]}"} \
         ig.rs -o "$bundle/x86-injection/rust/stage0-ig_x86.exe"
 )
 
