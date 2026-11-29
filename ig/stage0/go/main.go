@@ -33,6 +33,10 @@ const (
 	response    = 100
 	windowEvent = 101
 	errorReply  = 102
+
+	// Недостающие в syscall константы Windows
+	ERROR_PIPE_CONNECTED = syscall.Errno(535)
+	ERROR_NO_DATA        = syscall.Errno(232)
 )
 
 var (
@@ -120,7 +124,7 @@ func runPipeServer(hwnd uintptr) {
 			if r1 != 0 {
 				break
 			}
-			if err == syscall.ERROR_PIPE_CONNECTED {
+			if err == ERROR_PIPE_CONNECTED {
 				break
 			}
 			time.Sleep(10 * time.Millisecond)
@@ -133,7 +137,7 @@ func runPipeServer(hwnd uintptr) {
 		for pipeConnected.Load() {
 			n, err := syscall.Read(activePipe, buf)
 			if err != nil {
-				if err == syscall.ERROR_NO_DATA {
+				if err == ERROR_NO_DATA {
 					time.Sleep(10 * time.Millisecond)
 					continue
 				}
