@@ -1,6 +1,7 @@
+use std::ffi::c_void;
 use std::fmt;
 use std::fs::{File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::os::windows::io::{AsRawHandle, RawHandle};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -36,6 +37,20 @@ unsafe extern "system" {
         mode: *const u32,
         max_collection_count: *const u32,
         collect_data_timeout: *const u32,
+    ) -> i32;
+    fn ReadFile(
+        file: RawHandle,
+        buffer: *mut u8,
+        bytes_to_read: u32,
+        bytes_read: *mut u32,
+        overlapped: *mut c_void,
+    ) -> i32;
+    fn WriteFile(
+        file: RawHandle,
+        buffer: *const u8,
+        bytes_to_write: u32,
+        bytes_written: *mut u32,
+        overlapped: *mut c_void,
     ) -> i32;
     fn GetTickCount64() -> u64;
 }
@@ -166,44 +181,59 @@ impl Session {
     fn read_frame(&mut self, deadline: Instant) -> Result<[u32; 4], FrameError> {
         let mut data = [0_u8; 16];
         loop {
-            match self.pipe.read(&mut data) {
-                Ok(16) => {
-                    let mut fields = [0_u32; 4];
-                    for (field, bytes) in fields.iter_mut().zip(data.chunks_exact(4)) {
-                        *field = u32::from_le_bytes(bytes.try_into().unwrap());
-                    }
-                    let [version, kind, sequence, value] = fields;
-                    if version != PROTOCOL {
+            let mut read = 0_u32;
+            let ok = unsafe {
+                ReadFile(
+                    self.pipe.as_raw_handle(),
+                    data.as_mut_ptr(),
+                    data.len() as u32,
+                    &mut read,
+                    std::ptr::null_mut(),
+                )
+            };
+            if ok != 0 {
+                let size = read as usize;
+                if size != 16 {
+                    return Err(FrameError::Short(size));
+                }
+                let mut fields = [0_u32; 4];
+                for (field, bytes) in fields.iter_mut().zip(data.chunks_exact(4)) {
+                    *field = u32::from_le_bytes(bytes.try_into().unwrap());
+                }
+                let [version, kind, sequence, value] = fields;
+                if version != PROTOCOL {
+                    return Err(FrameError::Io(io::Error::other(
+                        "unexpected protocol version",
+                    )));
+                }
+                if kind == WINDOW_EVENT {
+                    if sequence != self.sequence + 1 || value > 1 {
                         return Err(FrameError::Io(io::Error::other(
-                            "unexpected protocol version",
+                            "invalid event sequence or value",
                         )));
                     }
-                    if kind == WINDOW_EVENT {
-                        if sequence != self.sequence + 1 || value > 1 {
-                            return Err(FrameError::Io(io::Error::other(
-                                "invalid event sequence or value",
-                            )));
-                        }
-                        self.sequence = sequence;
-                        println!(
-                            "ig event=window_state sequence={sequence} minimized={value} generation={} session={:08x} tick_ms={}",
-                            self.generation,
-                            self.id,
-                            tick()
-                        );
-                    }
-                    return Ok(fields);
+                    self.sequence = sequence;
+                    println!(
+                        "ig event=window_state sequence={sequence} minimized={value} generation={} session={:08x} tick_ms={}",
+                        self.generation,
+                        self.id,
+                        tick()
+                    );
                 }
-                Ok(size) => return Err(FrameError::Short(size)),
-                Err(error) if is_no_data(&error) => {
-                    if Instant::now() >= deadline {
-                        return Err(FrameError::Timeout);
-                    }
-                    thread::sleep(Duration::from_millis(1));
-                }
-                Err(error) if error.raw_os_error() == Some(234) => return Err(FrameError::Oversize),
-                Err(error) => return Err(FrameError::Io(error)),
+                return Ok(fields);
             }
+            let error = io::Error::last_os_error();
+            if is_no_data(&error) {
+                if Instant::now() >= deadline {
+                    return Err(FrameError::Timeout);
+                }
+                thread::sleep(Duration::from_millis(1));
+                continue;
+            }
+            if error.raw_os_error() == Some(234) {
+                return Err(FrameError::Oversize);
+            }
+            return Err(FrameError::Io(error));
         }
     }
 
@@ -221,7 +251,20 @@ impl Session {
         {
             bytes.copy_from_slice(&field.to_le_bytes());
         }
-        if self.pipe.write(&data)? != data.len() {
+        let mut written = 0_u32;
+        let ok = unsafe {
+            WriteFile(
+                self.pipe.as_raw_handle(),
+                data.as_ptr(),
+                data.len() as u32,
+                &mut written,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if written as usize != data.len() {
             return Err(io::Error::other("short pipe write"));
         }
         Ok(())
