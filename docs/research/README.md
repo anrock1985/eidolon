@@ -14,5 +14,6 @@
 - [30. Движение и геодата Lineage II](../client-reference/30-movement-and-geodata.md) — от клика до серверной коррекции, с разбором хранения карт и форматов сообщений Interlude и High Five.
 - [31. Выбор алгоритма навигации для Eidolon](31-navigation-algorithms.md) — сравнение алгоритмов, стоимость предобработки и методика выбора на маршрутах Interlude для 20 IG и 36 OOG.
 - [32. Прямая видимость в Interlude и High Five](../client-reference/32-line-of-sight.md) — геодата, выбор адресата умения, отказы сервера и проверка видимости на игровом стенде.
+- [35. Чем L2Instruments-Public полезен для Eidolon](35-l2instruments-public.md) — схемы интерфейса Interlude и High Five, ресурсы карт и границы подтверждённых игровых проверок.
 
 Клиентским транспортом Windows занимается отдельный проект `ghostline`. В `eidolon` описаны [контракт IPC v1](../architecture/07-ghostline-contract.md) и [границы ответственности проектов](../architecture/08-project-split.md).
