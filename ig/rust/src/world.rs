@@ -1,7 +1,18 @@
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
 
-type Position = [i32; 3];
+pub(crate) type Position = [i32; 3];
+
+pub(crate) fn distance_squared(first: Position, second: Position) -> u128 {
+    first
+        .into_iter()
+        .zip(second)
+        .map(|(first, second)| {
+            let difference = i128::from(first) - i128::from(second);
+            (difference * difference) as u128
+        })
+        .sum()
+}
 
 struct Object {
     targetable: bool,
@@ -83,18 +94,8 @@ impl Scene {
         self.objects
             .iter()
             .filter(|(_, object)| object.targetable)
-            .map(|(&identifier, object)| {
-                let distance: f64 = origin
-                    .iter()
-                    .zip(object.position)
-                    .map(|(&own, other)| {
-                        let difference = f64::from(own) - f64::from(other);
-                        difference * difference
-                    })
-                    .sum();
-                (distance, identifier)
-            })
-            .min_by(|first, second| first.0.total_cmp(&second.0).then(first.1.cmp(&second.1)))
+            .map(|(&identifier, object)| (distance_squared(origin, object.position), identifier))
+            .min()
             .map(|(_, identifier)| identifier)
     }
 }
@@ -106,7 +107,7 @@ fn object_id(field: &str) -> Result<u32, String> {
         .map_err(|_| "ожидается ненулевой идентификатор объекта".into())
 }
 
-fn position(fields: [&str; 3]) -> Result<Position, String> {
+pub(crate) fn position(fields: [&str; 3]) -> Result<Position, String> {
     let mut coordinates = [0; 3];
     for (coordinate, field) in coordinates.iter_mut().zip(fields) {
         *coordinate = field.parse().map_err(|_| "некорректная координата")?;

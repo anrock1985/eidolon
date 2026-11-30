@@ -1,0 +1,15 @@
+stage1-v1,2,7,true,10,1
+login_ok
+servers,1,2
+server_ready,2
+roster,true,7
+character_selected,7
+world,7,100,0,0,0
+object,100,player,0,0,0
+object,11,item,1,0,0
+object,21,player,60,0,0
+object,20,npc,40,0,0
+scene_ready
+target,999,20
+target,100,20
+position,100,35,0,0
