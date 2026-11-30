@@ -7,7 +7,7 @@
 | [Архитектура](architecture/README.md) | Выбор языков, ответственность модулей, контракт IPC и граница между `eidolon` и `ghostline` |
 | [Учебный курс](guide/README.md) | Механика игровой сессии, упражнение на Go и инструкции по запуску прототипов IG и OOG |
 | [Заимствования](attributions/README.md) | Документ 09. Благодарность открытым проектам |
-| [Среда разработки](development/README.md) | Установка инструментов, проверка Windows и macOS и порядок обновления списка |
+| [Среда разработки](development/README.md) | Установка инструментов, проверка Windows и macOS, запуск клиента Interlude с MacBook на удалённом или виртуальном стенде |
 | [Справочники по клиенту и протоколу для IG и OOG](client-reference/README.md) | Окно и сессия, поля сообщений, команды, события, воспроизведение, [разбор исходников L2J](client-reference/21-l2j-server.md), [управление двусторонним обменом](client-reference/23-bidirectional-protocol.md), [чтение журналов L2PHX](client-reference/24-l2phx.md), [движение и геодата](client-reference/30-movement-and-geodata.md). [Предметный указатель](client-reference/offline/README.md) |
 
 Порядок реализации конкретной функции описывается в её [плане](../plans/README.md).
