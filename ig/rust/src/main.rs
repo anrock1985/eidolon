@@ -1,5 +1,9 @@
+mod interlude;
 mod launch;
 mod launcher;
+mod preflight;
+mod scenario;
+mod session;
 mod stage1;
 mod world;
 

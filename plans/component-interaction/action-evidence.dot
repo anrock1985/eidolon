@@ -1,0 +1,44 @@
+digraph ActionEvidence {
+    graph [
+        bgcolor="white",
+        pad="0.22",
+        nodesep="0.28",
+        ranksep="0.46",
+        fontname="Arial",
+        fontsize=19,
+        label="Как Eidolon подтверждает подход к цели",
+        labelloc=t
+    ]
+    node [
+        shape=box,
+        style="rounded,filled",
+        color="#526779",
+        fillcolor="#edf3f7",
+        fontname="Arial",
+        fontsize=14,
+        margin="0.15,0.11"
+    ]
+    edge [color="#475c70", fontcolor="#35495a", fontname="Arial", fontsize=12, arrowsize=0.72]
+
+    request [label="Своя цель подтверждена, персонаж за радиусом\nИсполнитель сохраняет исходную позицию и ожидаемый результат"]
+    send [label="Команда движения передана адаптеру"]
+    receipt [label="Адаптер\nПринял команду"]
+    outgoing [label="Исходящее событие\nНаблюдалась отправка"]
+    incoming [label="Входящее событие\nОбновилась позиция в мире", fillcolor="#d6ede5"]
+    ledger [label="Журнал действия\nПризнаки учитываются независимо", fillcolor="#fcf1d8"]
+    evaluate [label="Исполнитель сверяет сессию, свою позицию,\nту же цель и актуальный радиус"]
+    arrived [label="Своя позиция изменилась,\nдистанция в радиусе\nПодход подтверждён", fillcolor="#d6ede5"]
+    waiting [label="Доказательств пока мало\nЖдать до срока или\nзакончить с причиной", fillcolor="#fcf1d8"]
+
+    request -> send
+    send -> receipt
+    send -> outgoing
+    send -> incoming
+    { rank=same; receipt; outgoing; incoming }
+    receipt -> ledger
+    outgoing -> ledger
+    incoming -> evaluate
+    evaluate -> arrived
+    evaluate -> waiting
+    { rank=same; ledger; evaluate }
+}

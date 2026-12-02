@@ -1,0 +1,23 @@
+digraph WireReplay {
+    graph [bgcolor="white", pad=0.2, ranksep=0.42, nodesep=0.32]
+    node [fontname="Arial", fontsize=13, shape=box, style="rounded,filled",
+          color="#678092", fillcolor="#edf4f8", margin="0.18,0.12"]
+    edge [color="#566d7c", arrowsize=0.7]
+
+    start [label="До первой команды\nСборка, процесс, окно, сессия и доступные операции"]
+    inbound [label="Запись входящего кадра S→C\nВремя, сессия, поколение, номер"]
+    codec [label="Профиль aCis 409 / Interlude 746\nРазбирает кадр Login или Game"]
+    runtime [label="Исполнитель сессии Eidolon\nОбновляет сцену, проверяет срок, выбирает действие"]
+    bytes [label="Кодирование команды C→S\nСверка с ожидаемыми байтами"]
+    sent [label="Наблюдение отправки C→S\nСовпали действие, поток и байты"]
+    effect [label="Игровой эффект S→C\nСвоя цель или новая позиция в радиусе"]
+    verdict [label="Итог в debug.log\nПодтверждения или причина остановки",
+             color="#39816d", fillcolor="#e7f4ed"]
+
+    start -> inbound -> codec -> runtime
+    runtime -> bytes -> sent
+    runtime -> effect
+    { rank=same; sent; effect }
+    sent -> verdict
+    effect -> verdict
+}

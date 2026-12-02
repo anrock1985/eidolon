@@ -1,7 +1,11 @@
-use crate::world::{distance_squared, position, Position};
+use crate::interlude::{hex_frame, Interlude, Output, Stream, FORMAT, PROFILE};
+use crate::preflight::{ClientIdentity, Incompatibility, BINDING};
+use crate::scenario::{Decision, Event, Evidence, Failure, Kind, Profile, Stage, INPUT};
+use crate::session::{Action, Delivery, Input, Session, SessionKey};
+use crate::world::position;
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
-use std::io::{self, BufRead, BufReader, BufWriter, Write};
+use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
 use std::path::Path;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -10,324 +14,7 @@ pub(crate) enum RunError {
     Log(io::Error),
 }
 
-#[derive(Clone, Copy)]
-struct Failure(&'static str, &'static str);
-
-const INPUT: Failure = Failure("ERR-IG-021", "некорректная или неполная запись");
-const ORDER: Failure = Failure("ERR-IG-021", "событие вне ожидаемой стадии");
-const REJECTED: Failure = Failure("ERR-IG-022", "операция отклонена источником");
-const LOST: Failure = Failure("ERR-IG-023", "связь потеряна, исход операции неизвестен");
-const TIMEOUT: Failure = Failure("ERR-IG-025", "истекло ожидание подтверждения");
 type ReplayFailure = (usize, Option<Stage>, Failure);
-
-struct Profile {
-    server: u32,
-    character: u32,
-    allow_create: bool,
-    radius: u32,
-    reselections: u8,
-}
-
-#[derive(Debug)]
-enum Event {
-    LoginOk,
-    Servers(Vec<u32>),
-    ServerReady(u32),
-    Roster {
-        free: bool,
-        characters: Vec<u32>,
-    },
-    Created,
-    CharacterSelected(u32),
-    World {
-        character: u32,
-        actor: u32,
-        position: Position,
-    },
-    Object {
-        id: u32,
-        kind: Kind,
-        position: Position,
-    },
-    Removed(u32),
-    SceneReady,
-    Target {
-        actor: u32,
-        id: u32,
-    },
-    Position {
-        actor: u32,
-        position: Position,
-    },
-    Rejected,
-    Disconnect,
-    Timeout,
-}
-
-#[derive(Clone, Copy, Debug)]
-enum Kind {
-    Player,
-    Npc,
-    Item,
-}
-
-#[derive(Debug)]
-enum Decision {
-    Login,
-    SelectServer(u32),
-    CreateCharacter(u32),
-    RefreshRoster,
-    SelectCharacter(u32),
-    EnterWorld,
-    SelectTarget(u32),
-    Move { target: u32, destination: Position },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Stage {
-    Login,
-    Servers,
-    Server,
-    Roster,
-    Create,
-    Refresh,
-    Character,
-    World,
-    Surroundings,
-    Target(u32),
-    Approach { id: u32, origin: Position },
-    Complete,
-}
-
-struct Scenario {
-    profile: Profile,
-    stage: Stage,
-    actor: u32,
-    position: Position,
-    objects: BTreeMap<u32, (Kind, Position)>,
-    reselections: u8,
-}
-
-impl Scenario {
-    fn new(profile: Profile) -> Self {
-        let reselections = profile.reselections;
-        Self {
-            profile,
-            stage: Stage::Login,
-            actor: 0,
-            position: [0; 3],
-            objects: BTreeMap::new(),
-            reselections,
-        }
-    }
-
-    fn observe(
-        &mut self,
-        event: Event,
-        log: &mut Journal<impl Write>,
-    ) -> Result<Result<Option<Decision>, Failure>, io::Error> {
-        match event {
-            Event::Rejected => return Ok(Err(REJECTED)),
-            Event::Disconnect => return Ok(Err(LOST)),
-            Event::Timeout => return Ok(Err(TIMEOUT)),
-            _ => {}
-        }
-        let decision = match (self.stage, event) {
-            (Stage::Login, Event::LoginOk) => {
-                self.stage = Stage::Servers;
-                None
-            }
-            (Stage::Servers, Event::Servers(ids)) if ids.contains(&self.profile.server) => {
-                self.stage = Stage::Server;
-                Some(Decision::SelectServer(self.profile.server))
-            }
-            (Stage::Servers, Event::Servers(_)) => {
-                return Ok(Err(Failure("ERR-IG-022", "сервер отсутствует в списке")));
-            }
-            (Stage::Server, Event::ServerReady(id)) if id == self.profile.server => {
-                self.stage = Stage::Roster;
-                None
-            }
-            (Stage::Roster | Stage::Refresh, Event::Roster { free, characters }) => {
-                let matching = characters
-                    .iter()
-                    .filter(|&&id| id == self.profile.character)
-                    .count();
-                match matching {
-                    1 => {
-                        self.stage = Stage::Character;
-                        Some(Decision::SelectCharacter(self.profile.character))
-                    }
-                    0 if self.stage == Stage::Roster && self.profile.allow_create && free => {
-                        self.stage = Stage::Create;
-                        Some(Decision::CreateCharacter(self.profile.character))
-                    }
-                    _ => {
-                        return Ok(Err(Failure(
-                            "ERR-IG-022",
-                            "список не позволяет выбрать персонажа",
-                        )));
-                    }
-                }
-            }
-            (Stage::Create, Event::Created) => {
-                self.stage = Stage::Refresh;
-                Some(Decision::RefreshRoster)
-            }
-            (Stage::Character, Event::CharacterSelected(id)) if id == self.profile.character => {
-                self.stage = Stage::World;
-                Some(Decision::EnterWorld)
-            }
-            (
-                Stage::World,
-                Event::World {
-                    character,
-                    actor,
-                    position,
-                },
-            ) if character == self.profile.character => {
-                self.actor = actor;
-                self.position = position;
-                self.stage = Stage::Surroundings;
-                None
-            }
-            (
-                Stage::Surroundings | Stage::Target(_) | Stage::Approach { .. },
-                Event::Object { id, kind, position },
-            ) => {
-                if matches!(kind, Kind::Item)
-                    && (self.stage == Stage::Target(id)
-                        || matches!(self.stage, Stage::Approach { id: target, .. } if target == id))
-                {
-                    return Ok(Err(Failure(
-                        "ERR-IG-022",
-                        "выбранный объект больше не является целью",
-                    )));
-                }
-                let previous = self.objects.insert(id, (kind, position));
-                match self.stage {
-                    Stage::Approach { id: target, origin } if id == target => {
-                        let changed = previous.is_some_and(|(_, previous)| previous != position);
-                        if changed {
-                            self.approach(target, origin, log)?
-                        } else {
-                            None
-                        }
-                    }
-                    _ => None,
-                }
-            }
-            (
-                Stage::Surroundings | Stage::Target(_) | Stage::Approach { .. },
-                Event::Removed(id),
-            ) => {
-                self.objects.remove(&id);
-                let lost_target = match self.stage {
-                    Stage::Target(target) | Stage::Approach { id: target, .. } => target == id,
-                    _ => false,
-                };
-                if lost_target {
-                    if self.reselections == 0 {
-                        return Ok(Err(Failure(
-                            "ERR-IG-025",
-                            "исчерпан предел повторного выбора",
-                        )));
-                    }
-                    self.reselections -= 1;
-                    self.objects.clear();
-                    self.stage = Stage::Surroundings;
-                }
-                None
-            }
-            (Stage::Surroundings, Event::SceneReady) => self.select_target(log)?,
-            (Stage::Target(expected), Event::Target { actor, id }) => {
-                if actor == self.actor && id == expected {
-                    self.approach(id, self.position, log)?
-                } else {
-                    None
-                }
-            }
-            (Stage::Approach { id, .. }, Event::Target { actor, id: actual })
-                if actor == self.actor && id != actual =>
-            {
-                return Ok(Err(Failure("ERR-IG-022", "подтверждённая цель сменилась")));
-            }
-            (
-                Stage::Surroundings | Stage::Target(_) | Stage::Approach { .. },
-                Event::Position { actor, position },
-            ) => {
-                if actor == self.actor {
-                    self.position = position;
-                    self.check_arrival(log)?;
-                }
-                None
-            }
-            (Stage::Surroundings | Stage::Approach { .. }, Event::Target { .. }) => None,
-            _ => return Ok(Err(ORDER)),
-        };
-        Ok(Ok(decision))
-    }
-
-    fn select_target(&mut self, log: &mut Journal<impl Write>) -> io::Result<Option<Decision>> {
-        let mut best = None;
-        for (&id, &(kind, destination)) in &self.objects {
-            let squared = distance_squared(self.position, destination);
-            let eligible = id != self.actor && !matches!(kind, Kind::Item);
-            log.write(format_args!(
-                "candidate id={id} kind={kind:?} distance_squared={squared} eligible={eligible}"
-            ))?;
-            if eligible {
-                let candidate = (squared, id);
-                best = Some(best.map_or(candidate, |current| candidate.min(current)));
-            }
-        }
-        Ok(best.map(|(_, id)| {
-            self.stage = Stage::Target(id);
-            Decision::SelectTarget(id)
-        }))
-    }
-
-    fn approach(
-        &mut self,
-        id: u32,
-        origin: Position,
-        log: &mut Journal<impl Write>,
-    ) -> io::Result<Option<Decision>> {
-        let destination = self.objects[&id].1;
-        let squared = distance_squared(self.position, destination);
-        let radius = self.profile.radius;
-        log.write(format_args!(
-            "approach target={id} position={:?} destination={destination:?} distance_squared={squared} radius={radius}",
-            self.position
-        ))?;
-        if matches!(self.stage, Stage::Target(_)) && squared <= u128::from(radius).pow(2) {
-            self.stage = Stage::Complete;
-            log.write(format_args!("arrival=already_near target={id}"))?;
-            return Ok(None);
-        }
-        self.stage = Stage::Approach { id, origin };
-        self.check_arrival(log)?;
-        Ok((self.stage != Stage::Complete).then_some(Decision::Move {
-            target: id,
-            destination,
-        }))
-    }
-
-    fn check_arrival(&mut self, log: &mut Journal<impl Write>) -> io::Result<()> {
-        if let Stage::Approach { id, origin } = self.stage {
-            let squared = distance_squared(self.position, self.objects[&id].1);
-            log.write(format_args!(
-                "arrival_check target={id} position={:?} distance_squared={squared}",
-                self.position
-            ))?;
-            if self.position != origin && squared <= u128::from(self.profile.radius).pow(2) {
-                self.stage = Stage::Complete;
-                log.write(format_args!("arrival=movement_confirmed target={id}"))?;
-            }
-        }
-        Ok(())
-    }
-}
 
 impl Decision {
     fn log(self, log: &mut Journal<impl Write>) -> io::Result<()> {
@@ -349,6 +36,26 @@ impl Decision {
             } => log.write(format_args!(
                 "decision=move target={target} destination={destination:?}"
             )),
+        }
+    }
+}
+
+impl Evidence {
+    fn log(self, log: &mut Journal<impl Write>) -> io::Result<()> {
+        match self {
+            Self::Candidate { id, kind, squared, eligible } => log.write(format_args!(
+                "candidate id={id} kind={kind:?} distance_squared={squared} eligible={eligible}"
+            )),
+            Self::Approach { id, position, destination, squared, radius } => log.write(format_args!(
+                "approach target={id} position={position:?} destination={destination:?} distance_squared={squared} radius={radius}"
+            )),
+            Self::ArrivalCheck { id, position, squared } => log.write(format_args!(
+                "arrival_check target={id} position={position:?} distance_squared={squared}"
+            )),
+            Self::Arrived { id, moved } => {
+                let reason = if moved { "movement_confirmed" } else { "already_near" };
+                log.write(format_args!("arrival={reason} target={id}"))
+            }
         }
     }
 }
@@ -384,7 +91,8 @@ pub(crate) fn replay(recording: &Path, log: &Path) -> Result<(), RunError> {
         .as_millis();
     journal
         .write(format_args!(
-            "mode=stage1_replay source=fixture version=1 utc_unix_ms={utc_ms}"
+            "mode=stage1_replay source=fixture version={} utc_unix_ms={utc_ms}",
+            env!("CARGO_PKG_VERSION")
         ))
         .map_err(RunError::Log)?;
     let result = match File::open(recording) {
@@ -402,73 +110,620 @@ pub(crate) fn replay(recording: &Path, log: &Path) -> Result<(), RunError> {
     result.map_err(|_| RunError::Recorded)
 }
 
+struct ReplayConfig {
+    profile: Profile,
+    key: SessionKey,
+    timeout_ms: Option<u64>,
+    wire: Option<Interlude>,
+    scene_policy: Option<(u64, u64, u64)>,
+}
+
+struct ReplayAdapter {
+    strict: bool,
+    awaiting_check: Option<Action>,
+    wire: Option<Interlude>,
+    wire_output: Option<Result<Output, Failure>>,
+    unobserved: BTreeMap<u64, Output>,
+}
+
+impl ReplayAdapter {
+    fn submit(
+        &mut self,
+        action: Action,
+        session: &Session,
+        log: &mut Journal<impl Write>,
+    ) -> io::Result<()> {
+        if let Some(profile) = &self.wire {
+            self.wire_output = Some(profile.encode(action.decision, session.character().1));
+        }
+        if self.strict {
+            self.awaiting_check = Some(action);
+        }
+        log.write(format_args!(
+            "dispatch session={} generation={} action={}",
+            action.key.id, action.key.generation, action.id
+        ))?;
+        action.decision.log(log)
+    }
+
+    fn verify(&mut self, id: u64, decision: Decision) -> Result<(), Failure> {
+        match self.awaiting_check.take() {
+            Some(action) if action.id == id && action.decision == decision => Ok(()),
+            _ => Err(Failure(
+                "ERR-IG-021",
+                "выданная команда не совпала с ожидаемой",
+            )),
+        }
+    }
+}
+
+enum Record {
+    Input {
+        time_ms: u64,
+        input: Input,
+    },
+    Expect {
+        id: u64,
+        decision: Decision,
+    },
+    ExpectWire {
+        id: u64,
+        output: Output,
+    },
+    Service(Output),
+    Frame {
+        time_ms: u64,
+        key: SessionKey,
+        sequence: u64,
+        stream: Stream,
+        hex: String,
+    },
+    Sent {
+        time_ms: u64,
+        key: SessionKey,
+        sequence: u64,
+        action: Option<u64>,
+        stream: Stream,
+        hex: String,
+    },
+}
+
 fn play(
     input: impl BufRead,
     log: &mut Journal<impl Write>,
 ) -> io::Result<Result<(), ReplayFailure>> {
-    let mut lines = input.lines();
-    let profile = match lines
-        .next()
-        .and_then(Result::ok)
-        .and_then(|line| parse_profile(&line))
-    {
-        Some(profile) => profile,
-        None => return Ok(Err((1, None, INPUT))),
+    let mut lines = recording_lines(input);
+    let Some(header) = lines.next().and_then(Result::ok) else {
+        return Ok(Err((1, None, INPUT)));
     };
-    log.write(format_args!(
-        "profile server={} character={} radius={}",
-        profile.server, profile.character, profile.radius
-    ))?;
-    let mut scenario = Scenario::new(profile);
-    Decision::Login.log(log)?;
+    let Some(config) = parse_profile(&header) else {
+        let failure = if header.starts_with("stage1-wire-") {
+            PROFILE
+        } else {
+            INPUT
+        };
+        return Ok(Err((1, None, failure)));
+    };
+    let key = config.key;
+    let strict = config.timeout_ms.is_some();
+    let mut adapter = ReplayAdapter {
+        strict,
+        awaiting_check: None,
+        wire: config.wire,
+        wire_output: None,
+        unobserved: BTreeMap::new(),
+    };
+    let wire_mode = adapter.wire.is_some();
     let mut line_number = 1;
+    if wire_mode {
+        let Some(launch) = lines.next().and_then(Result::ok) else {
+            return Ok(Err((2, None, BINDING)));
+        };
+        let identity = match ClientIdentity::from_launch(&launch) {
+            Ok(identity) => identity,
+            Err(reason) => return Ok(Err((2, None, reason))),
+        };
+        let Some(ready) = lines.next().and_then(Result::ok) else {
+            return Ok(Err((3, None, BINDING)));
+        };
+        match identity.verify(&ready, key) {
+            Ok(()) => {}
+            Err(Incompatibility::Binding) => return Ok(Err((3, None, BINDING))),
+            Err(Incompatibility::MissingCapability(operation)) => {
+                log.write(format_args!(
+                    "preflight=failed missing_capability={operation}"
+                ))?;
+                return Ok(Err((
+                    3,
+                    None,
+                    Failure(
+                        "ERR-IG-032",
+                        "для сценария недоступна обязательная операция",
+                    ),
+                )));
+            }
+        }
+        line_number = 3;
+        log.write(format_args!(
+            "preflight=passed pid={} window={} sha256={} session={} generation={}",
+            identity.pid, identity.window, identity.sha256, key.id, key.generation
+        ))?;
+    }
+    if let Some((wait, age, progress)) = config.scene_policy {
+        log.write(format_args!("wire_profile=acis409-746 scene_wait_ms={wait} max_age_ms={age} no_progress_ms={progress}"))?;
+    }
+    log.write(format_args!(
+        "profile server={} character={} radius={} session={} generation={} strict={strict}",
+        config.profile.server,
+        config.profile.character,
+        config.profile.radius,
+        key.id,
+        key.generation
+    ))?;
+    let (mut session, first) = Session::start(config.profile, key, config.timeout_ms);
+    if let Some((wait, age, progress)) = config.scene_policy {
+        session.configure_scene(wait, age, progress);
+    }
+    adapter.submit(first, &session, log)?;
+    let mut failure = None;
     for line in lines {
         line_number += 1;
-        let event = match line.ok().and_then(|line| parse_event(&line)) {
-            Some(event) => event,
-            None => return Ok(Err((line_number, Some(scenario.stage), INPUT))),
-        };
-        if scenario.stage == Stage::Complete {
-            return Ok(Err((line_number, Some(scenario.stage), ORDER)));
-        }
-        let previous = scenario.stage;
-        log.write(format_args!(
-            "line={line_number} stage={previous:?} observation={event:?}"
-        ))?;
-        match scenario.observe(event, log)? {
-            Ok(decision) => {
-                if let Some(decision) = decision {
-                    decision.log(log)?;
-                }
+        let record = line.map_err(|_| INPUT).and_then(|line| {
+            if wire_mode {
+                parse_wire_record(&line)
+            } else if strict {
+                parse_record(&line).ok_or(INPUT)
+            } else {
+                let sequence = (line_number - 1) as u64;
+                let event = parse_event(&line).ok_or(INPUT)?;
+                Ok(Record::Input {
+                    time_ms: sequence,
+                    input: Input::Delivery(key, Delivery::Game { sequence, event }),
+                })
             }
-            Err(failure) => return Ok(Err((line_number, Some(previous), failure))),
+        });
+        let result = dispatch_record(record, &mut session, &mut adapter, line_number, log)?;
+        if let Err(reason) = result {
+            failure = Some(reason);
+            break;
         }
-        if scenario.stage != previous {
-            log.write(format_args!(
-                "transition={previous:?}->{:?}",
-                scenario.stage
-            ))?;
+        // Неподтверждённые записи ограничены даже при многократном изменении пути.
+        if adapter.unobserved.len() > 64 {
+            failure = Some(Failure(
+                "ERR-IG-028",
+                "слишком много отправок без наблюдения",
+            ));
+            break;
         }
     }
-    if scenario.stage == Stage::Complete {
-        Ok(Ok(()))
-    } else {
-        Ok(Err((line_number, Some(scenario.stage), INPUT)))
+    if failure.is_none() && !adapter.unobserved.is_empty() {
+        failure = Some(Failure(
+            "ERR-IG-028",
+            "в записи нет наблюдения исходящего действия",
+        ));
     }
+    if failure.is_none() && (session.stage() != Stage::Complete || adapter.awaiting_check.is_some())
+    {
+        failure = Some(INPUT);
+    }
+    if let Some(reason) = failure {
+        if let Some((id, outcome)) = session.stop(reason) {
+            log.write(format_args!("action={id} outcome={outcome:?}"))?;
+        }
+        return Ok(Err((line_number, Some(session.stage()), reason)));
+    }
+    Ok(Ok(()))
 }
 
-fn parse_profile(line: &str) -> Option<Profile> {
+fn dispatch_record(
+    record: Result<Record, Failure>,
+    session: &mut Session,
+    adapter: &mut ReplayAdapter,
+    line_number: usize,
+    log: &mut Journal<impl Write>,
+) -> io::Result<Result<(), Failure>> {
+    let service_pending = adapter
+        .wire
+        .as_ref()
+        .is_some_and(|wire| wire.service.is_some());
+    let result = match record {
+        Ok(Record::Service(expected)) if service_pending => {
+            if adapter.wire.as_mut().and_then(|wire| wire.service.take()) == Some(expected) {
+                log.write(format_args!("service_verified line={line_number}"))?;
+                Ok(())
+            } else {
+                Err(Failure(
+                    "ERR-IG-028",
+                    "служебная операция отличается от эталона",
+                ))
+            }
+        }
+        _ if service_pending => Err(Failure(
+            "ERR-IG-028",
+            "пропущена проверка служебной операции",
+        )),
+        Ok(Record::Expect { id, decision }) => {
+            let checked = adapter.verify(id, decision);
+            if checked.is_ok() {
+                log.write(format_args!("adapter_verified action={id}"))?;
+            }
+            checked
+        }
+        Ok(Record::ExpectWire { id, output }) => {
+            let pending = adapter.awaiting_check.take();
+            match (pending, adapter.wire_output.take()) {
+                (Some(action), Some(Ok(encoded))) if action.id == id && encoded == output => {
+                    if matches!(encoded, Output::Packet(_, _)) {
+                        adapter.unobserved.insert(id, encoded);
+                    }
+                    log.write(format_args!("wire_verified action={id}"))?;
+                    Ok(())
+                }
+                (_, Some(Err(reason))) => Err(reason),
+                _ => Err(Failure(
+                    "ERR-IG-028",
+                    "исходящая команда или её байты отличаются от эталона",
+                )),
+            }
+        }
+        Ok(Record::Sent {
+            time_ms,
+            key,
+            sequence,
+            action,
+            stream,
+            hex,
+        }) if adapter.awaiting_check.is_none() => {
+            let expected_sequence = session.expects_sequence(key, sequence);
+            let checked = if expected_sequence {
+                hex_frame(&hex).and_then(|bytes| match action {
+                    None if Interlude::changes_scenario(stream, bytes[2]) => Err(Failure(
+                        "ERR-IG-030",
+                        "в приёмочном сценарии обнаружена конкурирующая команда клиента",
+                    )),
+                    None => Ok(()),
+                    Some(id)
+                        if adapter.unobserved.remove(&id)
+                            == Some(Output::Packet(stream, bytes)) =>
+                    {
+                        Ok(())
+                    }
+                    Some(_) => Err(Failure(
+                        "ERR-IG-028",
+                        "наблюдаемый исходящий пакет не соответствует действию",
+                    )),
+                })
+            } else {
+                Ok(())
+            };
+            match checked {
+                Ok(()) => {
+                    log.write(format_args!(
+                        "outgoing_observation action={action:?} stream={stream:?}"
+                    ))?;
+                    deliver(
+                        session,
+                        adapter,
+                        time_ms,
+                        Input::Delivery(key, Delivery::Outgoing { sequence }),
+                        line_number,
+                        log,
+                    )?
+                }
+                Err(reason) => Err(reason),
+            }
+        }
+        Ok(Record::Frame {
+            time_ms,
+            key,
+            sequence,
+            stream,
+            hex,
+        }) if adapter.awaiting_check.is_none() => {
+            let event = if session.expects_sequence(key, sequence) {
+                match (adapter.wire.as_mut(), hex_frame(&hex)) {
+                    (Some(profile), Ok(bytes)) => {
+                        log.write(format_args!(
+                            "wire_in stream={stream:?} opcode={:02x} bytes={} sequence={sequence}",
+                            bytes[2],
+                            bytes.len()
+                        ))?;
+                        profile.decode(stream, session.stage(), session.character().0, &bytes)
+                    }
+                    _ => Err(FORMAT),
+                }
+            } else {
+                Ok(Event::Unrelated)
+            };
+            match event {
+                Ok(event) => deliver(
+                    session,
+                    adapter,
+                    time_ms,
+                    Input::Delivery(key, Delivery::Game { sequence, event }),
+                    line_number,
+                    log,
+                )?,
+                Err(reason) => Err(reason),
+            }
+        }
+        Ok(Record::Input { time_ms, input }) if adapter.awaiting_check.is_none() => {
+            deliver(session, adapter, time_ms, input, line_number, log)?
+        }
+        Err(reason) => Err(reason),
+        _ => Err(INPUT),
+    };
+    Ok(result)
+}
+
+fn recording_lines(mut input: impl BufRead) -> impl Iterator<Item = io::Result<String>> {
+    // В строке помещается один кадр u16 в hex, его адрес и поля диагностики.
+    const LIMIT: u64 = 2 * u16::MAX as u64 + 256;
+    std::iter::from_fn(move || {
+        let mut line = String::new();
+        match input.by_ref().take(LIMIT + 1).read_line(&mut line) {
+            Ok(0) => None,
+            Ok(n) if n as u64 > LIMIT => Some(Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "слишком длинная запись",
+            ))),
+            Ok(_) => {
+                if line.ends_with('\n') {
+                    line.pop();
+                    if line.ends_with('\r') {
+                        line.pop();
+                    }
+                }
+                Some(Ok(line))
+            }
+            Err(error) => Some(Err(error)),
+        }
+    })
+}
+
+fn deliver(
+    session: &mut Session,
+    adapter: &mut ReplayAdapter,
+    time_ms: u64,
+    input: Input,
+    line_number: usize,
+    log: &mut Journal<impl Write>,
+) -> io::Result<Result<(), Failure>> {
+    let previous = session.stage();
+    if let Input::Delivery(
+        _,
+        Delivery::Game {
+            event: Event::Denied(reason),
+            ..
+        },
+    ) = &input
+    {
+        log.write(format_args!("server_reason={reason}"))?;
+    }
+    match &input {
+        Input::Delivery(key, Delivery::Outgoing {sequence}) => log.write(format_args!(
+            "line={line_number} time_ms={time_ms} session={} generation={} outgoing_seq={sequence}", key.id, key.generation
+        ))?,
+        Input::Delivery(key, Delivery::Game { sequence, event }) => log.write(format_args!(
+            "line={line_number} time_ms={time_ms} stage={previous:?} session={} generation={} sequence={sequence} observation={event:?}", key.id, key.generation
+        ))?,
+        Input::Delivery(key, Delivery::Receipt { action, accepted }) => log.write(format_args!(
+            "line={line_number} time_ms={time_ms} session={} generation={} receipt={action} accepted={accepted}", key.id, key.generation
+        ))?,
+        Input::Tick => log.write(format_args!("line={line_number} time_ms={time_ms} timer=tick"))?,
+    }
+    let update = match session.handle(time_ms, input) {
+        Ok(update) => update,
+        Err(reason) => return Ok(Err(reason)),
+    };
+    for fact in update.evidence {
+        fact.log(log)?;
+    }
+    if let Some(disposition) = update.disposition {
+        log.write(format_args!("delivery={disposition}"))?;
+    }
+    if let Some((id, outcome)) = update.retired {
+        log.write(format_args!("action={id} outcome={outcome:?}"))?;
+    }
+    if previous != session.stage() {
+        log.write(format_args!(
+            "transition={previous:?}->{:?}",
+            session.stage()
+        ))?;
+    }
+    if let Some(action) = update.action {
+        adapter.submit(action, session, log)?;
+    }
+    Ok(Ok(()))
+}
+
+fn parse_profile(line: &str) -> Option<ReplayConfig> {
     let fields: Vec<_> = line.split(',').collect();
-    let ["stage1-v1", server, character, allow_create, radius, reselections] = fields.as_slice()
+    let [version, server, character, allow_create, radius, reselections, options @ ..] =
+        fields.as_slice()
     else {
         return None;
     };
-    Some(Profile {
+    let mut wire = None;
+    let mut scene_policy = None;
+    let (key, timeout_ms) = match (*version, options) {
+        ("stage1-v1", []) => (
+            SessionKey {
+                id: 1,
+                generation: 1,
+            },
+            None,
+        ),
+        ("stage1-v2", [session, generation, timeout]) => (
+            SessionKey {
+                id: positive(session)?,
+                generation: positive(generation)?,
+            },
+            Some(u64::from(positive(timeout)?)),
+        ),
+        (
+            "stage1-wire-v1",
+            [session, generation, timeout, "acis409-746", name, slots, wait, age, progress, template, account],
+        ) => {
+            let timeout = u64::from(positive(timeout)?);
+            let wait = u64::from(positive(wait)?);
+            let age = u64::from(positive(age)?);
+            let progress = u64::from(positive(progress)?);
+            if wait >= timeout || age < wait || progress >= timeout {
+                return None;
+            }
+            let fields: Vec<u32> = template
+                .split(':')
+                .map(str::parse)
+                .collect::<Result<_, _>>()
+                .ok()?;
+            wire = Some(
+                Interlude::new(
+                    server.parse().ok()?,
+                    positive(character)?,
+                    name,
+                    account,
+                    slots.parse().ok()?,
+                    fields.try_into().ok()?,
+                )
+                .ok()?,
+            );
+            scene_policy = Some((wait, age, progress));
+            (
+                SessionKey {
+                    id: positive(session)?,
+                    generation: positive(generation)?,
+                },
+                Some(timeout),
+            )
+        }
+        _ => return None,
+    };
+    let profile = Profile {
         server: positive(server)?,
         character: positive(character)?,
         allow_create: allow_create.parse().ok()?,
         radius: positive(radius)?,
         reselections: reselections.parse().ok()?,
+    };
+    Some(ReplayConfig {
+        profile,
+        key,
+        timeout_ms,
+        wire,
+        scene_policy,
+    })
+}
+
+fn parse_wire_record(line: &str) -> Result<Record, Failure> {
+    let fields: Vec<_> = line.split(',').collect();
+    match fields.as_slice() {
+        [time, "sent", session, generation, sequence, action, stream, hex] => Ok(Record::Sent {
+            time_ms: time.parse().map_err(|_| INPUT)?,
+            key: SessionKey {
+                id: positive(session).ok_or(INPUT)?,
+                generation: positive(generation).ok_or(INPUT)?,
+            },
+            sequence: sequence.parse().map_err(|_| INPUT)?,
+            action: if *action == "client" {
+                None
+            } else {
+                Some(action.parse().map_err(|_| INPUT)?)
+            },
+            stream: Stream::parse(stream).ok_or(PROFILE)?,
+            hex: (*hex).to_owned(),
+        }),
+        ["service", stream, hex] => Ok(Record::Service(Output::Packet(
+            Stream::parse(stream).ok_or(PROFILE)?,
+            hex_frame(hex)?,
+        ))),
+        ["out", id, value] => {
+            let output = match *value {
+                "begin_login" => Output::BeginLogin,
+                "await_roster" => Output::AwaitRoster,
+                _ => return Err(INPUT),
+            };
+            Ok(Record::ExpectWire {
+                id: id.parse().map_err(|_| INPUT)?,
+                output,
+            })
+        }
+        ["out", id, stream, hex] => Ok(Record::ExpectWire {
+            id: id.parse().map_err(|_| INPUT)?,
+            output: Output::Packet(Stream::parse(stream).ok_or(PROFILE)?, hex_frame(hex)?),
+        }),
+        [time, "in", session, generation, sequence, stream, hex] => Ok(Record::Frame {
+            time_ms: time.parse().map_err(|_| INPUT)?,
+            key: SessionKey {
+                id: positive(session).ok_or(INPUT)?,
+                generation: positive(generation).ok_or(INPUT)?,
+            },
+            sequence: sequence.parse().map_err(|_| INPUT)?,
+            stream: Stream::parse(stream).ok_or(PROFILE)?,
+            hex: (*hex).to_owned(),
+        }),
+        [_, "tick"] | [_, "ack", _, _, _, _] | [_, "event", _, _, _, "disconnect"] => {
+            parse_record(line).ok_or(INPUT)
+        }
+        _ => Err(FORMAT),
+    }
+}
+
+fn parse_record(line: &str) -> Option<Record> {
+    let fields: Vec<_> = line.split(',').collect();
+    match fields.as_slice() {
+        ["expect", id, command @ ..] => Some(Record::Expect {
+            id: id.parse().ok()?,
+            decision: parse_decision(command)?,
+        }),
+        [time, "tick"] => Some(Record::Input {
+            time_ms: time.parse().ok()?,
+            input: Input::Tick,
+        }),
+        [time, kind, session, generation, id, fields @ ..] => {
+            let key = SessionKey {
+                id: positive(session)?,
+                generation: positive(generation)?,
+            };
+            let id = id.parse().ok()?;
+            let delivery = match (*kind, fields) {
+                ("event", fields) => Delivery::Game {
+                    sequence: id,
+                    event: event_from_fields(fields)?,
+                },
+                ("ack", ["ok"]) => Delivery::Receipt {
+                    action: id,
+                    accepted: true,
+                },
+                ("ack", ["reject"]) => Delivery::Receipt {
+                    action: id,
+                    accepted: false,
+                },
+                _ => return None,
+            };
+            Some(Record::Input {
+                time_ms: time.parse().ok()?,
+                input: Input::Delivery(key, delivery),
+            })
+        }
+        _ => None,
+    }
+}
+
+fn parse_decision(fields: &[&str]) -> Option<Decision> {
+    Some(match fields {
+        ["login"] => Decision::Login,
+        ["select_server", id] => Decision::SelectServer(positive(id)?),
+        ["create_character", id] => Decision::CreateCharacter(positive(id)?),
+        ["refresh_roster"] => Decision::RefreshRoster,
+        ["select_character", id] => Decision::SelectCharacter(positive(id)?),
+        ["enter_world"] => Decision::EnterWorld,
+        ["select_target", id] => Decision::SelectTarget(positive(id)?),
+        ["move", id, x, y, z] => Decision::Move {
+            target: positive(id)?,
+            destination: position([x, y, z]).ok()?,
+        },
+        _ => return None,
     })
 }
 
@@ -485,7 +740,11 @@ fn ids(fields: &[&str]) -> Option<Vec<u32>> {
 
 fn parse_event(line: &str) -> Option<Event> {
     let fields: Vec<_> = line.split(',').collect();
-    Some(match fields.as_slice() {
+    event_from_fields(&fields)
+}
+
+fn event_from_fields(fields: &[&str]) -> Option<Event> {
+    Some(match fields {
         ["login_ok"] => Event::LoginOk,
         ["servers", rest @ ..] => Event::Servers(ids(rest)?),
         ["server_ready", id] => Event::ServerReady(positive(id)?),
@@ -528,95 +787,5 @@ fn parse_event(line: &str) -> Option<Event> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const EXISTING: &str = include_str!("../../fixtures/stage1-existing.csv");
-    const CREATE: &str = include_str!("../../fixtures/stage1-create.csv");
-
-    fn run(fixture: &str) -> (Result<(), ReplayFailure>, String) {
-        let mut log = Journal {
-            output: Vec::new(),
-            start: Instant::now(),
-        };
-        let result = play(fixture.as_bytes(), &mut log).unwrap();
-        (result, String::from_utf8(log.output).unwrap())
-    }
-
-    #[test]
-    fn confirms_nearest_npc_and_ignores_items_self_and_foreign_confirmation() {
-        let (result, log) = run(EXISTING);
-        assert!(result.is_ok());
-        assert!(!log.contains("decision=create_character"));
-        assert!(log.contains("decision=select_target id=20"));
-        assert!(!log.contains("decision=select_target id=11"));
-        assert!(!log.contains("decision=select_target id=100"));
-        assert_eq!(log.matches("decision=move").count(), 1);
-        let confirmation = log.find("observation=Target { actor: 100").unwrap();
-        assert!(log.find("decision=move").unwrap() > confirmation);
-        assert!(log.contains("arrival=movement_confirmed target=20"));
-    }
-
-    #[test]
-    fn creates_once_and_adjusts_destination_when_player_moves() {
-        let (result, log) = run(CREATE);
-        assert!(result.is_ok());
-        assert_eq!(log.matches("decision=create_character id=7").count(), 1);
-        assert!(
-            log.find("decision=refresh_roster").unwrap()
-                < log.find("decision=select_character").unwrap()
-        );
-        assert!(log.contains("decision=select_target id=21"));
-        assert!(log.contains("decision=move target=21 destination=[45, 0, 0]"));
-    }
-
-    #[test]
-    fn does_not_repeat_creation_when_response_is_lost() {
-        let (prefix, _) = CREATE.split_once("created\n").unwrap();
-        let (result, log) = run(&format!("{prefix}disconnect\n"));
-        assert!(matches!(
-            result,
-            Err((_, Some(Stage::Create), Failure("ERR-IG-023", _)))
-        ));
-        assert_eq!(log.matches("decision=create_character").count(), 1);
-        assert!(!log.contains("decision=select_character"));
-    }
-
-    #[test]
-    fn distance_ties_select_smaller_id_and_lost_target_requires_fresh_scene() {
-        let fixture = EXISTING.replace(
-            "object,21,player,60,0,0\nobject,20,npc,40,0,0\nscene_ready\ntarget,999,20\ntarget,100,20\nposition,100,35,0,0",
-            "object,21,player,40,0,0\nobject,20,npc,40,0,0\nscene_ready\nremoved,20\nscene_ready\nobject,21,player,40,0,0\nscene_ready\ntarget,100,21\nposition,100,35,0,0",
-        );
-        let (result, log) = run(&fixture);
-        assert!(result.is_ok());
-        let first = log.find("decision=select_target id=20").unwrap();
-        let second = log.find("decision=select_target id=21").unwrap();
-        let fresh = log.rfind("observation=SceneReady").unwrap();
-        assert!(first < fresh && fresh < second);
-    }
-
-    #[test]
-    fn target_moving_into_radius_does_not_prove_own_movement() {
-        let fixture = EXISTING.replace(
-            "position,100,35,0,0",
-            "object,20,npc,5,0,0\nposition,100,0,0,0\ntimeout",
-        );
-        let (result, log) = run(&fixture);
-        assert!(matches!(
-            result,
-            Err((_, Some(Stage::Approach { .. }), Failure("ERR-IG-025", _)))
-        ));
-        assert!(!log.contains("arrival=movement_confirmed"));
-    }
-
-    #[test]
-    fn does_not_echo_unrecognized_input_into_log() {
-        let (result, log) = run("stage1-v1,2,7,true,10,1\npassword=synthetic_secret\n");
-        assert!(matches!(
-            result,
-            Err((2, Some(Stage::Login), Failure("ERR-IG-021", _)))
-        ));
-        assert!(!log.contains("synthetic_secret"));
-    }
-}
+#[path = "stage1_tests.rs"]
+mod tests;

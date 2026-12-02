@@ -1,0 +1,39 @@
+digraph SessionModules {
+    graph [
+        bgcolor="white",
+        pad="0.22",
+        nodesep="0.42",
+        ranksep="0.48",
+        fontname="Arial",
+        fontsize=19,
+        label="Как устроена одна сессия Eidolon",
+        labelloc=t
+    ]
+    node [
+        shape=box,
+        style="rounded,filled",
+        color="#526779",
+        fillcolor="#edf3f7",
+        fontname="Arial",
+        fontsize=14,
+        margin="0.17,0.12"
+    ]
+    edge [color="#475c70", fontcolor="#35495a", fontname="Arial", fontsize=12, arrowsize=0.72]
+
+    mode [label="Источник сессии\nIG · OOG · офлайн-проверка"]
+    adapter [label="Адаптер выбранного режима\nСвязь, порядок, поколение"]
+    profile [label="Профиль хроники\nСообщения ↔ игровые понятия"]
+    executor [label="Исполнитель сессии и модель мира\nПорядок событий, ожидания, допуск команд", fillcolor="#d6ede5", penwidth=2]
+    scenario [label="Сценарий\nСледующее намерение"]
+    navigation [label="Навигация\nСледующий участок пути"]
+    readers [label="Журнал и метрики\nПозднее — панель и группа", fillcolor="#fcf1d8"]
+
+    mode -> adapter [dir=both, label="  вход и выход режима"]
+    adapter -> profile [dir=both, label="  игровые сообщения"]
+    profile -> executor [dir=both, label="  наблюдения и команды"]
+    adapter -> executor [label="  состояние связи", style=dashed]
+    executor -> readers [label="  факты и решения"]
+    executor -> scenario [dir=both, label="  состояние и намерение"]
+    scenario -> navigation [dir=both, label="  запрос и участок"]
+    { rank=same; scenario; readers }
+}
