@@ -8,6 +8,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 pub(super) const ACTION_TIMEOUT: Duration = Duration::from_secs(15);
+#[cfg(windows)]
+pub(super) const CLIENT_MOVEMENT_CAPABILITY: u32 = 0x0200;
 const CHAT_TIMEOUT: Duration = Duration::from_secs(5);
 const ROUTE_TARGETS: usize = 3;
 const CHAT_TEXT: &str = "Eidolon: route check complete.";
@@ -85,6 +87,67 @@ struct MovementObservation {
     destination: Option<Position>,
     actual: Option<(&'static str, Position)>,
     stale: u32,
+    client: Option<ClientMovement>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ClientMovement {
+    command_id: u32,
+    origin: Position,
+    destination: Position,
+    requested_tick: Option<u64>,
+    observed_tick: Option<u64>,
+    report: Option<(u64, Position)>,
+}
+
+impl ClientMovement {
+    fn observe(&mut self, event: u16, tick: u64, mut payload: &[u8]) -> Result<(), String> {
+        match event {
+            8 => self.requested_tick = Some(tick),
+            9 => {
+                let synthetic = take::<1>(&mut payload)? == [1];
+                let destination = read_position(&mut payload)?;
+                let origin = read_position(&mut payload)?;
+                if self
+                    .requested_tick
+                    .is_some_and(|requested| tick >= requested)
+                {
+                    if !synthetic
+                        || destination != self.destination
+                        || origin != self.origin
+                        || self.observed_tick.is_some_and(|observed| tick != observed)
+                    {
+                        return Err(
+                            "ERR-IG-022: обнаружена другая команда движения персонажа".into()
+                        );
+                    }
+                    self.observed_tick = Some(tick);
+                }
+            }
+            10 => {
+                let position = read_position(&mut payload)?;
+                take::<4>(&mut payload)?; // Направление.
+                if self.observed_tick.is_some_and(|observed| tick > observed)
+                    && self.report.is_none_or(|(latest, _)| tick > latest)
+                {
+                    self.report = Some((tick, position));
+                }
+            }
+            _ => unreachable!(),
+        }
+        if !payload.is_empty() {
+            return Err(INVALID_FRAME.into());
+        }
+        Ok(())
+    }
+}
+
+fn read_position(payload: &mut &[u8]) -> Result<Position, String> {
+    let mut position = [0; 3];
+    for coordinate in &mut position {
+        *coordinate = i32::from_le_bytes(take(payload)?);
+    }
+    Ok(position)
 }
 
 impl MovementObservation {
@@ -95,6 +158,7 @@ impl MovementObservation {
             destination: None,
             actual: None,
             stale: 0,
+            client: None,
         }
     }
 
@@ -117,6 +181,7 @@ struct ActionRun {
     oldest_revision: u32,
     next_seq: u32,
     deadline: Instant,
+    route_position: Option<Position>,
 }
 
 impl ActionRun {
@@ -129,6 +194,7 @@ impl ActionRun {
             oldest_revision: initial.revision,
             next_seq: 6,
             deadline: Instant::now() + ACTION_TIMEOUT,
+            route_position: None,
         }
     }
 
@@ -145,6 +211,7 @@ impl ActionRun {
         thread::sleep(POLL_INTERVAL);
         let (world, target) = loop {
             let world = self.snapshot(stream, &mut Evidence::Idle)?;
+            let origin = self.route_position.unwrap_or(world.own.position);
             let closest = world
                 .actors
                 .iter()
@@ -152,7 +219,7 @@ impl ActionRun {
                 .filter(|actor| matches!(actor.kind, 1 | 2))
                 .filter(|actor| {
                     if let Some(visited) = visited {
-                        let squared = distance_squared(world.own.position, actor.position);
+                        let squared = distance_squared(origin, actor.position);
                         !visited.contains(&actor.id)
                             && squared > radius_squared
                             && squared <= MAX_APPROACH_DISTANCE.pow(2)
@@ -160,19 +227,17 @@ impl ActionRun {
                         true
                     }
                 })
-                .min_by_key(|actor| {
-                    (
-                        distance_squared(world.own.position, actor.position),
-                        actor.id,
-                    )
-                })
+                .min_by_key(|actor| (distance_squared(origin, actor.position), actor.id))
                 .copied();
             if let Some(target) = closest {
                 break (world, target);
             }
             thread::sleep(POLL_INTERVAL);
         };
-        let squared = distance_squared(world.own.position, target.position);
+        let squared = distance_squared(
+            self.route_position.unwrap_or(world.own.position),
+            target.position,
+        );
         record(&format!(
             "event=nearest_target own_id={} target_id={} distance_squared={squared} revision={}",
             world.own.id, target.id, world.revision
@@ -191,7 +256,7 @@ impl ActionRun {
             thread::sleep(POLL_INTERVAL);
         };
         record(&format!("event=target_confirmed id={}", target.id))?;
-        let origin = selected.own.position;
+        let origin = self.route_position.unwrap_or(selected.own.position);
         let destination = target.position;
         let squared = distance_squared(origin, destination);
         if squared <= radius_squared {
@@ -206,8 +271,24 @@ impl ActionRun {
         }
         check_distance(squared)?;
 
-        let mut evidence = Evidence::Movement(MovementObservation::new(selected.revision));
+        let mut observation = MovementObservation::new(selected.revision);
         let mut movement = Vec::new();
+        let command_kind = if visited.is_some() {
+            observation.client = Some(ClientMovement {
+                command_id: self.next_seq,
+                origin,
+                destination,
+                requested_tick: None,
+                observed_tick: None,
+                report: None,
+            });
+            for coordinate in origin {
+                movement.extend(coordinate.to_le_bytes());
+            }
+            24
+        } else {
+            1
+        };
         for coordinate in destination {
             movement.extend(coordinate.to_le_bytes());
         }
@@ -215,7 +296,8 @@ impl ActionRun {
             "event=move_requested target_id={} origin={origin:?} destination={destination:?}",
             target.id
         ))?;
-        self.command(stream, 1, &movement, &mut evidence)?;
+        let mut evidence = Evidence::Movement(observation);
+        self.command(stream, command_kind, &movement, &mut evidence)?;
         record(&format!("event=move_ack target_id={} status=0", target.id))?;
         let mut previous_observation = None;
         loop {
@@ -226,8 +308,9 @@ impl ActionRun {
             let state = (snapshot.own.position, observation);
             if previous_observation != Some(state) {
                 record(&format!(
-                    "event=movement_observation snapshot_position={:?} destination={:?} actual={:?} stale={} revision={}",
-                    snapshot.own.position, observation.destination, observation.actual, observation.stale, snapshot.revision
+                    "event=movement_observation snapshot_position={:?} destination={:?} actual={:?} stale={} revision={} client={:?}",
+                    snapshot.own.position, observation.destination, observation.actual,
+                    observation.stale, snapshot.revision, observation.client
                 ))?;
                 previous_observation = Some(state);
             }
@@ -237,18 +320,33 @@ impl ActionRun {
             }
             // Снимок может содержать позицию, наблюдавшуюся до команды.
             // Для подтверждения подхода нужно свежее наблюдение.
-            if let Some((source, position)) = observation.actual {
+            let position_evidence = match observation.client {
+                Some(client) => client
+                    .report
+                    .map(|(_, position)| ("ClientPositionReported", position)),
+                None => observation.actual,
+            };
+            if let Some((source, position)) = position_evidence {
                 let squared = distance_squared(position, actor.position);
                 if position != origin && squared <= radius_squared {
                     record(&format!(
                     "event=approach_confirmed target_id={} position={position:?} source={source} distance_squared={squared} radius={radius} moved=true",
                     target.id
-                ))?;
+                    ))?;
+                    if observation.client.is_some() {
+                        self.route_position = Some(position);
+                    }
                     return Ok(target.id);
                 }
             }
             thread::sleep(POLL_INTERVAL);
-            if Instant::now() >= self.deadline && observation.actual.is_none() {
+            if Instant::now() >= self.deadline && position_evidence.is_none() {
+                if observation.client.is_some() {
+                    return Err(
+                        "ERR-IG-025: не получена клиентская позиция после наблюдаемого MoveToFrom"
+                            .into(),
+                    );
+                }
                 return Err(
                     "ERR-IG-025: Ghostline не передал свежую фактическую позицию после MoveTo"
                         .into(),
@@ -370,6 +468,24 @@ impl ActionRun {
                 return Err("ERR-IG-023: персонаж вышел из мира".into());
             }
             2 => {}
+            8..=10 => {
+                let Evidence::Movement(observation) = evidence else {
+                    return Ok(());
+                };
+                let Some(client) = &mut observation.client else {
+                    return Ok(());
+                };
+                if event == 8 && u32::from_le_bytes(take(&mut payload)?) != client.command_id {
+                    return Ok(());
+                }
+                let generation = u32::from_le_bytes(take(&mut payload)?);
+                let object_id = u32::from_le_bytes(take(&mut payload)?);
+                let tick = u64::from_le_bytes(take(&mut payload)?);
+                if generation == self.generation && object_id == self.own_id {
+                    client.observe(event, tick, payload)?;
+                }
+                return Ok(());
+            }
             _ => return Ok(()),
         }
         let kind = u16::from_le_bytes(take(&mut payload)?);
@@ -388,10 +504,7 @@ impl ActionRun {
             (5, Evidence::Movement(observation))
                 if u32::from_le_bytes(take(&mut payload)?) == self.own_id =>
             {
-                let mut destination = [0; 3];
-                for coordinate in &mut destination {
-                    *coordinate = i32::from_le_bytes(take(&mut payload)?);
-                }
+                let destination = read_position(&mut payload)?;
                 if observation.accept(revision) {
                     observation.destination = Some(destination);
                     observation.actual = None;
@@ -399,10 +512,7 @@ impl ActionRun {
             }
             (6 | 25, Evidence::Movement(observation)) => {
                 let actor = u32::from_le_bytes(take(&mut payload)?);
-                let mut position = [0; 3];
-                for coordinate in &mut position {
-                    *coordinate = i32::from_le_bytes(take(&mut payload)?);
-                }
+                let position = read_position(&mut payload)?;
                 take::<4>(&mut payload)?; // heading.
                 if !payload.is_empty() {
                     return Err(INVALID_FRAME.into());

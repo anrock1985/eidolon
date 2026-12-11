@@ -881,27 +881,65 @@ mod tests {
         origin: i32,
         arrival: i32,
     ) -> Vec<u8> {
-        let mut input = frame(0x53, seq, &route_snapshot(revision, previous, origin));
+        let mut input = frame(0x53, seq, &route_snapshot(revision, previous, 0));
         input.extend(action_ack(seq + 1));
         input.extend(frame(
             0x53,
             seq + 2,
-            &route_snapshot(revision + 1, target, origin),
+            &route_snapshot(revision + 1, target, 0),
         ));
-        let mut stopped = 7u32.to_le_bytes().to_vec();
-        stopped.extend((revision + 2).to_le_bytes());
-        stopped.extend([2, 0, 6, 0]); // WorldEvent::Stopped.
-        stopped.extend(20u32.to_le_bytes());
-        stopped.extend(arrival.to_le_bytes());
-        stopped.extend([0; 12]); // Y, Z и направление.
-        input.extend(frame(0x40, 0, &stopped));
+        let destination = match target {
+            30 => 200i32,
+            31 => 400,
+            32 => 590,
+            _ => unreachable!(),
+        };
+        let event_revision = revision + 1;
+        let tick = u64::from(seq) * 10;
+        let mut requested = movement_header(event_revision, 8);
+        requested.extend((seq + 3).to_le_bytes());
+        requested.extend(movement_epoch(tick));
+        input.extend(frame(0x40, 0, &requested));
+
+        let mut observed = movement_header(event_revision, 9);
+        observed.extend(movement_epoch(tick + 1));
+        observed.push(1); // Синтетический исходящий MoveToFrom.
+        for x in [destination, origin] {
+            observed.extend(x.to_le_bytes());
+            observed.extend([0; 8]);
+        }
+        input.extend(frame(0x40, 0, &observed));
         input.extend(action_ack(seq + 3));
+        input.extend(client_report(event_revision, tick + 1, destination));
+        input.extend(client_report(event_revision, tick + 2, arrival));
         input.extend(frame(
             0x53,
             seq + 4,
-            &route_snapshot(revision + 2, target, arrival),
+            &route_snapshot(revision + 2, target, 0),
         ));
         input
+    }
+
+    fn movement_header(revision: u32, event: u16) -> Vec<u8> {
+        let mut payload = 7u32.to_le_bytes().to_vec();
+        payload.extend(revision.to_le_bytes());
+        payload.extend(event.to_le_bytes());
+        payload
+    }
+
+    fn movement_epoch(tick: u64) -> Vec<u8> {
+        let mut payload = 1u32.to_le_bytes().to_vec();
+        payload.extend(20u32.to_le_bytes());
+        payload.extend(tick.to_le_bytes());
+        payload
+    }
+
+    fn client_report(revision: u32, tick: u64, position: i32) -> Vec<u8> {
+        let mut payload = movement_header(revision, 10);
+        payload.extend(movement_epoch(tick));
+        payload.extend(position.to_le_bytes());
+        payload.extend([0; 12]); // Y, Z и направление.
+        frame(0x40, 0, &payload)
     }
 
     fn general_chat(actor: u32) -> Vec<u8> {
@@ -953,6 +991,22 @@ mod tests {
             ]
         );
         assert_eq!(log.last().unwrap(), "event=chat_confirmed channel=general");
+        for (command_id, origin, destination) in
+            [(9u32, 0i32, 200i32), (14, 190, 400), (19, 390, 590)]
+        {
+            let mut movement = 7u32.to_le_bytes().to_vec();
+            movement.extend(command_id.to_le_bytes());
+            movement.extend(24u16.to_le_bytes());
+            for x in [origin, destination] {
+                movement.extend(x.to_le_bytes());
+                movement.extend([0; 8]);
+            }
+            let request = frame(0x30, command_id, &movement);
+            assert!(stream
+                .outgoing
+                .windows(request.len())
+                .any(|bytes| bytes == request));
+        }
         assert!(stream
             .outgoing
             .ends_with(&frame(0x52, 23, &7u32.to_le_bytes())));
@@ -974,7 +1028,9 @@ mod tests {
     #[test]
     fn incomplete_route_never_requests_chat() {
         let initial = world_snapshot(&route_snapshot(1, 0, 0), 7).unwrap();
-        let mut stream = FragmentedStream::new(route_leg(6, 2, 30, 0, 0, 190));
+        // В радиусе есть только отчёт с тиком исходящего движения.
+        // Более новый отчёт ещё не достигает цели.
+        let mut stream = FragmentedStream::new(route_leg(6, 2, 30, 0, 0, 100));
         let mut log = Vec::new();
         let result = route_then_chat(
             &mut stream,
@@ -987,6 +1043,9 @@ mod tests {
             },
         );
         assert!(result.is_err());
+        assert!(!log
+            .iter()
+            .any(|entry| entry.contains("route_step_confirmed")));
         assert!(!log.iter().any(|entry| entry.contains("chat_requested")));
     }
 

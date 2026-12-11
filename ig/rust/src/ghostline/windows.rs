@@ -21,6 +21,11 @@ pub(super) fn login(
     let worker_log = Arc::clone(&log);
     let automatic = world_check.is_some();
     let actions = world_check.as_ref().and_then(|check| check.actions);
+    if matches!(actions, Some(ActionPlan::RouteAndChat(_)))
+        && agent.capabilities & live_actions::CLIENT_MOVEMENT_CAPABILITY == 0
+    {
+        return Err("ERR-IG-032: Ghostline не поддерживает AGENT_CAP_CLIENT_MOVEMENT".into());
+    }
     let (result_sender, result_receiver) = mpsc::channel();
     // Канал блокирующий. Дедлайн сохраняется даже при остановке ответов после LaunchClient.
     thread::Builder::new()
@@ -76,7 +81,7 @@ pub(super) fn login(
             ActionPlan::RouteAndChat(_) => (
                 "Eidolon проверяет маршрут к трём целям и сообщение в общем чате.",
                 live_actions::route_timeout(),
-                "route=confirmed chat=confirmed",
+                "route=confirmed chat=confirmed position_source=client",
             ),
         };
         println!("{description}");

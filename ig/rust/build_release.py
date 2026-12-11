@@ -92,8 +92,8 @@ def copy_ghostline(source, destination):
     version = metadata.get("version", "")
     if metadata.get("name") != "ghostline" or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
         raise ValueError("BUILD-INFO.txt не описывает версионный комплект Ghostline")
-    if tuple(map(int, version.split("."))) < (0, 1, 234):
-        raise ValueError("Для живого запуска требуется Ghostline 0.1.234 или новее")
+    if tuple(map(int, version.split("."))) < (0, 1, 239):
+        raise ValueError("Для обязательного дампа игровых пакетов требуется Ghostline 0.1.239 или новее")
     manifest = (source / "SHA256SUMS.txt").read_bytes()
     if sha256(manifest) != metadata.get("manifest_sha256"):
         raise ValueError("Не совпадает SHA-256 манифеста Ghostline")
@@ -135,7 +135,8 @@ def write_readme(kit, version, ghostline_version, timestamp):
 
 Проверены нативные тесты, пять офлайн-прогонов, архитектура EXE и файлы архива.
 Запуск на Windows проверяет получатель. Игра и реквизиты в комплект не входят.
-Создание персонажа, выбор цели и подход пока доступны в офлайн-повторе.
+Создание персонажа проверяется в офлайн-повторе. Для живого входа доступны
+выбор цели, проверка подхода и маршрут к трём целям с сообщением в чат.
 """,
         encoding="utf-8",
     )

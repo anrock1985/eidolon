@@ -184,7 +184,7 @@ fn login(
     let mut agent = Agent::start(&agent_path, release, directory, &pipe)
         .map_err(|error| format!("Не удалось запустить Ghostline: {error}"))?;
     log.record(format_args!(
-        "event=agent_started pid={} pipe={pipe:?}",
+        "event=agent_started pid={} pipe={pipe:?} game_dump=true",
         agent.0.id()
     ))?;
     if automatic {
@@ -382,6 +382,7 @@ impl Agent {
         const CREATE_NO_WINDOW: u32 = 0x08000000;
         Command::new(path)
             .current_dir(working_directory)
+            .env("GHOSTLINE_GAME_DUMP", "1")
             .args([
                 OsString::from("--pipe"),
                 pipe.into(),
