@@ -4,15 +4,15 @@ digraph SessionFlow {
           margin="0.18,0.10" color="#718698" fillcolor="#f0f5f8"]
     edge [color="#536879" arrowsize=0.7]
 
-    start [label="Профиль запуска → клиент Windows\nПривязка к сессии ghostline"]
-    login [label="Автоматический вход\nАккаунт → игровой сервер"]
-    roster [label="Список персонажей" shape=diamond]
-    choose [label="Персонаж есть\nВыбрать по профилю"]
-    create [label="Персонажа нет\nСоздать и обновить список"]
-    world [label="Войти в мир\nПолучить свою позицию и окружение"]
+    start [label="Eidolon → агент Ghostline\nПроверить протокол и возможности"]
+    login [label="LaunchClient → LaunchAck\nАгент запускает клиент и выполняет вход"]
+    roster [label="Агент нашёл персонажа по имени?" shape=diamond]
+    choose [label="Да: дождаться входа в мир"]
+    create [label="Нет: ошибка выбора в версии 0.1.227\nДля создания нужен новый контракт"]
+    world [label="InGame → QueryWorld\nСверить персонажа, позицию и окружение"]
     target [label="Выбрать ближайшего игрока или NPC\nПодтвердить ID цели"]
     approach [label="Подойти к выбранной цели\nПроверить расстояние по данным сервера"]
-    result [label="debug.log\nРешения, C→S, S→C, итог или причина остановки"
+    result [label="debug.log\nРешения, подтверждения, итог или причина остановки"
             color="#458675" fillcolor="#e8f5ee"]
 
     start -> login -> roster
@@ -20,6 +20,6 @@ digraph SessionFlow {
     roster -> create
     { rank=same; choose; create }
     choose -> world
-    create -> choose [constraint=false]
+    create -> result
     world -> target -> approach -> result
 }

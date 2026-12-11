@@ -1,0 +1,412 @@
+use crate::client_path;
+use crate::credential_store;
+use crate::ghostline::{self, ActionPlan, Backend, LoginSettings};
+use crate::release_menu::{run_child, sha256, show, LoginMode};
+use crate::run_log::{self, RunLog};
+use std::ffi::{OsStr, OsString};
+use std::fs::File;
+use std::io;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::os::windows::process::CommandExt;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::thread;
+use windows_sys::Win32::Foundation::HANDLE;
+use windows_sys::Win32::System::Console::{
+    GetConsoleMode, GetStdHandle, SetConsoleMode, ENABLE_ECHO_INPUT, STD_INPUT_HANDLE,
+};
+use windows_sys::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+    SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+};
+use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+const LS_CLIENT: &str = r"C:\L2CAT\system\l2.exe";
+const LS_SERVER_ID: u8 = 1;
+const LS_CHARACTER: &str = "Pawn";
+const APPROACH_RADIUS: u32 = 80;
+
+pub(crate) fn configure_account(log: &RunLog) -> Result<(), String> {
+    show(log, "Настройка учётной записи LS [x10]. Данные сохраняются в хранилище Windows для следующих запусков.\n")?;
+    let user = read_input(log, "account", "Логин (пустой ввод — отмена): ", false)?;
+    if user.trim().is_empty() {
+        return show(log, "Настройка отменена. Сохранённая запись не изменена.\n");
+    }
+    let password = read_input(log, "password", "Пароль (пустой ввод — отмена): ", true)?;
+    if password.is_empty() {
+        return show(log, "Настройка отменена. Сохранённая запись не изменена.\n");
+    }
+    credential_store::save(user.trim(), &password)?;
+    show(
+        log,
+        "Учётная запись сохранена. Выберите пункт 3 для входа в игру.\n",
+    )
+}
+
+pub(crate) fn start(release: &Path, log: &RunLog, mode: LoginMode) -> Result<(), String> {
+    let directory = run_log::create_run_directory(&release.join("logs"), "stage1-login")
+        .map_err(|error| format!("Не удалось создать журнал входа: {error}"))?;
+    let startup = RunLog::create(&directory.join("startup.log"))
+        .map_err(|error| format!("Не удалось открыть журнал входа: {error}"))?;
+    let id = directory
+        .file_name()
+        .and_then(OsStr::to_str)
+        .ok_or("Некорректный ID прогона")?;
+    let result = show(
+        log,
+        &format!("Журналы живого входа: {}\n", directory.display()),
+    )
+    .and_then(|()| {
+        startup.record("event=login_process_requested")?;
+        let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+        let mut command = Command::new(executable);
+        let mode = match mode {
+            LoginMode::WithoutLogin => "without-login",
+            LoginMode::AgentDefault => "agent-default",
+            LoginMode::Approach => "engine-packet",
+            LoginMode::RouteAndChat => "route-and-chat",
+        };
+        command
+            .current_dir(release)
+            .args(["release-login", id, mode]);
+        run_child(&mut command, log)
+    });
+    match &result {
+        Ok(()) => startup.finish("result=success")?,
+        Err(error) => startup.finish(format_args!("result=failed error={error:?}"))?,
+    }
+    result
+}
+
+pub(crate) fn run(id: &OsStr, mode: &OsStr) -> Result<(), String> {
+    let (backend, actions) = match mode.to_str() {
+        Some("agent-default") => (
+            Backend::AgentDefault,
+            Some(ActionPlan::Approach(APPROACH_RADIUS)),
+        ),
+        Some("engine-packet") => (
+            Backend::EnginePacket,
+            Some(ActionPlan::Approach(APPROACH_RADIUS)),
+        ),
+        Some("without-login") => (Backend::EnginePacket, None),
+        Some("route-and-chat") => (
+            Backend::EnginePacket,
+            Some(ActionPlan::RouteAndChat(APPROACH_RADIUS)),
+        ),
+        _ => return Err("Неизвестный режим подключения Ghostline".into()),
+    };
+    let id = id
+        .to_str()
+        .filter(|value| {
+            value.starts_with("stage1-login-")
+                && value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        })
+        .ok_or("Некорректный ID прогона")?;
+    let release = std::env::current_exe().map_err(|error| error.to_string())?;
+    let release = release.parent().ok_or("Не найден каталог релиза")?;
+    let directory = release.join("logs").join(id);
+    if !directory.join("startup.log").is_file() {
+        return Err("Меню не подготовило каталог живого входа".into());
+    }
+    let log = RunLog::create(&directory.join("launcher.log"))
+        .map_err(|error| format!("Не удалось открыть журнал живого входа: {error}"))?;
+    let result = login(release, &directory, id, backend, actions, &log);
+    match &result {
+        Ok(Completion::Finished) => log.finish("result=success")?,
+        Ok(Completion::Stopped) => log.finish("result=cancelled reason=operator_stop")?,
+        Err(error) => {
+            log.finish(format_args!("result=failed error={error:?}"))?;
+        }
+    }
+    result.map(|_| ())
+}
+
+enum Completion {
+    Finished,
+    Stopped,
+}
+
+fn login(
+    release: &Path,
+    directory: &Path,
+    id: &str,
+    backend: Backend,
+    actions: Option<ActionPlan>,
+    log: &RunLog,
+) -> Result<Completion, String> {
+    let automatic = actions.is_some();
+    show(
+        log,
+        &format!(
+            "Журналы: {}\nЗакройте ранее открытый игровой клиент.\n",
+            directory.display()
+        ),
+    )?;
+    let agent_path = release.join("ghostline-agent.exe");
+    if !agent_path.is_file() {
+        return Err(format!(
+            "Отсутствует файл комплекта: {}",
+            agent_path.display()
+        ));
+    }
+    let client = client_path::resolve(LS_CLIENT).map_err(|error| {
+        format!("Клиент LS [x10] должен находиться по пути {LS_CLIENT}: {error}")
+    })?;
+    let game_path = client
+        .to_str()
+        .ok_or("Путь к l2.exe не представим в UTF-8")?;
+    log.record(format_args!(
+        "event=client_checked profile=l2cat-ls-x10 server_id={LS_SERVER_ID} character={LS_CHARACTER} sha256={}",
+        sha256(&client)?
+    ))?;
+    let account = automatic.then(credential_store::load).transpose()?;
+    if automatic {
+        show(
+            log,
+            "Профиль: LS [x10], персонаж Pawn. Проверка выбора цели и подхода.\n",
+        )?;
+    } else {
+        show(
+            log,
+            "Профиль: LS [x10], запуск без входа и без передачи реквизитов.\n",
+        )?;
+    }
+    bind_session_lifetime()
+        .map_err(|error| format!("Не удалось привязать время жизни агента к запуску: {error}"))?;
+    log.record("event=process_cleanup_armed")?;
+
+    let pipe = format!(r"\\.\pipe\eidolon-{id}");
+    let mut agent = Agent::start(&agent_path, release, directory, &pipe)
+        .map_err(|error| format!("Не удалось запустить Ghostline: {error}"))?;
+    log.record(format_args!(
+        "event=agent_started pid={} pipe={pipe:?}",
+        agent.0.id()
+    ))?;
+    if automatic {
+        show(log, "Агент запущен. Ожидаем вход в мир…\n")?;
+    } else {
+        show(log, "Агент запущен. Ожидаем открытие игрового клиента…\n")?;
+    }
+
+    show(
+        log,
+        "Нажмите Enter в этой консоли, чтобы остановить прогон даже до подтверждения входа.\n",
+    )?;
+    monitor_login(&mut agent, log, |cancelled| {
+        let settings = LoginSettings {
+            game_path,
+            backend,
+            server_id: LS_SERVER_ID,
+            character: LS_CHARACTER,
+            credentials: account
+                .as_ref()
+                .map(|account| (account.user.as_str(), account.password.as_str())),
+            actions,
+            pipe: &pipe,
+        };
+        ghostline::login_from_release(directory, settings, cancelled)
+    })
+}
+
+enum LiveEvent {
+    Stop(io::Result<usize>),
+    Finished(Result<String, String>),
+}
+
+fn monitor_login(
+    agent: &mut Agent,
+    log: &RunLog,
+    login: impl FnOnce(&AtomicBool) -> Result<String, String> + Send,
+) -> Result<Completion, String> {
+    let cancelled = AtomicBool::new(false);
+    let (events, incoming) = mpsc::channel();
+    thread::scope(|scope| {
+        let input_events = events.clone();
+        scope.spawn(move || {
+            let read = io::stdin().read_line(&mut String::new());
+            let _ = input_events.send(LiveEvent::Stop(read));
+        });
+        let state = &cancelled;
+        scope.spawn(move || {
+            let _ = events.send(LiveEvent::Finished(login(state)));
+        });
+
+        let first = incoming.recv().map_err(|error| error.to_string())?;
+        let (input, outcome) = match first {
+            LiveEvent::Stop(input) => {
+                cancelled.store(true, Ordering::Release);
+                (input, Ok(Completion::Stopped))
+            }
+            LiveEvent::Finished(result) => {
+                match &result {
+                    Ok(summary) => {
+                        show(log, &format!("{summary}\n"))?;
+                        show(
+                            log,
+                            "Проверка прошла. Нажмите Enter, чтобы завершить прогон.\n",
+                        )?;
+                    }
+                    Err(error) => {
+                        let stopped = stop_agent(agent, log);
+                        show(
+                            log,
+                            &format!("FAIL: {error}\nНажмите Enter для возврата в меню.\n"),
+                        )?;
+                        stopped?;
+                    }
+                }
+                let LiveEvent::Stop(input) = incoming.recv().map_err(|error| error.to_string())?
+                else {
+                    return Err("Не получена команда остановки".into());
+                };
+                (input, result.map(|_| Completion::Finished))
+            }
+        };
+        if outcome.is_ok() {
+            stop_agent(agent, log)?;
+        }
+        let count = input.map_err(|error| error.to_string())?;
+        log.record(format_args!(
+            "event=stop_requested source={}",
+            if count == 0 {
+                "input_closed"
+            } else {
+                "operator"
+            }
+        ))?;
+        if matches!(outcome, Ok(Completion::Stopped)) {
+            show(
+                log,
+                "Прогон остановлен по запросу. Подтверждение входа не получено.\n",
+            )?;
+        }
+        outcome
+    })
+}
+
+fn stop_agent(agent: &mut Agent, log: &RunLog) -> Result<(), String> {
+    let result = agent
+        .stop()
+        .map_err(|error| format!("Не удалось остановить агент: {error}"));
+    log.record(format_args!("event=agent_finished outcome={result:?}"))?;
+    result
+}
+
+fn bind_session_lifetime() -> io::Result<()> {
+    // Ненаследуемый дескриптор принадлежит только процессу живого входа.
+    let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+    if handle.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    let job = unsafe { OwnedHandle::from_raw_handle(handle) };
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    let configured = unsafe {
+        SetInformationJobObject(
+            job.as_raw_handle(),
+            JobObjectExtendedLimitInformation,
+            (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+            std::mem::size_of_val(&limits) as u32,
+        )
+    };
+    if configured == 0
+        || unsafe { AssignProcessToJobObject(job.as_raw_handle(), GetCurrentProcess()) } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    // При выходе Windows закрывает дескриптор и завершает дочерние процессы, даже без Rust Drop.
+    std::mem::forget(job);
+    Ok(())
+}
+
+fn read_input(log: &RunLog, name: &str, prompt: &str, secret: bool) -> Result<String, String> {
+    show(log, prompt)?;
+    let echo = if secret {
+        Some(
+            HiddenInput::start()
+                .map_err(|error| format!("Не удалось скрыть ввод пароля: {error}"))?,
+        )
+    } else {
+        None
+    };
+    let mut value = String::new();
+    let read = io::stdin().read_line(&mut value);
+    drop(echo);
+    if secret {
+        println!();
+    }
+    if read.map_err(|error| error.to_string())? == 0 {
+        return Err("Поток ввода был закрыт".into());
+    }
+    log.record(format_args!("event=input_submitted field={name}"))?;
+    value.truncate(value.trim_end_matches(['\r', '\n']).len());
+    Ok(value)
+}
+
+struct HiddenInput {
+    handle: HANDLE,
+    mode: u32,
+}
+
+impl HiddenInput {
+    fn start() -> io::Result<Self> {
+        // Дескриптор принадлежит консоли. Восстанавливаем режим в Drop, включая ошибки чтения.
+        let handle = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
+        let mut mode = 0;
+        if unsafe { GetConsoleMode(handle, &mut mode) } == 0
+            || unsafe { SetConsoleMode(handle, mode & !ENABLE_ECHO_INPUT) } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self { handle, mode })
+    }
+}
+
+impl Drop for HiddenInput {
+    fn drop(&mut self) {
+        unsafe { SetConsoleMode(self.handle, self.mode) };
+    }
+}
+
+struct Agent(Child);
+
+impl Agent {
+    fn start(path: &Path, working_directory: &Path, logs: &Path, pipe: &str) -> io::Result<Self> {
+        let stdout = File::create_new(logs.join("ghostline-stdout.log"))?;
+        let stderr = File::create_new(logs.join("ghostline-stderr.log"))?;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        Command::new(path)
+            .current_dir(working_directory)
+            .args([
+                OsString::from("--pipe"),
+                pipe.into(),
+                "--log-dir".into(),
+                logs.into(),
+            ])
+            .stdin(Stdio::null())
+            .stdout(stdout)
+            .stderr(stderr)
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map(Self)
+    }
+
+    fn stop(&mut self) -> io::Result<()> {
+        if self.0.try_wait()?.is_none() {
+            self.0.kill()?;
+            self.0.wait()?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Agent {
+    fn drop(&mut self) {
+        let _ = self.stop();
+    }
+}

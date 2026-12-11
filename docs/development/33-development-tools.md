@@ -16,7 +16,7 @@
 
 1. Установите Git for Windows с Git Bash, Go, Python 3 и rustup. После установки откройте новые окна PowerShell и Git Bash. [Git for Windows](https://git-scm.com/install/windows)
 2. Для сборки Rust под Windows установите Visual C++ Build Tools и Windows SDK. Штатная цепочка Rust с целевой платформой MSVC использует их для линковки. [Компоненты Visual Studio Build Tools](https://learn.microsoft.com/en-us/visualstudio/install/workload-component-id-vs-build-tools)
-3. Для проверки графической оболочки используйте Windows PowerShell с WinForms. Для диагностики штатного клиента подготовьте его отдельно. [Запуск OOG](../guide/oog-stage-1.md) · [Диагностика запуска IG](../guide/ig-stage-1.md)
+3. Для проверки графической оболочки используйте Windows PowerShell с WinForms. Для диагностики штатного клиента подготовьте его отдельно. [Запуск OOG](../../plans/oog-interlude/launch.md) · [Диагностика запуска IG](../../plans/ig-interlude/prototype.md)
 
 В Git Bash проверьте команды ниже. Если PowerShell видит инструмент, а Git Bash его не находит, проверьте пути, которые добавляет профиль Bash. На Windows официальный установщик Python добавляет `python.exe`. Для сценариев с командой `python3` настройте её на тот же интерпретатор и сравните вывод обеих команд.
 
@@ -27,6 +27,20 @@ rustc --version
 cargo --version
 python --version
 ```
+
+### Сборка IG из исходников
+
+В PowerShell из корня `eidolon` выполните команды для выбранной реализации:
+
+```powershell
+Push-Location ig/go
+go build -o ig-go.exe .
+Pop-Location
+
+cargo build --release --manifest-path ig/rust/Cargo.toml
+```
+
+Сборка Go создаёт `ig\go\ig-go.exe`, сборка Rust — `ig\rust\target\release\lineage2-ig.exe`. Игровой клиент нужен для живого прогона. Совместимую сборку клиента указывает план этапа.
 
 ## macOS
 
@@ -50,9 +64,7 @@ xcode-select --install
 (cd examples/go-core && go test ./...)
 ```
 
-Команда `cargo test --locked --offline` в `ig/rust` выполняет тесты автомата, пакетного профиля и исполнителя сессии. Пять записей проходят через обычную команду `stage1-replay`. Для локального выпуска Windows 11 x64 из корня проекта выполните `python3 ig/rust/build_replay_kit.py`. На машине сборки нужны Python 3, Cargo, установленная цель `x86_64-pc-windows-gnu` и линкер `x86_64-w64-mingw32-gcc`. Сборщик берёт версию из Cargo, проверяет нативные прогоны, оба Windows EXE и контрольные суммы архива. Результат появляется в `builds/ig-stage1-replay-<версия>/`. Одна версия выпускается один раз. Для повторной локальной проверки без выпуска достаточно Cargo.
-
-Офлайн-сценарии проверены на macOS с Rust 1.100.1. Запуск комплекта двойным щелчком остаётся отдельной проверкой на Windows. [Проверка модели и журналов](../guide/37-offline-kit.md)
+Команда `cargo test --locked --offline` в `ig/rust` выполняет тесты автомата, пакетного профиля и исполнителя сессии. [Сборка проверочного релиза для Windows](windows-release.md) описывает инструменты, команду и состав архива.
 
 ## Когда обновлять страницу
 

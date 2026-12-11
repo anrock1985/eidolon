@@ -1,0 +1,159 @@
+use super::{live_actions, live_state, protocol, ActionPlan};
+use crate::run_log::RunLog;
+use std::fs::{File, OpenOptions};
+use std::sync::{mpsc, Arc};
+use std::thread;
+use std::time::{Duration, Instant};
+
+pub(super) struct WorldCheck {
+    pub server_id: u8,
+    pub character: String,
+    pub actions: Option<ActionPlan>,
+}
+
+pub(super) fn login(
+    pipe: &str,
+    world_check: Option<WorldCheck>,
+    payload: Vec<u8>,
+    log: Arc<RunLog>,
+) -> Result<String, String> {
+    let (mut stream, agent) = connect_and_handshake(pipe, &log)?;
+    let worker_log = Arc::clone(&log);
+    let automatic = world_check.is_some();
+    let actions = world_check.as_ref().and_then(|check| check.actions);
+    let (result_sender, result_receiver) = mpsc::channel();
+    // Канал блокирующий. Дедлайн сохраняется даже при остановке ответов после LaunchClient.
+    thread::Builder::new()
+        .spawn(move || {
+            let result =
+                protocol::launch_and_login(&mut stream, agent, payload, automatic, |event| {
+                    worker_log.record(event)
+                })
+                .and_then(|(agent, session)| {
+                    let snapshot = world_check
+                        .map(|check| {
+                            live_state::verify_in_game(
+                                &mut stream,
+                                &session,
+                                check.server_id,
+                                &check.character,
+                                |event| worker_log.record(event),
+                            )
+                        })
+                        .transpose()?;
+                    Ok((stream, agent, session, snapshot))
+                });
+            let _ = result_sender.send(result);
+        })
+        .map_err(|error| format!("ERR-IG-023: не удалось начать вход: {error}"))?;
+
+    let (mut stream, hello, session, snapshot) = result_receiver
+        .recv_timeout(Duration::from_secs(360))
+        .map_err(|error| match error {
+            mpsc::RecvTimeoutError::Timeout => {
+                "ERR-IG-025: истёк срок входа; исход запуска неизвестен"
+            }
+            mpsc::RecvTimeoutError::Disconnected => "ERR-IG-023: вход прерван",
+        })??;
+
+    let outcome = if automatic {
+        "in_game"
+    } else {
+        "client_launched_without_login"
+    };
+    let summary = format!(
+        "{outcome} session_id={} pid={} agent_version={:?} capabilities=0x{:08x} sessions_before_launch={}",
+        session.id, session.pid, hello.version, hello.capabilities, hello.session_count
+    );
+    if let (Some(actions), Some(snapshot)) = (actions, snapshot) {
+        println!("{summary}");
+        let (description, timeout, outcome) = match actions {
+            ActionPlan::Approach(_) => (
+                "Eidolon проверяет ближайшую цель и подход.",
+                live_actions::ACTION_TIMEOUT,
+                "approach=confirmed",
+            ),
+            ActionPlan::RouteAndChat(_) => (
+                "Eidolon проверяет маршрут к трём целям и сообщение в общем чате.",
+                live_actions::route_timeout(),
+                "route=confirmed chat=confirmed",
+            ),
+        };
+        println!("{description}");
+        let (result_sender, result_receiver) = mpsc::channel();
+        thread::Builder::new()
+            .spawn(move || {
+                let result = match actions {
+                    ActionPlan::Approach(radius) => live_actions::approach_nearest(
+                        &mut stream,
+                        &session,
+                        snapshot,
+                        radius,
+                        |event| log.record(event),
+                    ),
+                    ActionPlan::RouteAndChat(radius) => live_actions::route_then_chat(
+                        &mut stream,
+                        &session,
+                        snapshot,
+                        radius,
+                        |event| log.record(event),
+                    ),
+                };
+                let _ = result_sender.send(result);
+            })
+            .map_err(|error| format!("ERR-IG-023: не удалось начать игровой сценарий: {error}"))?;
+        result_receiver
+            .recv_timeout(timeout + Duration::from_secs(1))
+            .map_err(|_| "ERR-IG-025: истёк срок игрового сценария")??;
+        return Ok(format!("{summary} {outcome}"));
+    }
+    Ok(summary)
+}
+
+fn connect_and_handshake(
+    pipe: &str,
+    log: &Arc<RunLog>,
+) -> Result<(File, protocol::HelloAck), String> {
+    let pipe = pipe.to_owned();
+    let (result_sender, result_receiver) = mpsc::channel();
+    log.record(format_args!("event=connect_started pipe={pipe:?}"))?;
+    let log = Arc::clone(log);
+    thread::Builder::new()
+        .spawn(move || {
+            let result = connect(&pipe)
+                .map_err(|error| format!("ERR-IG-023: не удалось открыть канал агента: {error}"))
+                .and_then(|mut stream| {
+                    log.record("event=connected")?;
+                    let agent = protocol::handshake(&mut stream, |event| log.record(event))?;
+                    // После дедлайна получателя нет. Поток не отправляет LaunchClient сам.
+                    Ok((stream, agent))
+                });
+            let _ = result_sender.send(result);
+        })
+        .map_err(|error| format!("ERR-IG-023: не удалось начать рукопожатие: {error}"))?;
+
+    result_receiver
+        .recv_timeout(Duration::from_secs(15))
+        .map_err(|error| match error {
+            mpsc::RecvTimeoutError::Timeout => {
+                "ERR-IG-033: Ghostline не подтвердил Hello за 15 с; запуск игры не запрашивался"
+            }
+            mpsc::RecvTimeoutError::Disconnected => "ERR-IG-023: рукопожатие прервано",
+        })?
+}
+
+fn connect(pipe: &str) -> std::io::Result<File> {
+    let start = Instant::now();
+    loop {
+        match OpenOptions::new().read(true).write(true).open(pipe) {
+            // Агент из комплекта может ещё создавать канал или обслуживать другое подключение.
+            Err(error)
+                if matches!(error.raw_os_error(), Some(2 | 231))
+                    && start.elapsed() < Duration::from_secs(10) =>
+            {
+                thread::sleep(Duration::from_millis(100));
+            }
+            result => return result,
+        }
+    }
+}

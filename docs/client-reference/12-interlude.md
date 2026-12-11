@@ -9,7 +9,7 @@
 определяется как минимум четвёркой «клиентская сборка × серверная реализация ×
 стадия соединения × направление». В частности, рабочий профиль репозитория —
 `acis-409` с ревизией 746; для LS [x10] он остаётся **непроверенным**. [Руководство
-OOG](../guide/oog-stage-1.md) и [профиль Mobius для Interlude 746](16-protocol-profiles.md)
+OOG](../../plans/oog-interlude/launch.md) и [профиль Mobius для Interlude 746](16-protocol-profiles.md)
 фиксируют границы этого вывода. Числа ниже — карточки двух
 публичных исходников, а не обещание совместимости с любым сервером.
 
@@ -207,7 +207,7 @@ session=s-17 profile=l2ex-c028da9 direction=S→C seq=45 DeleteObject
 
 Elbera прямо называет свою работу браузерным клиентом и шлюзом к aCis для движения,
 боя, инвентаря и NPC; верхний комментарий `gameclient.js` фиксирует 746 именно для
-этой реализации. [README Elbera](https://github.com/elberacasa/Lineage2Elbera/blob/12c9656e2f053b233ec3fd87056491a6a6da8b0c/README.md) · [состояние локального OOG-профиля](../guide/oog-stage-1.md) · [настройка Mobius для Interlude 746](16-protocol-profiles.md). Не называйте «746» доказательством одинакового бинарного формата: это лишь один компонент версии.
+этой реализации. [README Elbera](https://github.com/elberacasa/Lineage2Elbera/blob/12c9656e2f053b233ec3fd87056491a6a6da8b0c/README.md) · [состояние локального OOG-профиля](../../plans/oog-interlude/launch.md) · [настройка Mobius для Interlude 746](16-protocol-profiles.md). Не называйте «746» доказательством одинакового бинарного формата: это лишь один компонент версии.
 
 ## 7. Минимальный план верификации разрешённого интерфейса
 

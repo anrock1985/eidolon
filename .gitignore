@@ -27,6 +27,8 @@ Thumbs.db
 /ig/go/ig-go.exe
 /ig/rust/target/
 /builds/
+/logs/
+/ig/rust/logs/
 /runtime/ghostline/
 
 ### Локальные каталоги и файлы ИИ-агентов ###

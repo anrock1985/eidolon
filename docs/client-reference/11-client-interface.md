@@ -23,7 +23,7 @@ $clientFile.VersionInfo | Select-Object FileVersion, ProductVersion
 Get-FileHash -LiteralPath $clientFile.FullName -Algorithm SHA256
 ```
 
-Windows позволяет отдельно узнать процесс, которому принадлежит окно, текущее активное окно и состояние сворачивания. Каждое наблюдение отвечает на свой вопрос. Ни одно из них само по себе не указывает игрового персонажа. Для привязки требуется сопоставить окно и сессию после входа в мир. В существующем прототипе проверка запуска Go на LS [x10] доведена до видимого игрового окна. [Владелец окна](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getwindowthreadprocessid) · [Активное окно](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getforegroundwindow) · [Признак свёрнутого окна](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-isiconic) · [Состояние прототипа](../guide/ig-stage-1.md)
+Windows позволяет отдельно узнать процесс, которому принадлежит окно, текущее активное окно и состояние сворачивания. Каждое наблюдение отвечает на свой вопрос. Ни одно из них само по себе не указывает игрового персонажа. Для привязки требуется сопоставить окно и сессию после входа в мир. В существующем прототипе проверка запуска Go на LS [x10] доведена до видимого игрового окна. [Владелец окна](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getwindowthreadprocessid) · [Активное окно](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getforegroundwindow) · [Признак свёрнутого окна](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-isiconic) · [Состояние прототипа](../../plans/ig-interlude/prototype.md)
 
 ## Какой источник отвечает за каждое наблюдение
 

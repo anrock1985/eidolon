@@ -2,18 +2,18 @@
 
 `eidolon` — проект IG- и OOG-бота для Lineage II. В репозитории есть прототипы запуска клиента Windows на Go и Rust, модель мира с офлайн-воспроизведением и прототип OOG на Go. Первая целевая хроника — Interlude. Учебный пример High Five позволяет сравнивать обработку одной записи на Go и Rust.
 
-Этап 0 принят для Interlude LS [x10]. На этапе 1 IG без собственного UI должен через `ghostline` автоматически войти на сервер, выбрать или создать персонажа, прочитать окружение, выбрать ближайшую цель и подойти к ней. Результат фиксируется в `debug.log`. Для живого прогона требуется расширение пакетных возможностей моста. LS [x10] используется для IG. Для OOG предусмотрен отдельный сервер.
+Этап 0 принят для Interlude LS [x10]. На этапе 1 подтверждён живой вход существующим персонажем на Windows с Eidolon 0.2.20 и Ghostline 0.1.234. Для полной приёмки ещё нужны создание персонажа, выбор ближайшей цели и подтверждённый подход в `debug.log`. Статус остальных возможностей приведён в [запросах к Ghostline](docs/architecture/ghostline-interface-requests.md). LS [x10] используется для IG. Для OOG предусмотрен отдельный сервер.
 
 | Каталог | С чего начать |
 |---|---|
 | [Среда разработки](docs/development/README.md) | Инструменты для Windows и macOS, удалённый Windows-ПК и локальный стенд на MacBook |
-| [Документация](docs/README.md) | Требования и критерии приёмки, архитектурные решения, исследования, учебный курс и заимствования |
-| [Контракт `ghostline` v1](docs/architecture/07-ghostline-contract.md) | Как `eidolon` подключается к чёрному ящику `ghostline` (`ghostline-ctl.exe` + Named Pipe `0x2501` v1) и [границы разделения проектов](docs/architecture/08-project-split.md) |
-| [Планы реализации](plans/README.md) | Порядок этапов 0–3. Текущий этап — [пакетный интерфейс IG](plans/ig-packet-interface/README.md) |
+| [Документация](docs/README.md) | Общие требования, архитектурные решения, справочники, учебный курс и принятые результаты |
+| [Контракт `ghostline` v2](docs/architecture/07-ghostline-contract.md) | Управляющий канал `ghostline-agent.exe` (`0x2502`), жизненный цикл сессии и [ответственность проектов](docs/architecture/08-project-split.md) |
+| [Планы реализации](plans/README.md) | Порядок этапов 0–3, статус, инструкции и проверки незавершённых этапов. Текущий этап — [пакетный интерфейс IG](plans/ig-packet-interface/README.md) |
 | [Примеры](examples/README.md) | Исходники учебного ядра и измерителей производительности |
-| Локальные сборки (`builds/`) | Назначение каталога, версия комплекта и требования к его README описаны в [требованиях к сборкам](docs/requirements/01-requirements.md#requirement-doc-05) |
-| [IG](ig/README.md) | Запуск клиента и офлайн-проверка модели на Go и Rust. [Инструкция по запуску IG](docs/guide/ig-stage-1.md) |
-| [OOG](oog/README.md) | Самостоятельная сессия и панель Go. [Инструкция по запуску OOG](docs/guide/oog-stage-1.md) |
+| Локальные релизы (`builds/`) | [Как собрать Windows-архив](docs/development/windows-release.md) · [Требования к версии и составу](docs/requirements/01-requirements.md#requirement-doc-05) |
+| [IG](ig/README.md) | [Автоматический запуск через Ghostline и офлайн-проверка](plans/ig-packet-interface/launch.md) · [Прототипы Go и Rust](plans/ig-interlude/prototype.md) |
+| [OOG](oog/README.md) | Самостоятельная сессия и панель Go. [Инструкция по запуску OOG](plans/oog-interlude/launch.md) |
 
 При изменении кода сверяйте `INVARIANTS.md` в каждом затронутом каталоге. Изменения гарантий описываются в той же правке. [Требование к инвариантам](docs/requirements/01-requirements.md#requirement-doc-06)
 

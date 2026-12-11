@@ -1,5 +1,5 @@
 # Реализация IG на Rust
 
-Самостоятельный Cargo-пакет. Структура исходников описана в [src](src/README.md). Команды находятся в [руководстве](../../docs/guide/ig-stage-1.md).
+Самостоятельный Cargo-пакет. Структура исходников описана в [src](src/README.md). Команды находятся в [руководстве этапа 1](../../plans/ig-packet-interface/launch.md) и в [инструкции к прототипам этапа 2](../../plans/ig-interlude/prototype.md).
 
-На Windows двойной щелчок по [run-stage1-replay.cmd](run-stage1-replay.cmd) запускает тесты и пять офлайн-сценариев этапа 1. Ярлык работает из исходников с Cargo и из распакованного комплекта с двумя EXE. Сборщик `build_replay_kit.py` выпускает комплект в `builds/` с версией из Cargo. [Инструкция и расположение журналов](../../docs/guide/37-offline-kit.md) · [Среда сборки](../../docs/development/33-development-tools.md)
+В распакованном релизе все проверки доступны из `eidolon.exe`. [Сборщик](build_release.py) добавляет к нему контрольные записи, агент Ghostline и инструкцию. [Команда сборки релиза](../../docs/development/windows-release.md) · [Инструкция оператора этапа 1](../../plans/ig-packet-interface/release-operator.md)

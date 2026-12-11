@@ -1,0 +1,1140 @@
+use super::Backend;
+use std::io::{Read, Write};
+
+const MAGIC: u16 = 0x2502;
+const VERSION: u16 = 2;
+const ABI: u16 = 1;
+const HELLO: u16 = 0x0001;
+const HELLO_ACK: u16 = 0x0002;
+pub(super) const ERROR: u16 = 0x000f;
+const LAUNCH_CLIENT: u16 = 0x0010;
+const LAUNCH_ACK: u16 = 0x0011;
+pub(super) const SESSION_EVENT: u16 = 0x0040;
+const HELLO_SEQ: u32 = 1;
+const LAUNCH_SEQ: u32 = 2;
+const HEADER_SIZE: usize = 16;
+const MAX_PAYLOAD: usize = 4 * 1024 * 1024;
+const AUTO_ENTER_WORLD: u32 = 0x0001;
+const REQUEST_SERVER_LIST: u32 = 0x0002;
+const CLIENT_SERVER_LOGIN: u32 = 0x0004;
+const ENTER_WORLD_FALLBACK: u32 = 0x0010;
+
+const REQUIRED_CAPABILITIES: [(u32, &str); 7] = [
+    (0x0001, "AGENT_CAP_LAUNCH"),
+    (0x0002, "AGENT_CAP_LOGIN"),
+    (0x0004, "AGENT_CAP_COMMANDS"),
+    (0x0008, "AGENT_CAP_WORLD_EVENTS"),
+    (0x0010, "AGENT_CAP_SNAPSHOT"),
+    (0x0080, "AGENT_CAP_CHARACTER_STATE"),
+    (0x0100, "AGENT_CAP_SERVER_LIST"),
+];
+pub(super) const INVALID_FRAME: &str =
+    "ERR-IG-026: некорректный кадр управляющего протокола Ghostline";
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct HelloAck {
+    pub version: String,
+    pub capabilities: u32,
+    pub session_count: u16,
+}
+
+pub(super) fn write_frame(
+    stream: &mut impl Write,
+    kind: u16,
+    seq: u32,
+    payload: &[u8],
+) -> Result<(), String> {
+    let mut request = Vec::with_capacity(HEADER_SIZE + payload.len());
+    request.resize(HEADER_SIZE, 0);
+    request[0..2].copy_from_slice(&MAGIC.to_le_bytes());
+    request[2..4].copy_from_slice(&VERSION.to_le_bytes());
+    request[4..6].copy_from_slice(&kind.to_le_bytes());
+    request[8..12].copy_from_slice(&seq.to_le_bytes());
+    request[12..16].copy_from_slice(&(payload.len() as u32).to_le_bytes());
+    request.extend(payload);
+    stream
+        .write_all(&request)
+        .map_err(|error| format!("ERR-IG-023: не удалось передать запрос агенту: {error}"))
+}
+
+pub(super) fn handshake(
+    stream: &mut (impl Read + Write),
+    mut record: impl FnMut(&str) -> Result<(), String>,
+) -> Result<HelloAck, String> {
+    record(&format!(
+        "event=hello_started seq=1 protocol={VERSION} abi={ABI}"
+    ))?;
+    let mut payload = [0; 8];
+    payload[0..2].copy_from_slice(&VERSION.to_le_bytes());
+    payload[2..4].copy_from_slice(&ABI.to_le_bytes());
+    write_frame(stream, HELLO, HELLO_SEQ, &payload)?;
+    record("event=hello_sent seq=1")?;
+
+    let agent = loop {
+        let (kind, seq, payload) = read_frame(stream)?;
+        match (kind, seq) {
+            (HELLO_ACK, HELLO_SEQ) => break parse_hello_ack(&payload)?,
+            (ERROR, 0 | HELLO_SEQ) => {
+                let status = error_status(&payload)?;
+                return Err(format!("ERR-IG-022: агент отклонил Hello, status={status}"));
+            }
+            (SESSION_EVENT, 0) => {}
+            _ => return Err(INVALID_FRAME.into()),
+        }
+    };
+    record(&format!(
+        "event=hello_ack seq=1 agent_version={:?} capabilities=0x{:08x} active_sessions={}",
+        agent.version, agent.capabilities, agent.session_count
+    ))?;
+    Ok(agent)
+}
+
+pub(super) fn read_frame(stream: &mut impl Read) -> Result<(u16, u32, Vec<u8>), String> {
+    let mut header = [0; HEADER_SIZE];
+    read_exact(stream, &mut header)?;
+    let mut fields = header.as_slice();
+    let magic = u16::from_le_bytes(take(&mut fields)?);
+    let version = u16::from_le_bytes(take(&mut fields)?);
+    let kind = u16::from_le_bytes(take(&mut fields)?);
+    let flags = u16::from_le_bytes(take(&mut fields)?);
+    let seq = u32::from_le_bytes(take(&mut fields)?);
+    let len = u32::from_le_bytes(take(&mut fields)?) as usize;
+    if magic != MAGIC || version != VERSION || flags != 0 {
+        return Err(format!("ERR-IG-027: ожидался управляющий протокол Ghostline v{VERSION}, получены magic=0x{magic:04x}, version={version}, flags=0x{flags:04x}"));
+    }
+    if len > MAX_PAYLOAD {
+        return Err(INVALID_FRAME.into());
+    }
+    let mut payload = vec![0; len];
+    read_exact(stream, &mut payload)?;
+    Ok((kind, seq, payload))
+}
+
+pub(super) fn error_status(mut fields: &[u8]) -> Result<u32, &'static str> {
+    let status = u32::from_le_bytes(take(&mut fields)?);
+    take::<4>(&mut fields)?;
+    take_string(&mut fields)?;
+    if !fields.is_empty() {
+        return Err(INVALID_FRAME);
+    }
+    Ok(status)
+}
+
+pub(super) fn launch_payload(
+    game_path: &str,
+    backend: Backend,
+    server_id: u8,
+    character: &str,
+    credentials: Option<(&str, &str)>,
+    log_dir: &str,
+) -> Result<Vec<u8>, String> {
+    let mut payload = Vec::new();
+    put_string(&mut payload, game_path)?;
+    put_string(&mut payload, "l2.exe")?;
+    payload.extend((backend as u32).to_le_bytes());
+    put_string(&mut payload, log_dir)?;
+    payload.extend(120_000u32.to_le_bytes());
+    payload.push(0); // Права клиента наследуются от агента.
+    let (user, password) = credentials.unwrap_or_default();
+    put_string(&mut payload, user)?;
+    put_string(&mut payload, password)?;
+    payload.extend(0u32.to_le_bytes()); // Обычный вход.
+    payload.push(if credentials.is_some() { server_id } else { 0 });
+    payload.extend(0u32.to_le_bytes()); // Первый слот при пустом имени.
+    put_string(
+        &mut payload,
+        if credentials.is_some() { character } else { "" },
+    )?;
+    let flags = if credentials.is_some() {
+        AUTO_ENTER_WORLD | REQUEST_SERVER_LIST | CLIENT_SERVER_LOGIN | ENTER_WORLD_FALLBACK
+    } else {
+        0
+    };
+    payload.extend(flags.to_le_bytes());
+    Ok(payload)
+}
+
+pub(super) fn put_string(payload: &mut Vec<u8>, value: &str) -> Result<(), String> {
+    let len = u16::try_from(value.len())
+        .map_err(|_| "ERR-IG-001: строка профиля превышает лимит управляющего протокола")?;
+    payload.extend(len.to_le_bytes());
+    payload.extend(value.as_bytes());
+    Ok(())
+}
+
+#[derive(Debug)]
+pub(super) struct Session {
+    pub id: u32,
+    pub pid: u32,
+}
+
+enum LoginEvent {
+    Phase { phase: u8, reason: u32 },
+    Error(u32),
+    Servers { selected: u32, available: Vec<u32> },
+}
+
+pub(super) fn launch_and_login(
+    stream: &mut (impl Read + Write),
+    agent: HelloAck,
+    payload: Vec<u8>,
+    automatic_login: bool,
+    mut record: impl FnMut(&str) -> Result<(), String>,
+) -> Result<(HelloAck, Session), String> {
+    record("event=launch_requested seq=2")?;
+    write_frame(stream, LAUNCH_CLIENT, LAUNCH_SEQ, &payload)?;
+    drop(payload);
+
+    let mut early_events = Vec::new();
+    let session = loop {
+        let (kind, seq, payload) = read_frame(stream)?;
+        match (kind, seq) {
+            (LAUNCH_ACK, LAUNCH_SEQ) => break parse_launch_ack(&payload)?,
+            (ERROR, 0 | LAUNCH_SEQ) => return Err(launch_error(error_status(&payload)?)),
+            (SESSION_EVENT, 0) => {
+                if let Some((id, revision, event)) = login_event(&payload, None)? {
+                    if early_events.len() >= 1024 {
+                        return Err("ERR-IG-023: переполнен буфер событий запуска".into());
+                    }
+                    early_events.push((id, revision, event));
+                }
+            }
+            _ => return Err(INVALID_FRAME.into()),
+        }
+    };
+    record(&format!(
+        "event=launch_ack seq=2 session_id={} pid={}",
+        session.id, session.pid
+    ))?;
+    if !automatic_login {
+        return Ok((agent, session));
+    }
+    let mut latest_event = None;
+    for (id, revision, event) in early_events {
+        if id == session.id {
+            record_login_event(&event, id, revision, true, &mut record)?;
+            if !matches!(latest_event, Some(LoginEvent::Error(_)))
+                && !matches!(event, LoginEvent::Servers { .. })
+            {
+                latest_event = Some(event);
+            }
+        }
+    }
+    if let Some(event) = latest_event {
+        if entered_world(event)? {
+            return Ok((agent, session));
+        }
+    }
+    loop {
+        let (kind, seq, payload) = read_frame(stream)?;
+        match (kind, seq) {
+            (SESSION_EVENT, 0) => {
+                if let Some((id, revision, event)) = login_event(&payload, Some(session.id))? {
+                    record_login_event(&event, id, revision, false, &mut record)?;
+                    if entered_world(event)? {
+                        return Ok((agent, session));
+                    }
+                }
+            }
+            (ERROR, 0 | LAUNCH_SEQ) => return Err(launch_error(error_status(&payload)?)),
+            _ => return Err(INVALID_FRAME.into()),
+        }
+    }
+}
+
+fn parse_launch_ack(mut payload: &[u8]) -> Result<Session, String> {
+    let id = u32::from_le_bytes(take(&mut payload)?);
+    let status = u32::from_le_bytes(take(&mut payload)?);
+    let pid = u32::from_le_bytes(take(&mut payload)?);
+    take_string(&mut payload)?;
+    if !payload.is_empty() {
+        return Err(INVALID_FRAME.into());
+    }
+    if status != 0 {
+        return Err(launch_error(status));
+    }
+    if id == 0 || pid == 0 {
+        return Err(INVALID_FRAME.into());
+    }
+    Ok(Session { id, pid })
+}
+
+fn login_event(
+    mut payload: &[u8],
+    session: Option<u32>,
+) -> Result<Option<(u32, u32, LoginEvent)>, String> {
+    let id = u32::from_le_bytes(take(&mut payload)?);
+    if session.is_some_and(|expected| expected != id) {
+        return Ok(None);
+    }
+    let revision = u32::from_le_bytes(take(&mut payload)?);
+    let event = match u16::from_le_bytes(take(&mut payload)?) {
+        1 => {
+            let [phase] = take(&mut payload)?;
+            let reason = u32::from_le_bytes(take(&mut payload)?);
+            LoginEvent::Phase { phase, reason }
+        }
+        3 => {
+            let status = u32::from_le_bytes(take(&mut payload)?);
+            take_string(&mut payload)?;
+            LoginEvent::Error(status)
+        }
+        7 => {
+            let selected = u32::from_le_bytes(take(&mut payload)?);
+            let count = u16::from_le_bytes(take(&mut payload)?);
+            let mut available = Vec::new();
+            for _ in 0..count {
+                available.push(u32::from_le_bytes(take(&mut payload)?));
+                take::<10>(&mut payload)?; // IP, порт и загрузка.
+            }
+            LoginEvent::Servers {
+                selected,
+                available,
+            }
+        }
+        _ => return Ok(None),
+    };
+    if !payload.is_empty() {
+        return Err(INVALID_FRAME.into());
+    }
+    Ok(Some((id, revision, event)))
+}
+
+fn record_login_event(
+    event: &LoginEvent,
+    id: u32,
+    revision: u32,
+    buffered: bool,
+    record: &mut impl FnMut(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    match event {
+        LoginEvent::Phase { phase, reason } => {
+            let name = match phase {
+                0 => "Disconnected",
+                1 => "Login",
+                2 => "CharSelect",
+                3 => "InGame",
+                4 => "Closing",
+                _ => "Unknown",
+            };
+            record(&format!(
+                "event=session_phase session_id={id} revision={revision} phase={name} phase_code={phase} reason={reason} buffered={buffered}"
+            ))
+        }
+        LoginEvent::Error(status) => record(&format!(
+            "event=session_error session_id={id} revision={revision} status={status} buffered={buffered}"
+        )),
+        LoginEvent::Servers { selected, available } => record(&format!(
+            "event=servers session_id={id} revision={revision} selected_id={selected} available_ids={available:?} buffered={buffered}"
+        )),
+    }
+}
+
+fn entered_world(event: LoginEvent) -> Result<bool, String> {
+    match event {
+        LoginEvent::Phase { phase: 3, .. } => Ok(true),
+        LoginEvent::Phase { phase: 1 | 2, .. } => Ok(false),
+        LoginEvent::Phase { phase: 0 | 4, .. } => {
+            Err("ERR-IG-023: клиент завершил сессию до входа в мир".into())
+        }
+        LoginEvent::Phase { .. } => Err(INVALID_FRAME.into()),
+        LoginEvent::Servers { .. } => Ok(false),
+        LoginEvent::Error(status) => Err(match status {
+            2 => "ERR-IG-022: вход не завершён, status=2, ghostline_code=ERR-GL-102; проверьте журнал агента и окно клиента".into(),
+            4 => "ERR-IG-022: вход отклонён, status=4, ghostline_code=ERR-GL-104; причина в журнале агента".into(),
+            _ => format!("ERR-IG-022: ошибка входа персонажем, status={status}"),
+        }),
+    }
+}
+
+fn launch_error(status: u32) -> String {
+    if (1..=7).contains(&status) {
+        let code = 100 + status;
+        format!(
+            "ERR-IG-022: запуск клиента не подтверждён, status={status}, ghostline_code=ERR-GL-{code}"
+        )
+    } else {
+        format!("ERR-IG-022: запуск клиента не подтверждён, неизвестный status={status}")
+    }
+}
+
+fn read_exact(stream: &mut impl Read, bytes: &mut [u8]) -> Result<(), String> {
+    stream
+        .read_exact(bytes)
+        .map_err(|error| format!("ERR-IG-023: чтение ответа Ghostline прервано: {error}"))
+}
+
+fn parse_hello_ack(mut payload: &[u8]) -> Result<HelloAck, String> {
+    let protocol = u16::from_le_bytes(take(&mut payload)?);
+    let abi = u16::from_le_bytes(take(&mut payload)?);
+    if protocol != VERSION || abi != ABI {
+        return Err(format!(
+            "ERR-IG-027: несовместимый агент Ghostline: protocol={protocol} abi={abi}"
+        ));
+    }
+    let version = take_string(&mut payload)?;
+    let capabilities = u32::from_le_bytes(take(&mut payload)?);
+    let session_count = u16::from_le_bytes(take(&mut payload)?);
+    if !payload.is_empty() {
+        return Err(INVALID_FRAME.into());
+    }
+    let missing = REQUIRED_CAPABILITIES
+        .iter()
+        .filter_map(|(bit, name)| (capabilities & bit == 0).then_some(*name))
+        .collect::<Vec<_>>();
+    if !missing.is_empty() {
+        return Err(format!(
+            "ERR-IG-032: агент не поддерживает {}",
+            missing.join(", ")
+        ));
+    }
+    Ok(HelloAck {
+        version: version.to_owned(),
+        capabilities,
+        session_count,
+    })
+}
+
+pub(super) fn take<const N: usize>(payload: &mut &[u8]) -> Result<[u8; N], &'static str> {
+    let (field, remaining) = payload.split_first_chunk().ok_or(INVALID_FRAME)?;
+    *payload = remaining;
+    Ok(*field)
+}
+
+pub(super) fn take_string<'a>(payload: &mut &'a [u8]) -> Result<&'a str, &'static str> {
+    let len = usize::from(u16::from_le_bytes(take(payload)?));
+    let (value, remaining) = payload.split_at_checked(len).ok_or(INVALID_FRAME)?;
+    *payload = remaining;
+    std::str::from_utf8(value).map_err(|_| INVALID_FRAME)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::live_actions::{approach_nearest, route_then_chat};
+    use super::super::live_state::{verify_in_game, world_snapshot};
+    use super::{handshake, launch_payload, Backend, HelloAck, Session, HEADER_SIZE, MAX_PAYLOAD};
+    use std::io::{self, Cursor, Read, Write};
+
+    fn hello(stream: &mut (impl Read + Write)) -> Result<HelloAck, String> {
+        handshake(stream, |_| Ok(()))
+    }
+
+    fn launch_and_login(
+        stream: &mut (impl Read + Write),
+        payload: Vec<u8>,
+        mut record: impl FnMut(&str) -> Result<(), String>,
+    ) -> Result<(HelloAck, Session), String> {
+        let agent = handshake(stream, &mut record)?;
+        super::launch_and_login(stream, agent, payload, true, record)
+    }
+
+    struct FragmentedStream {
+        incoming: Cursor<Vec<u8>>,
+        outgoing: Vec<u8>,
+    }
+
+    impl Read for FragmentedStream {
+        fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+            let chunk_size = output.len().min(3);
+            self.incoming.read(&mut output[..chunk_size])
+        }
+    }
+
+    impl Write for FragmentedStream {
+        fn write(&mut self, input: &[u8]) -> io::Result<usize> {
+            self.outgoing.write(&input[..input.len().min(3)])
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl FragmentedStream {
+        fn new(incoming: Vec<u8>) -> Self {
+            Self {
+                incoming: Cursor::new(incoming),
+                outgoing: Vec::new(),
+            }
+        }
+    }
+
+    fn frame(kind: u16, seq: u32, payload: &[u8]) -> Vec<u8> {
+        let mut frame = vec![2, 0x25, 2, 0];
+        frame.extend(kind.to_le_bytes());
+        frame.extend([0, 0]);
+        frame.extend(seq.to_le_bytes());
+        frame.extend((payload.len() as u32).to_le_bytes());
+        frame.extend(payload);
+        frame
+    }
+
+    fn ack(abi: u16, capabilities: u32, seq: u32) -> Vec<u8> {
+        let mut payload = vec![2, 0];
+        payload.extend(abi.to_le_bytes());
+        payload.extend(b"\x07\x000.1.230");
+        payload.extend(capabilities.to_le_bytes());
+        payload.extend([2, 0]);
+        frame(2, seq, &payload)
+    }
+
+    #[test]
+    fn hello_accepts_fragmentation_and_an_event_before_reply() {
+        let mut input = phase(1, 3);
+        input.extend(ack(1, 0x1ff, 1));
+        let mut stream = FragmentedStream::new(input);
+
+        assert_eq!(
+            hello(&mut stream).unwrap(),
+            HelloAck {
+                version: "0.1.230".into(),
+                capabilities: 0x1ff,
+                session_count: 2,
+            }
+        );
+        assert_eq!(
+            stream.outgoing,
+            [2, 0x25, 2, 0, 1, 0, 0, 0, 1, 0, 0, 0, 8, 0, 0, 0, 2, 0, 1, 0, 0, 0, 0, 0,]
+        );
+    }
+
+    #[test]
+    fn hello_rejects_wrong_abi_and_missing_snapshot() {
+        let error = hello(&mut FragmentedStream::new(ack(2, 0x1ff, 1))).unwrap_err();
+        assert!(error.contains("abi=2"));
+
+        let error = hello(&mut FragmentedStream::new(ack(1, 0x0f, 1))).unwrap_err();
+        assert!(error.contains("AGENT_CAP_SNAPSHOT"));
+    }
+
+    #[test]
+    fn hello_rejects_old_magic_wrong_seq_and_oversized_payload() {
+        let mut old_magic = ack(1, 0x1ff, 1);
+        old_magic[0] = 1;
+        let error = hello(&mut FragmentedStream::new(old_magic)).unwrap_err();
+        assert!(error.starts_with("ERR-IG-027"));
+
+        let mut old_version = ack(1, 0x1ff, 1);
+        old_version[2] = 1;
+        assert!(hello(&mut FragmentedStream::new(old_version))
+            .unwrap_err()
+            .contains("version=1"));
+
+        let error = hello(&mut FragmentedStream::new(ack(1, 0x1ff, 99))).unwrap_err();
+        assert!(error.starts_with("ERR-IG-026"));
+
+        let mut oversized = frame(2, 1, &[]);
+        oversized[12..HEADER_SIZE].copy_from_slice(&((MAX_PAYLOAD + 1) as u32).to_le_bytes());
+        let error = hello(&mut FragmentedStream::new(oversized)).unwrap_err();
+        assert!(error.starts_with("ERR-IG-026"));
+    }
+
+    #[test]
+    fn hello_reports_disconnection_between_header_and_payload() {
+        let mut input = ack(1, 0x1ff, 1);
+        input.pop();
+        let error = hello(&mut FragmentedStream::new(input)).unwrap_err();
+        assert!(error.starts_with("ERR-IG-023"));
+    }
+
+    #[test]
+    fn missing_hello_ack_leaves_launch_unsent() {
+        let mut stream = FragmentedStream::new(Vec::new());
+        let mut log = Vec::new();
+        let result = launch_and_login(&mut stream, vec![1, 2, 3], |event| {
+            log.push(event.to_owned());
+            Ok(())
+        });
+
+        assert!(result.is_err());
+        assert_eq!(stream.outgoing, frame(1, 1, &[2, 0, 1, 0, 0, 0, 0, 0]));
+        assert_eq!(
+            log,
+            [
+                "event=hello_started seq=1 protocol=2 abi=1",
+                "event=hello_sent seq=1",
+            ]
+        );
+    }
+
+    #[test]
+    fn hello_reports_agent_status_without_copying_agent_message() {
+        let payload = b"\x03\x00\x00\x00\x01\x00\x00\x00\x07\x00private";
+        let input = frame(0x0f, 0, payload);
+
+        let error = hello(&mut FragmentedStream::new(input)).unwrap_err();
+        assert!(error.contains("status=3"));
+        assert!(!error.contains("private"));
+    }
+
+    fn phase(session: u32, stage: u8) -> Vec<u8> {
+        let mut payload = session.to_le_bytes().to_vec();
+        payload.extend(u32::from(stage).to_le_bytes());
+        payload.extend([1, 0, stage, 0, 0, 0, 0]);
+        frame(0x40, 0, &payload)
+    }
+
+    fn launch_ack() -> Vec<u8> {
+        frame(0x11, 2, &[7, 0, 0, 0, 0, 0, 0, 0, 42, 0, 0, 0, 0, 0])
+    }
+
+    #[test]
+    fn launch_failure_keeps_the_agent_code_without_forwarding_its_text() {
+        let mut input = ack(1, 0x1ff, 1);
+        input.extend(frame(0x11, 2, b"\0\0\0\0\x06\0\0\0\0\0\0\0\x07\0private"));
+        let mut stream = FragmentedStream::new(input);
+        let error = launch_and_login(&mut stream, Vec::new(), |_| Ok(())).unwrap_err();
+
+        assert!(error.contains("ERR-GL-106"));
+        assert!(!error.contains("private"));
+    }
+
+    #[test]
+    fn v2_login_checks_server_world_and_character_state_on_one_connection() {
+        let mut input = ack(1, 0x1ff, 1);
+        let mut servers = vec![7, 0, 0, 0, 1, 0, 0, 0, 7, 0, 1, 0, 0, 0, 1, 0];
+        servers.extend(1u32.to_le_bytes());
+        servers.extend([0; 10]);
+        input.extend(frame(0x40, 0, &servers));
+        input.extend(launch_ack());
+        input.extend(phase(7, 3));
+        input.extend(frame(
+            0x51,
+            3,
+            b"\x01\0\x07\0\0\0\x2a\0\0\0\x03\x01\0\0\0\x04\0hero\x04\0user",
+        ));
+        let mut world = vec![7, 0, 0, 0];
+        world.extend([0; 8]); // Время агента.
+        world.extend([3, 1, 0, 0, 0, 42, 0, 0, 0, 1]); // Стадия, поколение, ревизия, свой игрок.
+        world.extend(b"\x14\0\0\0\x01\x04\0hero\0\0\x01\0");
+        world.extend(50i32.to_le_bytes());
+        world.extend([0; 8 + 28 + 4 + 2 + 2]);
+        input.extend(frame(0x53, 4, &world));
+        input.extend(frame(
+            0x55,
+            5,
+            b"\x07\0\0\0\0\0\0\0\x01\0\0\0\0\0\x04\0hero\x14\0\0\0\x01\0\0\0\0",
+        ));
+        let mut stream = FragmentedStream::new(input);
+        let mut log = Vec::new();
+        let (_, session) = launch_and_login(&mut stream, Vec::new(), |event| {
+            log.push(event.to_owned());
+            Ok(())
+        })
+        .unwrap();
+        verify_in_game(&mut stream, &session, 1, "hero", |event| {
+            log.push(event.to_owned());
+            Ok(())
+        })
+        .unwrap();
+
+        assert!(log
+            .iter()
+            .any(|line| line.contains("selected_id=1 available_ids=[1]")));
+        assert!(log.iter().any(|line| line.contains("expected=1 actual=1")));
+        assert!(log
+            .iter()
+            .any(|line| line.contains("revision=42 own_id=20 position=[50, 0, 0]")));
+        assert!(log
+            .iter()
+            .any(|line| line.contains("list_ready=true creation_pending=false creation=None")));
+        assert!(log
+            .iter()
+            .all(|line| !line.contains("hero") && !line.contains("user")));
+        let mut probes = frame(0x50, 3, &[]);
+        probes.extend(frame(0x52, 4, &7u32.to_le_bytes()));
+        probes.extend(frame(0x54, 5, &7u32.to_le_bytes()));
+        assert!(stream.outgoing.ends_with(&probes));
+    }
+
+    #[test]
+    fn live_state_rejects_a_different_world_from_the_requested_one() {
+        let input = frame(0x51, 3, b"\x01\0\x07\0\0\0\x2a\0\0\0\x03\x02\0\0\0\0\0\0\0");
+        let mut stream = FragmentedStream::new(input);
+        let session = Session { id: 7, pid: 42 };
+        let error = verify_in_game(&mut stream, &session, 1, "Pawn", |_| Ok(()))
+            .err()
+            .unwrap();
+        assert!(error.contains("ожидался сервер 1, получен 2"));
+        assert_eq!(stream.outgoing, frame(0x50, 3, &[]));
+    }
+
+    #[test]
+    fn live_state_requires_the_requested_character_before_actions() {
+        let mut input = frame(0x51, 3, b"\x01\0\x07\0\0\0\x2a\0\0\0\x03\x01\0\0\0\0\0\0\0");
+        input.extend(frame(0x53, 4, &approach_snapshot("Other", 1, 0, 0)));
+        let mut stream = FragmentedStream::new(input);
+        let session = Session { id: 7, pid: 42 };
+        let error = verify_in_game(&mut stream, &session, 1, "Pawn", |_| Ok(()))
+            .err()
+            .unwrap();
+        assert!(error.contains("не подтвердил вход персонажем Pawn"));
+        assert!(stream
+            .outgoing
+            .ends_with(&frame(0x52, 4, &7u32.to_le_bytes())));
+    }
+
+    fn approach_snapshot(name: &str, revision: u32, target: u32, own_x: i32) -> Vec<u8> {
+        let mut payload = 7u32.to_le_bytes().to_vec();
+        payload.extend([0; 8]); // tick_ms.
+        payload.push(3);
+        payload.extend(1u32.to_le_bytes());
+        payload.extend(revision.to_le_bytes());
+        payload.push(1);
+        payload.extend(actor(20, 1, name, own_x));
+        payload.extend(target.to_le_bytes());
+        payload.extend(3u16.to_le_bytes());
+        payload.extend(actor(90, 3, "", 1)); // Ближайший предмет не выбирается.
+        payload.extend(actor(40, 1, "", 300));
+        payload.extend(actor(30, 2, "", 200));
+        payload.extend(0u16.to_le_bytes());
+        payload
+    }
+
+    fn actor(id: u32, kind: u8, name: &str, x: i32) -> Vec<u8> {
+        let mut payload = id.to_le_bytes().to_vec();
+        payload.push(kind);
+        payload.extend((name.len() as u16).to_le_bytes());
+        payload.extend(name.as_bytes());
+        payload.extend([0; 4]); // Титул и уровень.
+        payload.extend(x.to_le_bytes());
+        payload.extend([0; 8 + 28]); // Y, Z и остальные поля.
+        payload
+    }
+
+    fn action_ack(seq: u32) -> Vec<u8> {
+        let mut payload = 7u32.to_le_bytes().to_vec();
+        payload.extend(seq.to_le_bytes());
+        payload.extend([0; 6]);
+        frame(0x31, seq, &payload)
+    }
+
+    fn approach_input(position_event: u16) -> Vec<u8> {
+        let mut input = frame(0x53, 6, &approach_snapshot("Pawn", 2, 0, 0));
+        input.extend(action_ack(7)); // TargetSelect.
+        input.extend(frame(0x53, 8, &approach_snapshot("Pawn", 3, 30, 0)));
+        input.extend(movement_event(position_event, 20, 4, 190));
+        input.extend(action_ack(9)); // MoveTo.
+        input.extend(frame(0x53, 10, &approach_snapshot("Pawn", 4, 30, 190)));
+        input
+    }
+
+    fn movement_event(kind: u16, object_id: u32, revision: u32, x: i32) -> Vec<u8> {
+        let mut position = 7u32.to_le_bytes().to_vec();
+        position.extend(revision.to_le_bytes());
+        position.extend(2u16.to_le_bytes()); // SessionEvent::World.
+        position.extend(kind.to_le_bytes());
+        position.extend(object_id.to_le_bytes());
+        position.extend(x.to_le_bytes());
+        position.extend([0; 8]); // Y и Z.
+        if matches!(kind, 6 | 25) {
+            position.extend([0; 4]); // Направление.
+        }
+        frame(0x40, 0, &position)
+    }
+
+    #[test]
+    fn pawn_targets_the_nearest_actor_and_confirms_arrival_by_stopped() {
+        let initial_frame = approach_snapshot("Pawn", 1, 0, 0);
+        let initial = world_snapshot(&initial_frame, 7).unwrap();
+        let mut stream = FragmentedStream::new(approach_input(6));
+        let mut log = Vec::new();
+        let session = Session { id: 7, pid: 42 };
+        approach_nearest(&mut stream, &session, initial, 80, |event| {
+            log.push(event.to_owned());
+            Ok(())
+        })
+        .unwrap();
+        assert!(log
+            .iter()
+            .any(|line| line.contains("event=target_confirmed id=30")));
+        assert!(log.last().unwrap().contains("position=[190, 0, 0]"));
+
+        let mut expected = frame(0x52, 6, &7u32.to_le_bytes());
+        expected.extend(frame(0x30, 7, b"\x07\0\0\0\x07\0\0\0\x06\0\x1e\0\0\0"));
+        expected.extend(frame(0x52, 8, &7u32.to_le_bytes()));
+        expected.extend(frame(
+            0x30,
+            9,
+            b"\x07\0\0\0\x09\0\0\0\x01\0\xc8\0\0\0\0\0\0\0\0\0\0\0",
+        ));
+        expected.extend(frame(0x52, 10, &7u32.to_le_bytes()));
+        assert_eq!(stream.outgoing, expected);
+    }
+
+    #[test]
+    fn pawn_does_not_report_arrival_using_movement_destination() {
+        let initial = world_snapshot(&approach_snapshot("Pawn", 1, 0, 0), 7).unwrap();
+        let mut stream = FragmentedStream::new(approach_input(5));
+        let mut log = Vec::new();
+        let result = approach_nearest(
+            &mut stream,
+            &Session { id: 7, pid: 42 },
+            initial,
+            80,
+            |event| {
+                log.push(event.to_owned());
+                Ok(())
+            },
+        );
+        assert!(result.is_err());
+        assert!(!log.iter().any(|entry| entry.contains("approach_confirmed")));
+        assert!(log.iter().any(|entry| entry.contains("event=move_ack")));
+        assert!(log.iter().any(|entry| {
+            entry.contains("event=movement_observation")
+                && entry.contains("snapshot_position=[190, 0, 0]")
+                && entry.contains("actual=None")
+        }));
+    }
+
+    #[test]
+    fn stopped_can_confirm_position_after_a_snapshot_of_the_same_revision() {
+        let initial = world_snapshot(&approach_snapshot("Pawn", 1, 0, 0), 7).unwrap();
+        let mut input = approach_input(5);
+        let mut stopped = vec![7, 0, 0, 0, 4, 0, 0, 0, 2, 0, 6, 0];
+        stopped.extend(20u32.to_le_bytes());
+        stopped.extend(190i32.to_le_bytes());
+        stopped.extend([0; 12]);
+        input.extend(frame(0x40, 0, &stopped));
+        input.extend(frame(0x53, 11, &approach_snapshot("Pawn", 4, 30, 190)));
+        let mut stream = FragmentedStream::new(input);
+        let mut log = Vec::new();
+        approach_nearest(
+            &mut stream,
+            &Session { id: 7, pid: 42 },
+            initial,
+            80,
+            |event| {
+                log.push(event.to_owned());
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(log.last().unwrap().contains("source=Stopped"));
+    }
+
+    #[test]
+    fn position_validated_confirms_approach_without_stopped() {
+        let initial = world_snapshot(&approach_snapshot("Pawn", 1, 0, 0), 7).unwrap();
+        let mut stream = FragmentedStream::new(approach_input(25));
+        let mut log = Vec::new();
+        approach_nearest(
+            &mut stream,
+            &Session { id: 7, pid: 42 },
+            initial,
+            80,
+            |event| {
+                log.push(event.to_owned());
+                Ok(())
+            },
+        )
+        .unwrap();
+        let arrival = log.last().unwrap();
+        assert!(arrival.contains("source=PositionValidated"));
+        assert!(arrival.contains("distance_squared=100 radius=80 moved=true"));
+    }
+
+    #[test]
+    fn position_validated_requires_fresh_own_position_within_radius() {
+        for (object_id, revision, x) in [(30, 5, 190), (20, 3, 190), (20, 5, 100)] {
+            let initial = world_snapshot(&approach_snapshot("Pawn", 1, 0, 0), 7).unwrap();
+            let mut input = approach_input(5);
+            input.extend(movement_event(25, object_id, revision, x));
+            input.extend(frame(0x53, 11, &approach_snapshot("Pawn", 5, 30, x)));
+            let mut stream = FragmentedStream::new(input);
+            let result = approach_nearest(
+                &mut stream,
+                &Session { id: 7, pid: 42 },
+                initial,
+                80,
+                |_| Ok(()),
+            );
+            assert!(
+                result.is_err(),
+                "object_id={object_id}, revision={revision}, x={x}"
+            );
+        }
+    }
+
+    fn route_snapshot(revision: u32, target_id: u32, own_x: i32) -> Vec<u8> {
+        let mut payload = 7u32.to_le_bytes().to_vec();
+        payload.extend([0; 8]); // tick_ms.
+        payload.push(3);
+        payload.extend(1u32.to_le_bytes());
+        payload.extend(revision.to_le_bytes());
+        payload.push(1);
+        payload.extend(actor(20, 1, "Pawn", own_x));
+        payload.extend(target_id.to_le_bytes());
+        payload.extend(3u16.to_le_bytes());
+        for (id, x) in [(30, 200), (31, 400), (32, 590)] {
+            payload.extend(actor(id, 2, "", x));
+        }
+        payload.extend(0u16.to_le_bytes());
+        payload
+    }
+
+    fn route_leg(
+        seq: u32,
+        revision: u32,
+        target: u32,
+        previous: u32,
+        origin: i32,
+        arrival: i32,
+    ) -> Vec<u8> {
+        let mut input = frame(0x53, seq, &route_snapshot(revision, previous, origin));
+        input.extend(action_ack(seq + 1));
+        input.extend(frame(
+            0x53,
+            seq + 2,
+            &route_snapshot(revision + 1, target, origin),
+        ));
+        let mut stopped = 7u32.to_le_bytes().to_vec();
+        stopped.extend((revision + 2).to_le_bytes());
+        stopped.extend([2, 0, 6, 0]); // WorldEvent::Stopped.
+        stopped.extend(20u32.to_le_bytes());
+        stopped.extend(arrival.to_le_bytes());
+        stopped.extend([0; 12]); // Y, Z и направление.
+        input.extend(frame(0x40, 0, &stopped));
+        input.extend(action_ack(seq + 3));
+        input.extend(frame(
+            0x53,
+            seq + 4,
+            &route_snapshot(revision + 2, target, arrival),
+        ));
+        input
+    }
+
+    fn general_chat(actor: u32) -> Vec<u8> {
+        let mut payload = vec![7, 0, 0, 0, 11, 0, 0, 0, 2, 0, 18, 0];
+        payload.extend(actor.to_le_bytes());
+        payload.extend(0i32.to_le_bytes());
+        super::put_string(&mut payload, "Pawn").unwrap();
+        super::put_string(&mut payload, "Eidolon: route check complete.").unwrap();
+        frame(0x40, 0, &payload)
+    }
+
+    #[test]
+    fn route_confirms_three_distinct_moves_and_waits_for_own_general_chat() {
+        let initial = world_snapshot(&route_snapshot(1, 0, 0), 7).unwrap();
+        let mut input = route_leg(6, 2, 30, 0, 0, 190);
+        input.extend(route_leg(11, 5, 31, 30, 190, 390));
+        input.extend(route_leg(16, 8, 32, 31, 390, 580));
+        input.extend(frame(0x53, 21, &route_snapshot(10, 32, 580)));
+        input.extend(general_chat(40)); // Такое же сообщение другого игрока.
+        input.extend(action_ack(22));
+        input.extend(general_chat(20));
+        input.extend(frame(0x53, 23, &route_snapshot(11, 32, 580)));
+
+        let mut stream = FragmentedStream::new(input);
+        let mut log = Vec::new();
+        route_then_chat(
+            &mut stream,
+            &Session { id: 7, pid: 42 },
+            initial,
+            80,
+            |event| {
+                log.push(event.to_owned());
+                Ok(())
+            },
+        )
+        .unwrap();
+
+        let visited: Vec<_> = log
+            .iter()
+            .filter(|entry| entry.starts_with("event=route_step_confirmed"))
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            visited,
+            [
+                "event=route_step_confirmed step=1 target_id=30",
+                "event=route_step_confirmed step=2 target_id=31",
+                "event=route_step_confirmed step=3 target_id=32",
+            ]
+        );
+        assert_eq!(log.last().unwrap(), "event=chat_confirmed channel=general");
+        assert!(stream
+            .outgoing
+            .ends_with(&frame(0x52, 23, &7u32.to_le_bytes())));
+        let mut chat = vec![7, 0, 0, 0, 22, 0, 0, 0, 4, 0];
+        chat.extend(0i32.to_le_bytes());
+        super::put_string(&mut chat, "Eidolon: route check complete.").unwrap();
+        super::put_string(&mut chat, "").unwrap();
+        chat = frame(0x30, 22, &chat);
+        assert_eq!(
+            stream
+                .outgoing
+                .windows(chat.len())
+                .filter(|bytes| *bytes == chat)
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn incomplete_route_never_requests_chat() {
+        let initial = world_snapshot(&route_snapshot(1, 0, 0), 7).unwrap();
+        let mut stream = FragmentedStream::new(route_leg(6, 2, 30, 0, 0, 190));
+        let mut log = Vec::new();
+        let result = route_then_chat(
+            &mut stream,
+            &Session { id: 7, pid: 42 },
+            initial,
+            80,
+            |event| {
+                log.push(event.to_owned());
+                Ok(())
+            },
+        );
+        assert!(result.is_err());
+        assert!(!log.iter().any(|entry| entry.contains("chat_requested")));
+    }
+
+    #[test]
+    fn launch_requires_in_game_for_its_own_session() {
+        let mut input = ack(1, 0x1ff, 1);
+        input.extend(phase(9, 3));
+        input.extend(launch_ack());
+        input.extend(phase(7, 2));
+        input.extend(phase(7, 3));
+        let mut stream = FragmentedStream::new(input);
+        let request = launch_payload(
+            "l2.exe",
+            Backend::EnginePacket,
+            5,
+            "hero",
+            Some(("user", "pw")),
+            "logs",
+        )
+        .unwrap();
+        let mut expected = frame(1, 1, &[2, 0, 1, 0, 0, 0, 0, 0]);
+        expected.extend(frame(
+            0x10,
+            2,
+            b"\x06\x00l2.exe\x06\x00l2.exe\x01\0\0\0\x04\0logs\xc0\xd4\x01\0\0\
+              \x04\x00user\x02\x00pw\0\0\0\0\x05\0\0\0\0\x04\x00hero\x17\0\0\0",
+        ));
+
+        let mut log = Vec::new();
+        let (_, session) = launch_and_login(&mut stream, request, |event| {
+            log.push(event.to_owned());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!((session.id, session.pid), (7, 42));
+        assert_eq!(
+            log,
+            [
+                "event=hello_started seq=1 protocol=2 abi=1",
+                "event=hello_sent seq=1",
+                "event=hello_ack seq=1 agent_version=\"0.1.230\" capabilities=0x000001ff active_sessions=2",
+                "event=launch_requested seq=2",
+                "event=launch_ack seq=2 session_id=7 pid=42",
+                "event=session_phase session_id=7 revision=2 phase=CharSelect phase_code=2 reason=0 buffered=false",
+                "event=session_phase session_id=7 revision=3 phase=InGame phase_code=3 reason=0 buffered=false",
+            ],
+        );
+        assert_eq!(
+            stream.incoming.position(),
+            stream.incoming.get_ref().len() as u64
+        );
+        assert_eq!(stream.outgoing, expected);
+    }
+
+    #[test]
+    fn launch_accepts_in_game_before_ack_but_ack_alone_is_not_success() {
+        let mut input = ack(1, 0x1ff, 1);
+        input.extend(phase(7, 0));
+        input.extend(phase(7, 1));
+        input.extend(phase(7, 2));
+        input.extend(phase(7, 3));
+        input.extend(launch_ack());
+        let mut log = Vec::new();
+        launch_and_login(&mut FragmentedStream::new(input), Vec::new(), |event| {
+            log.push(event.to_owned());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            &log[5..],
+            [
+                "event=session_phase session_id=7 revision=0 phase=Disconnected phase_code=0 reason=0 buffered=true",
+                "event=session_phase session_id=7 revision=1 phase=Login phase_code=1 reason=0 buffered=true",
+                "event=session_phase session_id=7 revision=2 phase=CharSelect phase_code=2 reason=0 buffered=true",
+                "event=session_phase session_id=7 revision=3 phase=InGame phase_code=3 reason=0 buffered=true",
+            ]
+        );
+
+        let mut input = ack(1, 0x1ff, 1);
+        input.extend(launch_ack());
+        input.extend(phase(9, 3));
+        assert!(
+            launch_and_login(&mut FragmentedStream::new(input), Vec::new(), |_| Ok(())).is_err()
+        );
+    }
+
+    #[test]
+    fn launch_does_not_send_credentials_if_hello_is_incompatible() {
+        let mut stream = FragmentedStream::new(ack(2, 0x1ff, 1));
+        let request = launch_payload(
+            "l2.exe",
+            Backend::EnginePacket,
+            5,
+            "hero",
+            Some(("user", "pw")),
+            "",
+        )
+        .unwrap();
+
+        assert!(launch_and_login(&mut stream, request, |_| Ok(())).is_err());
+        assert_eq!(stream.outgoing, frame(1, 1, &[2, 0, 1, 0, 0, 0, 0, 0]));
+    }
+
+    #[test]
+    fn launch_payload_supports_the_first_slot_without_a_character_name() {
+        let request = launch_payload(
+            "l2.exe",
+            Backend::AgentDefault,
+            1,
+            "",
+            Some(("user", "pw")),
+            "logs",
+        )
+        .unwrap();
+
+        assert!(request.starts_with(b"\x06\0l2.exe\x06\0l2.exe\0\0\0\0"));
+        // ID сервера, номер слота, длина имени и флаги входа.
+        assert!(request.ends_with(&[1, 0, 0, 0, 0, 0, 0, 0x17, 0, 0, 0]));
+    }
+
+    #[test]
+    fn launch_without_login_uses_empty_settings_and_stops_at_launch_ack() {
+        let mut input = ack(1, 0x1ff, 1);
+        input.extend(launch_ack());
+        let mut stream = FragmentedStream::new(input);
+        let agent = handshake(&mut stream, |_| Ok(())).unwrap();
+        let request =
+            launch_payload("l2.exe", Backend::EnginePacket, 1, "not used", None, "logs").unwrap();
+
+        assert!(request.ends_with(&[0; 19]));
+        let (_, session) =
+            super::launch_and_login(&mut stream, agent, request, false, |_| Ok(())).unwrap();
+        assert_eq!((session.id, session.pid), (7, 42));
+    }
+
+    #[test]
+    fn launch_reports_early_login_failure_without_forwarding_agent_text() {
+        let mut input = ack(1, 0x1ff, 1);
+        input.extend(frame(
+            0x40,
+            0,
+            b"\x07\0\0\0\x01\0\0\0\x03\0\x04\0\0\0\x07\0private",
+        ));
+        input.extend(launch_ack());
+
+        let error = launch_and_login(&mut FragmentedStream::new(input), Vec::new(), |_| Ok(()))
+            .unwrap_err();
+        assert!(error.contains("status=4"));
+        assert!(!error.contains("private"));
+    }
+}
