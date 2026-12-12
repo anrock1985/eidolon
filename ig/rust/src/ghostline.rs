@@ -63,7 +63,11 @@ fn logged_login(
 #[derive(Clone, Copy)]
 pub(crate) enum ActionPlan {
     Approach(u32),
-    RouteAndChat(u32),
+    RouteAndChat {
+        radius: u32,
+        settle: std::time::Duration,
+    },
+    Capture,
 }
 
 #[cfg(windows)]

@@ -5,6 +5,8 @@ mod credential_store;
 mod ghostline;
 mod interlude;
 mod launch;
+#[cfg(any(test, windows))]
+mod navigation;
 mod preflight;
 #[cfg(windows)]
 mod release_login;

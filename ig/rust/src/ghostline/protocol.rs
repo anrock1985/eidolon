@@ -414,6 +414,7 @@ mod tests {
     use super::super::live_state::{verify_in_game, world_snapshot};
     use super::{handshake, launch_payload, Backend, HelloAck, Session, HEADER_SIZE, MAX_PAYLOAD};
     use std::io::{self, Cursor, Read, Write};
+    use std::time::Duration;
 
     fn hello(stream: &mut (impl Read + Write)) -> Result<HelloAck, String> {
         handshake(stream, |_| Ok(()))
@@ -970,6 +971,8 @@ mod tests {
             &Session { id: 7, pid: 42 },
             initial,
             80,
+            Duration::ZERO,
+            None,
             |event| {
                 log.push(event.to_owned());
                 Ok(())
@@ -985,10 +988,16 @@ mod tests {
         assert_eq!(
             visited,
             [
-                "event=route_step_confirmed step=1 target_id=30",
-                "event=route_step_confirmed step=2 target_id=31",
-                "event=route_step_confirmed step=3 target_id=32",
+                "event=route_step_confirmed step=1 target_id=30 radius=80",
+                "event=route_step_confirmed step=2 target_id=31 radius=80",
+                "event=route_step_confirmed step=3 target_id=32 radius=80",
             ]
+        );
+        assert_eq!(
+            log.iter()
+                .filter(|entry| entry.starts_with("event=route_step_hold"))
+                .count(),
+            3
         );
         assert_eq!(log.last().unwrap(), "event=chat_confirmed channel=general");
         for (command_id, origin, destination) in
@@ -1037,6 +1046,8 @@ mod tests {
             &Session { id: 7, pid: 42 },
             initial,
             80,
+            Duration::ZERO,
+            None,
             |event| {
                 log.push(event.to_owned());
                 Ok(())
@@ -1047,6 +1058,32 @@ mod tests {
             .iter()
             .any(|entry| entry.contains("route_step_confirmed")));
         assert!(!log.iter().any(|entry| entry.contains("chat_requested")));
+    }
+
+    #[test]
+    fn route_without_geodata_stops_before_any_command() {
+        let initial = world_snapshot(&route_snapshot(1, 0, 0), 7).unwrap();
+        let directory =
+            std::env::temp_dir().join(format!("eidolon-route-geodata-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let mut stream = FragmentedStream::new(Vec::new());
+        let result = route_then_chat(
+            &mut stream,
+            &Session { id: 7, pid: 42 },
+            initial,
+            80,
+            Duration::ZERO,
+            Some(directory.clone()),
+            |_| Ok(()),
+        );
+        let error = result.unwrap_err();
+        std::fs::remove_dir_all(&directory).unwrap();
+
+        assert!(error.starts_with("ERR-IG-034"), "получено: {error}");
+        assert!(error.contains(directory.to_str().unwrap()));
+        // Без геодаты маршрут не начинается: прямому движению нет запасного пути.
+        assert!(stream.outgoing.is_empty());
     }
 
     #[test]

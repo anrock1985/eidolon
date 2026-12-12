@@ -1,6 +1,7 @@
 use super::{live_actions, live_state, protocol, ActionPlan};
 use crate::run_log::RunLog;
 use std::fs::{File, OpenOptions};
+use std::path::PathBuf;
 use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -21,7 +22,7 @@ pub(super) fn login(
     let worker_log = Arc::clone(&log);
     let automatic = world_check.is_some();
     let actions = world_check.as_ref().and_then(|check| check.actions);
-    if matches!(actions, Some(ActionPlan::RouteAndChat(_)))
+    if matches!(actions, Some(ActionPlan::RouteAndChat { .. }))
         && agent.capabilities & live_actions::CLIENT_MOVEMENT_CAPABILITY == 0
     {
         return Err("ERR-IG-032: Ghostline не поддерживает AGENT_CAP_CLIENT_MOVEMENT".into());
@@ -70,6 +71,18 @@ pub(super) fn login(
         "{outcome} session_id={} pid={} agent_version={:?} capabilities=0x{:08x} sessions_before_launch={}",
         session.id, session.pid, hello.version, hello.capabilities, hello.session_count
     );
+    if matches!(actions, Some(ActionPlan::Capture)) {
+        // Управляющий канал закрывается: запись пакетов идёт в агенте и не
+        // зависит от подписок, а простаивающая очередь событий не переполняется.
+        log.record(format_args!(
+            "event=capture_ready dump=decrypted/session-{}-{}.log control_channel=closed",
+            session.id, session.pid
+        ))?;
+        return Ok(format!(
+            "{summary} capture=ready dump=decrypted\\session-{}-{}.log",
+            session.id, session.pid
+        ));
+    }
     if let (Some(actions), Some(snapshot)) = (actions, snapshot) {
         println!("{summary}");
         let (description, timeout, outcome) = match actions {
@@ -78,13 +91,20 @@ pub(super) fn login(
                 live_actions::ACTION_TIMEOUT,
                 "approach=confirmed",
             ),
-            ActionPlan::RouteAndChat(_) => (
+            ActionPlan::RouteAndChat { settle, .. } => (
                 "Eidolon проверяет маршрут к трём целям и сообщение в общем чате.",
-                live_actions::route_timeout(),
+                live_actions::route_timeout(settle),
                 "route=confirmed chat=confirmed position_source=client",
             ),
+            // Режим записи завершается выше и до игрового сценария не доходит.
+            ActionPlan::Capture => unreachable!("режим записи обработан до игрового сценария"),
         };
         println!("{description}");
+        // Геодата лежит рядом с программой: оператор не вводит пути вручную.
+        let geodata = match actions {
+            ActionPlan::RouteAndChat { .. } => Some(geodata_directory()?),
+            _ => None,
+        };
         let (result_sender, result_receiver) = mpsc::channel();
         thread::Builder::new()
             .spawn(move || {
@@ -96,13 +116,18 @@ pub(super) fn login(
                         radius,
                         |event| log.record(event),
                     ),
-                    ActionPlan::RouteAndChat(radius) => live_actions::route_then_chat(
+                    ActionPlan::RouteAndChat { radius, settle } => live_actions::route_then_chat(
                         &mut stream,
                         &session,
                         snapshot,
                         radius,
+                        settle,
+                        geodata,
                         |event| log.record(event),
                     ),
+                    ActionPlan::Capture => {
+                        unreachable!("режим записи обработан до игрового сценария")
+                    }
                 };
                 let _ = result_sender.send(result);
             })
@@ -113,6 +138,17 @@ pub(super) fn login(
         return Ok(format!("{summary} {outcome}"));
     }
     Ok(summary)
+}
+
+/// Каталог локальной геодаты рядом с программой. Отдельный путь нужен,
+/// чтобы оператор не вводил технические параметры вручную.
+fn geodata_directory() -> Result<PathBuf, String> {
+    let executable = std::env::current_exe()
+        .map_err(|error| format!("ERR-IG-034: не удалось определить путь программы: {error}"))?;
+    let release = executable
+        .parent()
+        .ok_or("ERR-IG-034: не найден каталог программы")?;
+    Ok(release.join("geodata"))
 }
 
 fn connect_and_handshake(

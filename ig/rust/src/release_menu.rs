@@ -12,6 +12,7 @@ const MENU: &str = "\nEidolon\n1. Verify release files\n2. Run offline scenarios
                     5. Launch game and log in (Ghostline default mode)\n\
                     6. Launch client without login\n\
                     7. Visit three targets and send a chat message\n\
+                    8. Launch game and capture events while playing manually\n\
                     0. Exit\nSelect a scenario and press Enter: ";
 
 pub(crate) enum LoginMode {
@@ -19,6 +20,7 @@ pub(crate) enum LoginMode {
     AgentDefault,
     WithoutLogin,
     RouteAndChat,
+    Capture,
 }
 const FIXTURES: &[&str] = &[
     "existing",
@@ -88,17 +90,7 @@ fn menu(log: &RunLog) -> Result<(), String> {
         }
 
         let choice = selection.trim();
-        let action = match choice {
-            "0" => "exit",
-            "1" => "verify",
-            "2" => "offline",
-            "3" => "login",
-            "4" => "account",
-            "5" => "login_agent_default",
-            "6" => "launch_without_login",
-            "7" => "route_and_chat",
-            _ => "invalid",
-        };
+        let action = action_for(choice);
         log.record(format_args!("event=menu_selection action={action}"))?;
         let result = match action {
             "exit" => return Ok(()),
@@ -109,8 +101,9 @@ fn menu(log: &RunLog) -> Result<(), String> {
             "login_agent_default" => launch_login(&release, log, LoginMode::AgentDefault),
             "launch_without_login" => launch_login(&release, log, LoginMode::WithoutLogin),
             "route_and_chat" => launch_login(&release, log, LoginMode::RouteAndChat),
+            "capture" => launch_login(&release, log, LoginMode::Capture),
             _ => {
-                show(log, "Выберите пункт от 0 до 7.\n")?;
+                show(log, "Выберите пункт от 0 до 8.\n")?;
                 continue;
             }
         };
@@ -125,6 +118,21 @@ fn menu(log: &RunLog) -> Result<(), String> {
                 show(log, &format!("FAIL: {error}\n"))?;
             }
         }
+    }
+}
+
+fn action_for(choice: &str) -> &'static str {
+    match choice {
+        "0" => "exit",
+        "1" => "verify",
+        "2" => "offline",
+        "3" => "login",
+        "4" => "account",
+        "5" => "login_agent_default",
+        "6" => "launch_without_login",
+        "7" => "route_and_chat",
+        "8" => "capture",
+        _ => "invalid",
     }
 }
 
@@ -359,4 +367,17 @@ pub(crate) fn sha256(path: &Path) -> Result<String, String> {
                 path.display()
             )
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::action_for;
+
+    #[test]
+    fn menu_selects_recording_for_item_eight() {
+        assert_eq!(action_for("7"), "route_and_chat");
+        assert_eq!(action_for("8"), "capture");
+        assert_eq!(action_for("9"), "invalid");
+        assert_eq!(action_for(""), "invalid");
+    }
 }

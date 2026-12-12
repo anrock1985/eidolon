@@ -13,6 +13,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread;
+use std::time::Duration;
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::System::Console::{
     GetConsoleMode, GetStdHandle, SetConsoleMode, ENABLE_ECHO_INPUT, STD_INPUT_HANDLE,
@@ -28,6 +29,10 @@ const LS_CLIENT: &str = r"C:\L2CAT\system\l2.exe";
 const LS_SERVER_ID: u8 = 1;
 const LS_CHARACTER: &str = "Pawn";
 const APPROACH_RADIUS: u32 = 80;
+// Маршрут подтверждает подход только вплотную: в прошлых прогонах клиент
+// останавливался в 15–19 единицах от цели, поэтому 30 оставляет запас.
+const ROUTE_RADIUS: u32 = 30;
+const ROUTE_STEP_PAUSE: Duration = Duration::from_secs(2);
 
 pub(crate) fn configure_account(log: &RunLog) -> Result<(), String> {
     show(log, "Настройка учётной записи LS [x10]. Данные сохраняются в хранилище Windows для следующих запусков.\n")?;
@@ -47,7 +52,14 @@ pub(crate) fn configure_account(log: &RunLog) -> Result<(), String> {
 }
 
 pub(crate) fn start(release: &Path, log: &RunLog, mode: LoginMode) -> Result<(), String> {
-    let directory = run_log::create_run_directory(&release.join("logs"), "stage1-login")
+    let (run_prefix, mode) = match mode {
+        LoginMode::WithoutLogin => ("stage1-login", "without-login"),
+        LoginMode::AgentDefault => ("stage1-login", "agent-default"),
+        LoginMode::Approach => ("stage1-login", "engine-packet"),
+        LoginMode::RouteAndChat => ("stage1-login", "route-and-chat"),
+        LoginMode::Capture => ("stage1-capture", "capture"),
+    };
+    let directory = run_log::create_run_directory(&release.join("logs"), run_prefix)
         .map_err(|error| format!("Не удалось создать журнал входа: {error}"))?;
     let startup = RunLog::create(&directory.join("startup.log"))
         .map_err(|error| format!("Не удалось открыть журнал входа: {error}"))?;
@@ -55,20 +67,10 @@ pub(crate) fn start(release: &Path, log: &RunLog, mode: LoginMode) -> Result<(),
         .file_name()
         .and_then(OsStr::to_str)
         .ok_or("Некорректный ID прогона")?;
-    let result = show(
-        log,
-        &format!("Журналы живого входа: {}\n", directory.display()),
-    )
-    .and_then(|()| {
+    let result = show(log, &format!("Журналы прогона: {}\n", directory.display())).and_then(|()| {
         startup.record("event=login_process_requested")?;
         let executable = std::env::current_exe().map_err(|error| error.to_string())?;
         let mut command = Command::new(executable);
-        let mode = match mode {
-            LoginMode::WithoutLogin => "without-login",
-            LoginMode::AgentDefault => "agent-default",
-            LoginMode::Approach => "engine-packet",
-            LoginMode::RouteAndChat => "route-and-chat",
-        };
         command
             .current_dir(release)
             .args(["release-login", id, mode]);
@@ -94,14 +96,18 @@ pub(crate) fn run(id: &OsStr, mode: &OsStr) -> Result<(), String> {
         Some("without-login") => (Backend::EnginePacket, None),
         Some("route-and-chat") => (
             Backend::EnginePacket,
-            Some(ActionPlan::RouteAndChat(APPROACH_RADIUS)),
+            Some(ActionPlan::RouteAndChat {
+                radius: ROUTE_RADIUS,
+                settle: ROUTE_STEP_PAUSE,
+            }),
         ),
+        Some("capture") => (Backend::EnginePacket, Some(ActionPlan::Capture)),
         _ => return Err("Неизвестный режим подключения Ghostline".into()),
     };
     let id = id
         .to_str()
         .filter(|value| {
-            value.starts_with("stage1-login-")
+            (value.starts_with("stage1-login-") || value.starts_with("stage1-capture-"))
                 && value
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
@@ -165,17 +171,15 @@ fn login(
         sha256(&client)?
     ))?;
     let account = automatic.then(credential_store::load).transpose()?;
-    if automatic {
-        show(
-            log,
-            "Профиль: LS [x10], персонаж Pawn. Проверка выбора цели и подхода.\n",
-        )?;
+    let capture = matches!(actions, Some(ActionPlan::Capture));
+    let profile = if capture {
+        "Профиль: LS [x10], персонаж Pawn. Запись событий без игровых команд."
+    } else if automatic {
+        "Профиль: LS [x10], персонаж Pawn. Проверка выбора цели и подхода."
     } else {
-        show(
-            log,
-            "Профиль: LS [x10], запуск без входа и без передачи реквизитов.\n",
-        )?;
-    }
+        "Профиль: LS [x10], запуск без входа и без передачи реквизитов."
+    };
+    show(log, &format!("{profile}\n"))?;
     bind_session_lifetime()
         .map_err(|error| format!("Не удалось привязать время жизни агента к запуску: {error}"))?;
     log.record("event=process_cleanup_armed")?;
@@ -197,7 +201,7 @@ fn login(
         log,
         "Нажмите Enter в этой консоли, чтобы остановить прогон даже до подтверждения входа.\n",
     )?;
-    monitor_login(&mut agent, log, |cancelled| {
+    monitor_login(&mut agent, log, capture, |cancelled| {
         let settings = LoginSettings {
             game_path,
             backend,
@@ -221,6 +225,7 @@ enum LiveEvent {
 fn monitor_login(
     agent: &mut Agent,
     log: &RunLog,
+    capture: bool,
     login: impl FnOnce(&AtomicBool) -> Result<String, String> + Send,
 ) -> Result<Completion, String> {
     let cancelled = AtomicBool::new(false);
@@ -246,10 +251,17 @@ fn monitor_login(
                 match &result {
                     Ok(summary) => {
                         show(log, &format!("{summary}\n"))?;
-                        show(
-                            log,
-                            "Проверка прошла. Нажмите Enter, чтобы завершить прогон.\n",
-                        )?;
+                        if capture {
+                            show(
+                                log,
+                                "Запись идёт. Играйте вручную; нажмите Enter, чтобы остановить запись и завершить прогон.\n",
+                            )?;
+                        } else {
+                            show(
+                                log,
+                                "Проверка прошла. Нажмите Enter, чтобы завершить прогон.\n",
+                            )?;
+                        }
                     }
                     Err(error) => {
                         let stopped = stop_agent(agent, log);
@@ -279,6 +291,13 @@ fn monitor_login(
                 "operator"
             }
         ))?;
+        if capture && matches!(outcome, Ok(Completion::Finished)) {
+            show(
+                log,
+                "Запись остановлена. Дамп и трасса лежат в каталоге журналов этого прогона.\n",
+            )?;
+            log.record("event=capture_stopped")?;
+        }
         if matches!(outcome, Ok(Completion::Stopped)) {
             show(
                 log,
