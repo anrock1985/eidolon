@@ -1,3 +1,6 @@
+### Кэш Python при проверке документации и сборщика ###
+__pycache__/
+
 ### IDE и редакторы ###
 .idea/
 *.iws
@@ -29,7 +32,7 @@ Thumbs.db
 /builds/
 /logs/
 /ig/rust/logs/
-/runtime/ghostline/
+/runtime/
 
 ### Локальные каталоги и файлы ИИ-агентов ###
 .agent/

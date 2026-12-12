@@ -1,7 +1,10 @@
 [package]
 name = "lineage2-ig"
-version = "0.2.33"
+version = "0.2.35"
 edition = "2021"
+
+[features]
+standalone = []
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

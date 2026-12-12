@@ -81,8 +81,18 @@ pub(crate) fn replay(recording: &Path, log: &Path) -> Result<(), RunError> {
         .create_new(true)
         .open(log)
         .map_err(RunError::Log)?;
+    replay_to(
+        File::open(recording).map(BufReader::new),
+        BufWriter::new(output),
+    )
+}
+
+pub(crate) fn replay_to(
+    input: io::Result<impl BufRead>,
+    output: impl Write,
+) -> Result<(), RunError> {
     let mut journal = Journal {
-        output: BufWriter::new(output),
+        output,
         start: Instant::now(),
     };
     let utc_ms = SystemTime::now()
@@ -95,8 +105,8 @@ pub(crate) fn replay(recording: &Path, log: &Path) -> Result<(), RunError> {
             env!("CARGO_PKG_VERSION")
         ))
         .map_err(RunError::Log)?;
-    let result = match File::open(recording) {
-        Ok(file) => play(BufReader::new(file), &mut journal).map_err(RunError::Log)?,
+    let result = match input {
+        Ok(reader) => play(reader, &mut journal).map_err(RunError::Log)?,
         Err(_) => Err((1, None, Failure("ERR-IG-021", "не удалось открыть запись"))),
     };
     match result {

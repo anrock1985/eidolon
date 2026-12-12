@@ -3,6 +3,10 @@ use std::path::PathBuf;
 use std::process::Command;
 
 fn main() {
+    // Автономным проверкам не нужен манифест с запросом прав администратора.
+    if env::var_os("CARGO_FEATURE_STANDALONE").is_some() {
+        return;
+    }
     println!("cargo:rerun-if-changed=eidolon.manifest");
     println!("cargo:rerun-if-changed=eidolon.rc");
     println!("cargo:rerun-if-env-changed=EIDOLON_WINDRES");

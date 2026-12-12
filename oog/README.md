@@ -1,3 +1,3 @@
 # OOG
 
-Режим без запущенного игрового клиента. Для приёмки Eidolon управляет OOG-сессией через внешний интерфейс Ghostline. [Запрос к Ghostline](../docs/architecture/ghostline-interface-requests.md#gl-oog-01--вести-oog-сессию-через-внешний-интерфейс-ghostline) · [Существующий прототип Go](../ig/go/cmd/oog/README.md) · [План этапа 3](../plans/oog-interlude/README.md)
+Режим без запущенного игрового клиента. Сейчас [прототип Go](../ig/go/oog/README.md) самостоятельно ведёт соединение и предоставляет [локальную панель](../ig/go/cmd/oog/README.md). Его код разделяет один Go-модуль с проверками IG. Приёмка ведётся собственной OOG-сессией: [GL-OOG-01](../docs/exchange/GL-OOG-01.md) закрыт, API IG в OOG не участвует. [Существующий прототип Go](../ig/go/cmd/oog/README.md) · [План этапа 3](../docs/plans/03-01-oog-interlude/README.md)

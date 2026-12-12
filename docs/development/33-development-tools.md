@@ -1,6 +1,6 @@
 # Среда разработки на Windows и macOS
 
-Эта страница описывает инструменты для работы с исходниками, локальных тестов Go и Rust, сборки OOG и диагностики. Проверки сетевого протокола в базовом наборе используют тестовую запись или loopback. Для живых прогонов параметры сервера и отдельная учётная запись описываются в плане соответствующего стенда. [Планы проверок](../../plans/README.md)
+Эта страница описывает инструменты для работы с исходниками, локальных тестов Go и Rust, сборки OOG и диагностики. Проверки сетевого протокола в базовом наборе используют тестовую запись или loopback. Для живых прогонов параметры сервера и отдельная учётная запись описываются в плане соответствующего стенда. [Планы проверок](../plans/README.md)
 
 ## Общие инструменты
 
@@ -16,7 +16,7 @@
 
 1. Установите Git for Windows с Git Bash, Go, Python 3 и rustup. После установки откройте новые окна PowerShell и Git Bash. [Git for Windows](https://git-scm.com/install/windows)
 2. Для сборки Rust под Windows установите Visual C++ Build Tools и Windows SDK. Штатная цепочка Rust с целевой платформой MSVC использует их для линковки. [Компоненты Visual Studio Build Tools](https://learn.microsoft.com/en-us/visualstudio/install/workload-component-id-vs-build-tools)
-3. Для проверки графической оболочки используйте Windows PowerShell с WinForms. Для диагностики штатного клиента подготовьте его отдельно. [Запуск OOG](../../plans/oog-interlude/launch.md) · [Диагностика запуска IG](../../plans/ig-interlude/prototype.md)
+3. Для проверки графической оболочки используйте Windows PowerShell с WinForms. Для диагностики штатного клиента подготовьте его отдельно. [Запуск OOG](../plans/03-01-oog-interlude/launch.md) · [Диагностика запуска IG](../plans/02-01-ig-interlude/prototype.md)
 
 В Git Bash проверьте команды ниже. Если PowerShell видит инструмент, а Git Bash его не находит, проверьте пути, которые добавляет профиль Bash. На Windows официальный установщик Python добавляет `python.exe`. Для сценариев с командой `python3` настройте её на тот же интерпретатор и сравните вывод обеих команд.
 
@@ -46,7 +46,7 @@ cargo build --release --manifest-path ig/rust/Cargo.toml
 
 1. Установите Command Line Tools for Xcode. Они дают Git, clang и системный SDK для нативных сборок. [Руководство Apple](https://developer.apple.com/documentation/xcode/installing-the-command-line-tools/)
 2. Установите Go для архитектуры Mac, стабильный Rust через rustup и Python 3. Для Apple Silicon выберите ARM64, для Intel — x64. После установки откройте новый терминал и проверьте команды версий из предыдущего раздела. Для Python на macOS используйте `python3 --version`.
-3. Используйте macOS для сборки Go, офлайн-прогонов, работы с документацией и консольным OOG. Графическую оболочку WinForms и запуск штатного клиента проверяйте на Windows. [План OOG](../../plans/oog-interlude/README.md)
+3. Используйте macOS для сборки Go, офлайн-прогонов, работы с документацией и консольным OOG. Графическую оболочку WinForms и запуск штатного клиента проверяйте на Windows. [План OOG](../plans/03-01-oog-interlude/README.md)
 
 Для установки инструментов Apple выполните:
 

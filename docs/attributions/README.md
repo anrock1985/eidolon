@@ -1,3 +1,3 @@
 # Заимствования
 
-В этом каталоге хранится [список открытых проектов, которым мы благодарны](09-attributions.md). [Правило включения в список](../requirements/01-requirements.md#requirement-doc-01)
+В этом каталоге хранится [список открытых проектов, которым мы благодарны](09-attributions.md). [Правило включения в список](../requirements/infrastructure/README.md#requirement-infra-doc-01)

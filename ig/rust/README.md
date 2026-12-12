@@ -1,5 +1,7 @@
 # Реализация IG на Rust
 
-Самостоятельный Cargo-пакет. Структура исходников описана в [src](src/README.md). Команды находятся в [руководстве этапа 1](../../plans/ig-packet-interface/launch.md) и в [инструкции к прототипам этапа 2](../../plans/ig-interlude/prototype.md).
+Самостоятельный Cargo-пакет с двумя путями исполнения. [Живой режим](src/ig_api/README.md) использует агент Windows, [повтор](../../docs/plans/01-01-ig-packet-interface/offline-kit.md) читает записи без клиента. [Как интерпретировать исход](../../docs/architecture/implementation.md). Структура исходников описана в [src](src/README.md). Команды находятся в [руководстве этапа 1](../../docs/plans/01-01-ig-packet-interface/launch.md) и в [инструкции к прототипам этапа 2](../../docs/plans/02-01-ig-interlude/prototype.md).
 
-В распакованном релизе все проверки доступны из `eidolon.exe`. [Сборщик](build_release.py) добавляет к нему контрольные записи, агент Ghostline и инструкцию. [Команда сборки релиза](../../docs/development/windows-release.md) · [Инструкция оператора этапа 1](../../plans/ig-packet-interface/release-operator.md)
+В распакованном релизе все проверки доступны из `eidolon.exe`. [Сборщик](build_release.py) добавляет к нему собственные записи, документы, контрольные суммы и API IG из этой же попытки. Сборка релиза собирает полный интеграционный бинарник и принимает путь к новому ZIP сервиса IG через обязательный параметр сборщика. [Команда сборки релиза](../../docs/development/windows-release.md) · [Инструкция оператора этапа 1](../../docs/plans/01-01-ig-packet-interface/release-operator.md)
+
+Сборщик полностью очищает `builds/` перед сборкой. Проверить очистку и блокировку на временных каталогах можно из корня проекта командой `python3 -B -m unittest discover -s ig/rust -p 'test_build_release.py'`.

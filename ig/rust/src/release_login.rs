@@ -1,6 +1,6 @@
 use crate::client_path;
 use crate::credential_store;
-use crate::ghostline::{self, ActionPlan, Backend, LoginSettings};
+use crate::ig_api::{self, ActionPlan, Backend, LoginSettings};
 use crate::release_menu::{run_child, sha256, show, LoginMode};
 use crate::run_log::{self, RunLog};
 use std::ffi::{OsStr, OsString};
@@ -102,7 +102,7 @@ pub(crate) fn run(id: &OsStr, mode: &OsStr) -> Result<(), String> {
             }),
         ),
         Some("capture") => (Backend::EnginePacket, Some(ActionPlan::Capture)),
-        _ => return Err("Неизвестный режим подключения Ghostline".into()),
+        _ => return Err("Неизвестный режим подключения сервиса IG".into()),
     };
     let id = id
         .to_str()
@@ -186,7 +186,7 @@ fn login(
 
     let pipe = format!(r"\\.\pipe\eidolon-{id}");
     let mut agent = Agent::start(&agent_path, release, directory, &pipe)
-        .map_err(|error| format!("Не удалось запустить Ghostline: {error}"))?;
+        .map_err(|error| format!("Не удалось запустить сервис IG: {error}"))?;
     log.record(format_args!(
         "event=agent_started pid={} pipe={pipe:?} game_dump=true",
         agent.0.id()
@@ -213,7 +213,7 @@ fn login(
             actions,
             pipe: &pipe,
         };
-        ghostline::login_from_release(directory, settings, cancelled)
+        ig_api::login_from_release(directory, settings, cancelled)
     })
 }
 
@@ -396,8 +396,8 @@ struct Agent(Child);
 
 impl Agent {
     fn start(path: &Path, working_directory: &Path, logs: &Path, pipe: &str) -> io::Result<Self> {
-        let stdout = File::create_new(logs.join("ghostline-stdout.log"))?;
-        let stderr = File::create_new(logs.join("ghostline-stderr.log"))?;
+        let stdout = File::create_new(logs.join("agent-stdout.log"))?;
+        let stderr = File::create_new(logs.join("agent-stderr.log"))?;
         const CREATE_NO_WINDOW: u32 = 0x08000000;
         Command::new(path)
             .current_dir(working_directory)

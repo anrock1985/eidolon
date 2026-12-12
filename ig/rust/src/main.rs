@@ -1,14 +1,16 @@
-#[cfg(any(test, windows))]
+#[cfg(all(any(test, windows), not(feature = "standalone")))]
 mod client_path;
-#[cfg(windows)]
+#[cfg(all(windows, not(feature = "standalone")))]
 mod credential_store;
-mod ghostline;
+#[cfg(not(feature = "standalone"))]
+mod ig_api;
 mod interlude;
+#[cfg(not(feature = "standalone"))]
 mod launch;
-#[cfg(any(test, windows))]
+#[cfg(all(any(test, windows), not(feature = "standalone")))]
 mod navigation;
 mod preflight;
-#[cfg(windows)]
+#[cfg(all(windows, not(feature = "standalone")))]
 mod release_login;
 mod release_menu;
 mod run_log;
@@ -50,7 +52,7 @@ fn main() {
             return;
         }
     }
-    #[cfg(windows)]
+    #[cfg(all(windows, not(feature = "standalone")))]
     if let [command, directory, backend] = arguments.as_slice() {
         if command == "release-login" {
             if let Err(error) = release_login::run(directory, backend) {
@@ -60,11 +62,12 @@ fn main() {
             return;
         }
     }
+    #[cfg(not(feature = "standalone"))]
     if arguments
         .first()
         .is_some_and(|command| command == "stage1-login")
     {
-        match ghostline::login(&arguments[1..]) {
+        match ig_api::login(&arguments[1..]) {
             Ok(summary) => println!("{summary}"),
             Err(error) => {
                 eprintln!("{error}");
@@ -92,12 +95,16 @@ fn main() {
         }
     }
     let [command, path] = arguments.as_slice() else {
+        #[cfg(feature = "standalone")]
+        eprintln!("ERR-IG-001: запустите eidolon.exe без аргументов для открытия меню");
+        #[cfg(not(feature = "standalone"))]
         eprintln!("ERR-IG-001: укажите replay <запись>, launch <файл настроек>, stage1-replay <запись> [путь журнала] или stage1-login <l2.exe> <ID сервера> <персонаж> [канал]");
         std::process::exit(2);
     };
 
     let path = Path::new(path);
     let result = match command.to_str() {
+        #[cfg(not(feature = "standalone"))]
         Some("launch") => launch::client(path),
         Some("replay") => replay(path),
         _ => Err("ERR-IG-001: неизвестная команда".into()),

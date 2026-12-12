@@ -1,0 +1,54 @@
+digraph message_flow {
+  graph [rankdir=TB, splines=polyline, nodesep=0.6, ranksep=0.3, fontname="Helvetica", fontsize=12, bgcolor="white", pad=0.25];
+  node [shape=box, style="rounded,filled", fontname="Helvetica", fontsize=10, color="#4a5a6a", fillcolor="#eef3f9", width=2.6];
+  edge [fontname="Helvetica", fontsize=9, color="#3f5d7a", arrowsize=0.8];
+
+  head_c [group="client", label="Eidolon", fillcolor="#dbe8f7"];
+  head_a [group="agent", label="Сервис IG", fillcolor="#e5f4ea"];
+  { rank=same; head_c; head_a; }
+
+  c1 [group="client", label="открыть канал\nи повторить при BUSY"];
+  a1 [group="agent", label="принять соединение"];
+  c2 [group="client", label="Hello { protocol, abi }"];
+  a2 [group="agent", label="проверить версию"];
+  a3 [group="agent", label="HelloAck { capabilities }"];
+  c3 [group="client", label="проверить маску"];
+  c4 [group="client", label="LaunchClient { settings }"];
+  a4 [group="agent", label="запустить процесс\nподключить клиента\nначать вход"];
+  a5 [group="agent", label="LaunchAck { session_id, pid }"];
+  c5 [group="client", label="запомнить session_id"];
+  a6 [group="agent", label="SessionEvent\nPhaseChanged InGame"];
+  c6 [group="client", label="готов к командам"];
+  c7 [group="client", label="QueryWorld · Command"];
+  a7 [group="agent", label="собрать снимок\nвыполнить команду"];
+  a8 [group="agent", label="WorldSnapshot · CommandAck\nSessionEvent World"];
+  c8 [group="client", label="обновить модель"];
+  c9 [group="client", label="CloseClient"];
+  a9 [group="agent", label="выход и завершение\nпроцесса"];
+  a10 [group="agent", label="CloseAck"];
+  c10 [group="client", label="удалить session_id"];
+
+  { rank=same; c1; a1; }
+  { rank=same; c2; a2; }
+  { rank=same; a3; c3; }
+  { rank=same; c4; a4; }
+  { rank=same; a5; c5; }
+  { rank=same; a6; c6; }
+  { rank=same; c7; a7; }
+  { rank=same; a8; c8; }
+  { rank=same; c9; a9; }
+  { rank=same; a10; c10; }
+
+  head_c -> c1 -> c2 -> c3 -> c4 -> c5 -> c6 -> c7 -> c8 -> c9 -> c10 [style=invis, weight=100];
+  head_a -> a1 -> a2 -> a3 -> a4 -> a5 -> a6 -> a7 -> a8 -> a9 -> a10 [style=invis, weight=100];
+  c1 -> a1 [label=" connect "];
+  c2 -> a2 [label=" Hello "];
+  c3 -> a3 [dir=back, label=" HelloAck "];
+  c4 -> a4 [label=" LaunchClient "];
+  c5 -> a5 [dir=back, label=" LaunchAck "];
+  c6 -> a6 [dir=back, label=" событие "];
+  c7 -> a7 [label=" запрос "];
+  c8 -> a8 [dir=back, label=" ответ / событие "];
+  c9 -> a9 [label=" CloseClient "];
+  c10 -> a10 [dir=back, label=" CloseAck "];
+}

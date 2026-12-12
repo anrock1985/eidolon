@@ -1,0 +1,23 @@
+digraph Architecture {
+    graph [bgcolor="#FFFFFF" ranksep=0.46 nodesep=0.47 pad=0.23 splines=polyline outputorder=edgesfirst]
+    node [fontname="Arial" fontsize=15 fontcolor="#132D44" shape=box style="filled,rounded" margin="0.22,0.14" penwidth=1.3]
+    edge [fontname="Arial" fontsize=12 fontcolor="#3C5368" color="#597187" penwidth=1.25 arrowsize=0.72]
+
+    start [label="Eidolon на Rust\nМеню Windows или команда" fillcolor="#E6F0FF" color="#4273AD"]
+    live [label="Живой IG\nВход и проверка сессии" fillcolor="#E6F0FF" color="#4273AD"]
+    offline [label="Офлайн-повтор\nПять контрольных записей" fillcolor="#F2F4F8" color="#8A95AB"]
+    agent [label="API IG\nСессия игрового клиента" fillcolor="#DDF5EE" color="#258572"]
+    adapter [label="Адаптер записи\nСобытия или кадры aCis" fillcolor="#F2F4F8" color="#8A95AB"]
+    run [label="Живой сценарий\nВыбор цели и проверка позиции" fillcolor="#E6F0FF" color="#4273AD"]
+    model [label="Автомат повтора\nСтадия и ожидаемое действие" fillcolor="#F2F4F8" color="#8A95AB"]
+    result [label="Журнал решений\nИсточник, условие, итог" fillcolor="#FFF1D6" color="#C88B2F"]
+
+    start -> live [label=" пункты 3, 7 и 8 "]
+    start -> offline [label=" пункт 2 "]
+    live -> agent [label=" запуск и запросы v2 "]
+    offline -> adapter [label=" данные CSV "]
+    agent -> run [label=" снимок и события для 3 и 7 "]
+    adapter -> model [label=" наблюдения записи "]
+    run -> result [label=" результат в игре "]
+    model -> result [label=" сверка с эталоном "]
+}

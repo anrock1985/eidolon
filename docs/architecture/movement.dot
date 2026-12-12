@@ -1,0 +1,23 @@
+digraph Architecture {
+    graph [bgcolor="#FFFFFF" ranksep=0.46 nodesep=0.47 pad=0.23 splines=polyline outputorder=edgesfirst]
+    node [fontname="Arial" fontsize=15 fontcolor="#132D44" shape=box style="filled,rounded" margin="0.22,0.14" penwidth=1.3]
+    edge [fontname="Arial" fontsize=12 fontcolor="#3C5368" color="#597187" penwidth=1.25 arrowsize=0.72]
+
+    target [label="Ближайшая допустимая цель\nСверить выбор в снимке" fillcolor="#E6F0FF" color="#4273AD"]
+    one [label="Одиночный подход · пункт 3\nРадиус 80" fillcolor="#E6F0FF" color="#4273AD"]
+    multi [label="Маршрут · пункт 7\nТри разные цели, радиус 30" fillcolor="#E6F0FF" color="#4273AD"]
+    server [label="Новая позиция своего объекта\nиз серверного события" fillcolor="#DDF5EE" color="#258572"]
+    client [label="Путь по локальной геодате\nСвежий отчёт клиента об отрезке" fillcolor="#DDF5EE" color="#258572"]
+    distance [label="Проверка дистанции до той же цели\nСохранить источник позиции" fillcolor="#F2F4F8" color="#8A95AB"]
+    done [label="Радиус достигнут\nОстановка требует отдельного события" fillcolor="#DDF5EE" color="#258572"]
+    pending [label="Успех не подтверждён\nУказать причину в журнале" fillcolor="#FFF1D6" color="#C88B2F"]
+
+    target -> one [label=" одна цель "]
+    target -> multi [label=" цель вне радиуса "]
+    one -> server [label=" если требовался шаг "]
+    multi -> client [label=" путь найден "]
+    server -> distance [label=" координаты сервера "]
+    client -> distance [label=" координаты клиента "]
+    distance -> done [label=" есть подтверждение "]
+    distance -> pending [label=" истёк срок или нет данных "]
+}
