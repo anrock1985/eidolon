@@ -1,7 +1,8 @@
+use crate::client_info;
 use crate::client_path;
 use crate::credential_store;
 use crate::ig_api::{self, ActionPlan, Backend, LoginSettings};
-use crate::release_menu::{run_child, sha256, show, LoginMode};
+use crate::release_menu::{run_child, show, LoginMode};
 use crate::run_log::{self, RunLog};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
@@ -166,10 +167,22 @@ fn login(
     let game_path = client
         .to_str()
         .ok_or("Путь к l2.exe не представим в UTF-8")?;
+    // Снимок клиента пишем рядом с журналом: по нему видно, на какой сборке
+    // получен результат, даже когда поля версии в ресурсах пусты.
+    let client_snapshot_info = client_info::ClientInfo::capture(&client)?;
+    let client_snapshot = client_snapshot_info.write(directory)?;
     log.record(format_args!(
-        "event=client_checked profile=l2cat-ls-x10 server_id={LS_SERVER_ID} character={LS_CHARACTER} sha256={}",
-        sha256(&client)?
+        "event=client_checked profile=l2cat-ls-x10 server_id={LS_SERVER_ID} character={LS_CHARACTER} {}",
+        client_snapshot_info.event()
     ))?;
+    show(
+        log,
+        &format!(
+            "Клиент: {}\nСведения о клиенте: {}\n",
+            client.display(),
+            client_snapshot.display()
+        ),
+    )?;
     let account = automatic.then(credential_store::load).transpose()?;
     let capture = matches!(actions, Some(ActionPlan::Capture));
     let profile = if capture {

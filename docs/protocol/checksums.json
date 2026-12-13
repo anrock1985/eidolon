@@ -1,7 +1,7 @@
 {
   "INVARIANTS.md": "07217f08c27f58bea9110d0ace8e4fb8ea0a059ee2b13a42dbf3d03ec9b719e7",
   "README.md": "67c17291892a0d995cb1b8ca84c91c0bcf65798eff17226bc7fbe4bfe4f60787",
-  "client-reference/11-client-interface.md": "70983753c5c8b50de2a4b35e8d3a306e18b8833ec5cf29bf35afa356d3922283",
+  "client-reference/11-client-interface.md": "ca4c6c05f6d1b4fee42f11bc8dee72b58c7a5d622b68d61592d3bc88b4656452",
   "client-reference/12-interlude.md": "809656377d73c885176d4cebe911cfb86dfb33a0f728cace87e5ea46f8c4181d",
   "client-reference/13-high-five.md": "8c506d89101c02eb653b0f4eeb95039cc387002b38308104ba31886fd4eab049",
   "client-reference/14-other-clients.md": "35bd631fd2cf5c2667da7b014d0aa521dea86fa6fa80d053ee519afd7576563d",
@@ -94,7 +94,7 @@
   "eidolon/interlude.md": "3c3783ef310bb288acd97d1b819955cb82918636809ad0befe351b2c5abe3e01",
   "eidolon/oog-invariants.md": "5cfc5f5de2211c36fbdba4acd6400cd56a67917d36ffd27805be7829c90c6e5d",
   "eidolon/oog.md": "f3afab0109a42e4c5a63f46170e3c5bf5332acc4915aa302a5f631f25b09e71b",
-  "eidolon/rust-invariants.md": "3cb5d1731d39b866405eabc6f813176e29200e8a40546fa1223b02694a3a8ea2",
+  "eidolon/rust-invariants.md": "48d8c569e3627fb310d86ea8c58c0ad2d07e1293d83078c3ce046279562ae0af",
   "guide/01-session.md": "51eebc4f90589e74bcf4a651f26af091171bde6980828f4421e281f1b9f501db",
   "guide/02-capture.md": "c89d96844277d956850cf9ca6e9c5ea31e7935b0d21ceec75666313e95fd5312",
   "guide/03-wire.md": "222f493d462ab2c962c09a40d4cf2e5e7e6529b2d8a58d54f1fa2d6e2614efd0",

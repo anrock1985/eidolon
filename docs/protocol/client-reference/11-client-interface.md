@@ -25,6 +25,23 @@ Get-FileHash -LiteralPath $clientFile.FullName -Algorithm SHA256
 
 Windows позволяет отдельно узнать процесс, которому принадлежит окно, текущее активное окно и состояние сворачивания. Каждое наблюдение отвечает на свой вопрос. Ни одно из них само по себе не указывает игрового персонажа. Для привязки требуется сопоставить окно и сессию после входа в мир. В существующем прототипе проверка запуска Go на LS [x10] доведена до видимого игрового окна. [Владелец окна](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getwindowthreadprocessid) · [Активное окно](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getforegroundwindow) · [Признак свёрнутого окна](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-isiconic) · Состояние прототипа (Eidolon `docs/plans/02-01-ig-interlude/prototype.md`)
 
+## Автоматический снимок клиента в релизе
+
+Eidolon снимает паспорт клиента сам при каждом живом запуске, до открытия игры и без ввода путей. В папке прогона рядом с `debug.log` появляется `client-info.txt`:
+
+```text
+path=C:\L2CAT\system\l2.exe
+size=…
+sha256=790d9068…
+pe_machine=x86_64
+pe_timestamp=…
+file_version=unknown
+product_version=unknown
+captured_utc_ms=…
+```
+
+В `debug.log` событие `client_checked` дублирует хеш, размер, архитектуру, метку времени и версии; путь остаётся только в снимке. Размер и SHA-256 берутся из файла на диске, `pe_machine` и `pe_timestamp` — из заголовка исполняемого файла, `file_version` и `product_version` — из ресурса версии. Значение `unknown` означает, что сборка не заполнила ресурс версии: для LS [x10] это ожидаемо, и тогда сборку различают по SHA-256. Снимок прикладывают к отчёту о живом прогоне вместе с журналами: по нему видно, на каком клиенте получен результат.
+
 ## Какой источник отвечает за каждое наблюдение
 
 | Вопрос | Где искать ответ | Граница вывода |

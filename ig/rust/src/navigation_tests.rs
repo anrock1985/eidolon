@@ -211,6 +211,70 @@ fn closed_wall_has_no_route() {
 }
 
 #[test]
+fn sealed_room_has_no_route() {
+    let region = TestRegion::new();
+    // Комната с глухими стенами: снаружи открытое поле, внутрь входа нет.
+    // Стена — кольцо высотой выше предела подъёма: войти в него и выйти
+    // изнутри нельзя ни по маске, ни по перепаду высоты.
+    let wall_height = FLOOR + MAX_CLIMB + 400;
+    region.write(|geo_x, geo_y| {
+        let inside = (1000..=1006).contains(&geo_x) && (1000..=1006).contains(&geo_y);
+        let wall = (999..=1007).contains(&geo_x) && (999..=1007).contains(&geo_y) && !inside;
+        if wall {
+            vec![(wall_height, OPEN)]
+        } else {
+            vec![(FLOOR, OPEN)]
+        }
+    });
+    let from = world_of(995, 995, FLOOR);
+    let to = world_of(1003, 1003, FLOOR);
+    // Поиск ограничен полями вокруг старта и цели: недостижимая цель не
+    // должна приводить к перебору всего региона.
+    assert_eq!(
+        region.navigator().route(from, to, 10).unwrap(),
+        Route::Unreachable
+    );
+}
+
+#[test]
+fn detour_beyond_the_first_search_margin_still_finds_route() {
+    let region = TestRegion::new();
+    // Стена длиннее первого поля поиска: обход находится только на втором
+    // проходе, когда поле расширено.
+    region.write(|geo_x, geo_y| {
+        if geo_x == 1020 && (970..=1030).contains(&geo_y) {
+            return vec![(FLOOR, OPEN & !FLAG_E)];
+        }
+        if geo_x == 1021 && (970..=1030).contains(&geo_y) {
+            return vec![(FLOOR, OPEN & !FLAG_W)];
+        }
+        vec![(FLOOR, OPEN)]
+    });
+    let from = world_of(1000, 1000, FLOOR);
+    let to = world_of(1040, 1000, FLOOR);
+    let waypoints = found(region.navigator().route(from, to, 30).unwrap());
+    assert!(
+        waypoints.len() > 2,
+        "обход должен содержать поворотные точки"
+    );
+    let direct = f64::from(horizontal_distance(from, to));
+    // Первая точка маршрута — уже поворот: персонаж стартует из `from`.
+    let mut previous = from;
+    let travelled: f64 = waypoints
+        .iter()
+        .map(|point| {
+            let distance = f64::from(horizontal_distance(previous, *point));
+            previous = *point;
+            distance
+        })
+        .sum();
+    assert!(
+        travelled > direct * 1.5,
+        "маршрут {travelled:.0} не обходит стену при прямой {direct:.0}"
+    );
+}
+
+#[test]
 fn missing_region_on_a_detour_is_not_reported_as_unreachable() {
     let region = TestRegion::new();
     // Узкий коридор у восточной границы региона. Стена делит его так, что
@@ -344,36 +408,38 @@ fn deep_drop_without_passage_has_no_route() {
     );
 }
 
-// Проверка на публичном наборе H5
-// (https://github.com/rocoder/l2j-geodata) по координатам живого прогона
-// 0.2.32. Набор не входит в репозиторий: укажите каталог с `17_22.l2j`
-// и соседними регионами в `EIDOLON_GEODATA_SAMPLE`.
+// Проверка на наборе, собранном из клиента LS [x10] инструментом
+// l2-geodata-toolkit, по координатам живого прогона 0.2.32. Набор не входит
+// в репозиторий: укажите каталог с `17_22.l2j` в `EIDOLON_GEODATA_SAMPLE`.
 #[test]
 #[ignore = "нужен внешний набор геодаты: EIDOLON_GEODATA_SAMPLE"]
-fn public_geodata_sample_around_last_live_run() {
+fn client_geodata_around_last_live_run() {
     let directory = std::env::var("EIDOLON_GEODATA_SAMPLE")
         .expect("укажите EIDOLON_GEODATA_SAMPLE с файлами XX_YY.l2j");
     let mut navigator = Navigator::new(directory);
     let own = [-84984, 149880, -3120];
     match navigator.surface_at(own, Level::Nearest).unwrap() {
         CellState::Surface(surface) => {
-            assert_eq!(surface.height, -3120);
+            // Генератор из клиента даёт сдвиг до одной клетки. Важна не
+            // абсолютная высота, а совпадение поверхности в пределах шага.
+            assert!(
+                (surface.height - (-3120)).abs() <= 48,
+                "высота {} в точке живого прогона вне допуска 48",
+                surface.height
+            );
             assert_eq!(surface.nswe, OPEN);
         }
-        _ => panic!("внешняя геодата не содержит поверхность под персонажем"),
+        _ => panic!("геодата не содержит поверхность под персонажем"),
     }
-    // Прямой проход к этой цели сервер заменил доступной точкой в 85
-    // единицах: маршрут обязан обойти стену, а не пересечь её.
-    let target = [-84661, 149989, -3127];
-    let waypoints = found(navigator.route(own, target, 30).unwrap());
-    assert!(horizontal_distance(*waypoints.last().unwrap(), target) <= 30);
-    let direct = f64::from(horizontal_distance(own, target));
-    let travelled: f64 = waypoints
-        .windows(2)
-        .map(|pair| f64::from(horizontal_distance(pair[0], pair[1])))
-        .sum();
-    assert!(
-        travelled > direct * 2.0,
-        "маршрут {travelled:.0} не обходит стену при прямой {direct:.0}"
+    // Открытое поле в 25 клетках: маршрут должен проходить по геодате.
+    let field = [-85384, 149496, -3072];
+    let waypoints = found(navigator.route(own, field, 30).unwrap());
+    assert!(horizontal_distance(*waypoints.last().unwrap(), field) <= 30);
+    // Точка того же живого прогона на этом клиенте оказалась на закрытой
+    // террасе. Маршрут обязан закончиться отказом, а не пройти сквозь стену.
+    let sealed = [-84661, 149989, -3127];
+    assert_eq!(
+        navigator.route(own, sealed, 30).unwrap(),
+        Route::Unreachable
     );
 }

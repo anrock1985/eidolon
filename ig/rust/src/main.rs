@@ -1,4 +1,8 @@
 #[cfg(all(any(test, windows), not(feature = "standalone")))]
+// На других платформах модуль нужен только тестам разбора PE.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod client_info;
+#[cfg(all(any(test, windows), not(feature = "standalone")))]
 mod client_path;
 #[cfg(all(windows, not(feature = "standalone")))]
 mod credential_store;

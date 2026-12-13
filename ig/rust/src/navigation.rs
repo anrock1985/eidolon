@@ -33,7 +33,18 @@ const MAX_CLIMB: i32 = 48;
 const MAX_DROP: i32 = 96;
 /// Цель на другом этаже не засчитывается, даже если совпали X и Y.
 const FLOOR_TOLERANCE: i32 = 128;
-const MAX_EXPANDED: usize = 250_000;
+/// Предел раскрытых узлов за один проход поиска. Поле вокруг старта и цели
+/// само ограничивает перебор; предел нужен для цели, которая оказалась
+/// дальше разрешённых 600 единиц. Для цели в этом радиусе самое широкое
+/// поле содержит меньше узлов, поэтому тупик доказывается, а не обрывается
+/// по счётчику.
+const MAX_EXPANDED: usize = 400_000;
+/// Поля поиска вокруг старта и цели, в клетках. Сначала ищем рядом, затем
+/// шире: короткий обход находится быстро, а для недостижимой цели не нужно
+/// перебирать весь регион. Обход дальше последнего поля считается
+/// недостижимым: маршрут к цели ближе 600 единиц не должен уходить на
+/// 4096 единиц в сторону.
+const SEARCH_MARGINS: [i32; 3] = [16, 64, 256];
 
 const FLAG_E: u8 = 0x01;
 const FLAG_W: u8 = 0x02;
@@ -101,7 +112,18 @@ impl Navigator {
         if goal_cells.is_empty() {
             return Ok(Route::Unreachable);
         }
-        self.search(start, goal, goal_cells, to[2], radius)
+        // Каждый следующий проход шире предыдущего; последний результат
+        // относится к самому широкому полю. Предел раскрытий означает, что
+        // путь не проверен до конца, и его нельзя выдавать за тупик.
+        let mut outcome = Route::Unreachable;
+        for margin in SEARCH_MARGINS {
+            match self.search(start, goal, &goal_cells, to[2], radius, margin)? {
+                Route::Found(waypoints) => return Ok(Route::Found(waypoints)),
+                Route::BudgetExceeded => return Ok(Route::BudgetExceeded),
+                other => outcome = other,
+            }
+        }
+        Ok(outcome)
     }
 
     /// Проверяет, что файлы геодаты для точки существуют.
@@ -138,10 +160,17 @@ impl Navigator {
         &mut self,
         start: Node,
         goal: Node,
-        goal_cells: HashSet<(i32, i32)>,
+        goal_cells: &HashSet<(i32, i32)>,
         goal_z: i32,
         radius: u32,
+        margin: i32,
     ) -> Result<Route, String> {
+        // Координаты геодаты начинаются с нуля: за этой границей файлов нет
+        // и быть не может, поэтому поле поиска туда не расширяем.
+        let min_x = (start.geo_x.min(goal.geo_x) - margin).max(0);
+        let max_x = start.geo_x.max(goal.geo_x) + margin;
+        let min_y = (start.geo_y.min(goal.geo_y) - margin).max(0);
+        let max_y = start.geo_y.max(goal.geo_y) + margin;
         let radius_cells = radius.div_ceil(CELL_SIZE as u32) as i32;
         let heuristic = |node: &Node| {
             let estimate = octile_distance(node.geo_x, node.geo_y, goal.geo_x, goal.geo_y);
@@ -172,6 +201,13 @@ impl Navigator {
                 return Ok(Route::BudgetExceeded);
             }
             for (dx, dy) in DIRECTIONS {
+                // За пределами поля поиска не проверяем: там заведомо нет
+                // короткого обхода, а перебор всего региона слишком дорог.
+                let next_x = node.geo_x + dx;
+                let next_y = node.geo_y + dy;
+                if next_x < min_x || next_x > max_x || next_y < min_y || next_y > max_y {
+                    continue;
+                }
                 let Some(next) = self.step(node, dx, dy, &mut unknown_area)? else {
                     continue;
                 };
