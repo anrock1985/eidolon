@@ -6,6 +6,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 pub(super) struct WorldCheck {
+    pub directory: std::path::PathBuf,
     pub server_id: u8,
     pub character: String,
     pub actions: Option<ActionPlan>,
@@ -17,7 +18,12 @@ pub(super) fn login(
     payload: Vec<u8>,
     log: Arc<RunLog>,
 ) -> Result<String, String> {
-    let (mut stream, agent) = connect_and_handshake(pipe, &log)?;
+    let mapped = matches!(
+        world_check.as_ref().and_then(|check| check.actions),
+        Some(ActionPlan::ApproachOnMap(_) | ActionPlan::CityTour | ActionPlan::RouteAndChat { .. })
+    );
+    let (mut stream, agent) = connect_and_handshake(pipe, mapped, &log)?;
+    let doors = mapped && agent.capabilities & protocol::AGENT_CAP_DOORS != 0;
     let worker_log = Arc::clone(&log);
     let automatic = world_check.is_some();
     let actions = world_check.as_ref().and_then(|check| check.actions);
@@ -46,6 +52,10 @@ pub(super) fn login(
                                 &check.character,
                                 |event| worker_log.record(event),
                             )
+                            .map(|mut snapshot| {
+                                snapshot.run_dir = Some((check.directory, doors));
+                                snapshot
+                            })
                         })
                         .transpose()?;
                     Ok((stream, agent, session, snapshot))
@@ -182,6 +192,7 @@ pub(super) fn login(
 
 fn connect_and_handshake(
     pipe: &str,
+    mapped: bool,
     log: &Arc<RunLog>,
 ) -> Result<(File, protocol::HelloAck), String> {
     let pipe = pipe.to_owned();
@@ -194,7 +205,8 @@ fn connect_and_handshake(
                 .map_err(|error| format!("ERR-IG-023: не удалось открыть канал агента: {error}"))
                 .and_then(|mut stream| {
                     log.record("event=connected")?;
-                    let agent = protocol::handshake(&mut stream, |event| log.record(event))?;
+                    let agent =
+                        protocol::handshake(&mut stream, mapped, |event| log.record(event))?;
                     // После дедлайна получателя нет. Поток не отправляет LaunchClient сам.
                     Ok((stream, agent))
                 });

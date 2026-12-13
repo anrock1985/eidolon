@@ -9,6 +9,9 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[path = "door_sync.rs"]
+mod door_sync;
+
 #[path = "city.rs"]
 pub(super) mod city;
 
@@ -129,6 +132,24 @@ fn load_navigation(
     position: Position,
     record: &mut impl FnMut(&str) -> Result<(), String>,
 ) -> Result<Navigator, String> {
+    if let Some((path, db)) =
+        crate::geodata::database(release).map_err(|e| format!("ERR-IG-034: {e}"))?
+    {
+        record(&format!(
+            "event=geodata_probe database={path:?} position={position:?}"
+        ))?;
+        let mut navigator = Navigator::new(&path);
+        navigator.database = Some(db);
+        if !navigator.covers(position)? {
+            return Err(format!(
+                "ERR-IG-034: база {} не покрывает {position:?}",
+                path.display()
+            ));
+        }
+        record(&format!("event=geodata_database_loaded database={path:?}"))?;
+        record(&format!("event=geodata_ready database={path:?}"))?;
+        return Ok(navigator);
+    }
     // Наборы разных версий клиента не смешиваем. Повреждение файла не скрываем.
     for root in std::iter::once(release).chain(release.parent()) {
         let directory = root.join("geodata");
@@ -290,6 +311,18 @@ enum ReplanReason {
 }
 
 impl ReplanReason {
+    fn budget(self) -> u32 {
+        match self {
+            Self::ActorBlocking => 5,
+            Self::TurnClearance
+            | Self::ApproachSide
+            | Self::ServerCorrection
+            | Self::NoProgress => 6,
+            Self::PassageRejected => 10,
+            Self::TargetMoved | Self::LegTimeout => MAX_REPLANS,
+        }
+    }
+
     fn label(self) -> &'static str {
         match self {
             Self::TargetMoved => "target_moved",
@@ -306,6 +339,12 @@ impl ReplanReason {
 
 enum LegOutcome {
     Turn(Position),
+    ReturnFromPassage {
+        position: Position,
+        link: Passage,
+        target: Option<ActorSummary>,
+        occupied: bool,
+    },
     Arrived(Position, &'static str, Position),
     Replan {
         position: Position,
@@ -439,9 +478,18 @@ struct ClientMovement {
     requested_tick: Option<u64>,
     observed_tick: Option<u64>,
     report: Option<(u64, Position)>,
+    progress_anchor: Option<(u64, Position)>,
+    return_corridor: Option<Passage>,
 }
 
 impl ClientMovement {
+    fn passage_stalled(&self, limit: Duration) -> bool {
+        let (Some((start, _)), Some((tick, _))) = (self.progress_anchor, self.report) else {
+            return false;
+        };
+        tick > start && Duration::from_millis(tick - start) >= limit
+    }
+
     // События одной команды приходят по порядку. За одну отметку часов
     // клиент может прислать несколько уточнений, включая выход в соседнюю клетку.
     fn is_new_report(previous: Option<(u64, Position)>, tick: u64, position: Position) -> bool {
@@ -477,6 +525,21 @@ impl ClientMovement {
                 if self.observed_tick.is_some_and(|observed| tick > observed)
                     && Self::is_new_report(self.report, tick, position)
                 {
+                    // Сравниваем с опорной позицией, чтобы несколько медленных
+                    // шагов вдоль прохода накапливались. Поперечный дрейф не помогает.
+                    if let Some(link) = self.return_corridor {
+                        if self
+                            .progress_anchor
+                            .is_none_or(|(_, anchor)| link.advanced(anchor, position))
+                        {
+                            self.progress_anchor = Some((tick, position));
+                        }
+                    }
+                    // Один опрос может содержать несколько отчётов. Даже краткий
+                    // выход из коридора отменяет прямой возврат через разрыв.
+                    self.return_corridor = self.return_corridor.filter(|link| {
+                        link.contains(position) || Passage::near(position, self.origin)
+                    });
                     self.report = Some((tick, position));
                 }
             }
@@ -516,6 +579,17 @@ impl MovementObservation {
             .then_some(position)
     }
 
+    // Moved задаёт только назначение. Сравниваем с клиентом исключительно
+    // наблюдаемую позицию сервера в рамках этой же команды.
+    fn passage_conflict(&self) -> bool {
+        let (Some((_, actual)), Some((_, client))) =
+            (self.actual, self.client.and_then(|state| state.report))
+        else {
+            return false;
+        };
+        distance_squared(actual, client) > u128::from(2 * LEG_TOLERANCE).pow(2)
+    }
+
     // Время ожидания отправленной команды отделено от времени движения.
     fn position_timeout(&self, waiting_for_start: bool, leg_limit: Duration) -> Duration {
         let sent = self
@@ -540,6 +614,8 @@ impl MovementObservation {
                 requested_tick: None,
                 observed_tick: None,
                 report: None,
+                progress_anchor: None,
+                return_corridor: None,
             });
         }
         observation
@@ -602,6 +678,7 @@ impl MovementObservation {
 }
 
 struct ActionRun {
+    door_api: Option<door_sync::DoorSync>,
     session_id: u32,
     own_id: u32,
     own_name: String,
@@ -624,10 +701,31 @@ impl ActionRun {
         release: Option<PathBuf>,
         record: &mut impl FnMut(&str) -> Result<(), String>,
     ) -> Result<Self, String> {
-        let navigator = release
-            .map(|directory| load_navigation(&directory, initial.own.position, record))
+        let mut navigator = release
+            .as_ref()
+            .map(|directory| load_navigation(directory, initial.own.position, record))
             .transpose()?;
+        let mut door_api = None;
+        if let (Some(nav), Some((run, api)), Some(root)) =
+            (&mut navigator, initial.run_dir, release)
+        {
+            nav.doors = crate::doors::Doors::load(
+                &crate::geodata::directory(&root)?,
+                &run,
+                session.id,
+                session.pid,
+                record,
+            )?;
+            if api {
+                door_api = Some(door_sync::DoorSync::default());
+                record("event=door_source_ready source=ig_api")?;
+            } else {
+                record("event=door_api_unavailable fallback=session_log")?;
+                nav.doors.poll(record)?;
+            }
+        }
         Ok(Self {
+            door_api,
             session_id: session.id,
             own_id: initial.own.id,
             own_name: initial.own_name,
@@ -642,6 +740,32 @@ impl ActionRun {
             city: None,
             navigator,
         })
+    }
+
+    fn refresh_doors(
+        &mut self,
+        stream: &mut (impl Read + Write),
+        evidence: &mut Evidence,
+        position: Position,
+        record: &mut impl FnMut(&str) -> Result<(), String>,
+    ) -> Result<bool, String> {
+        let changed = if self.door_api.is_some() {
+            self.sync_doors(stream, evidence, record)?
+        } else if let Some(nav) = &mut self.navigator {
+            nav.doors.poll(record)?
+        } else {
+            return Ok(false);
+        };
+        if !changed {
+            return Ok(false);
+        }
+        let nav = self.navigator.as_mut().unwrap();
+        nav.invalidate_doors(position)?;
+        if let Some(city) = &mut self.city {
+            city.restore_access(nav, record)?;
+        }
+        record("event=route_invalidated_door")?;
+        Ok(true)
     }
 
     fn distance_limit(&self) -> u128 {
@@ -757,6 +881,12 @@ impl ActionRun {
         thread::sleep(POLL_INTERVAL);
         let (world, mut candidate) = loop {
             let world = self.snapshot(stream, &mut Evidence::Idle)?;
+            self.refresh_doors(
+                stream,
+                &mut Evidence::Idle,
+                self.route_position.unwrap_or(world.own.position),
+                &mut record,
+            )?;
             if let Some(target) = self.nearest_reachable(&world, radius, visited, &mut record)? {
                 break (world, target);
             }
@@ -790,6 +920,14 @@ impl ActionRun {
         let selection_started = Instant::now();
         let selected = loop {
             let snapshot = self.snapshot(stream, &mut selection)?;
+            if self.refresh_doors(
+                stream,
+                &mut selection,
+                self.route_position.unwrap_or(snapshot.own.position),
+                &mut record,
+            )? {
+                candidate.preview = None;
+            }
             if let Evidence::Selection {
                 dialog: Some(revision),
                 ..
@@ -920,8 +1058,26 @@ impl ActionRun {
                     return Err("ERR-IG-022: изменились условия подхода к NPC".into());
                 }
             }
+            self.refresh_doors(stream, &mut evidence, position, record)?;
+            if self
+                .navigator
+                .as_ref()
+                .is_some_and(|nav| !nav.doors.clear(position, npc.position))
+            {
+                return Ok(false);
+            }
+            let dialog_only = self
+                .navigator
+                .as_ref()
+                .is_some_and(|nav| nav.dialog_goal == Some(npc.position));
             if distance_squared(position, npc.position) > u128::from(radius).pow(2)
-                || !self.clear_to_target(position, npc.position)?
+                || !(self.clear_to_target(position, npc.position)?
+                    || (dialog_only
+                        && self
+                            .navigator
+                            .as_mut()
+                            .unwrap()
+                            .can_request_dialog(position, npc.position)?))
             {
                 if self.city.is_some() {
                     return Err(city::TARGET_LOST.into());
@@ -935,6 +1091,10 @@ impl ActionRun {
                 if contact_target.is_some() {
                     self.update_actors(&world, id);
                     record(&format!("event=route_contact_unconfirmed target_id={id}"))?;
+                    return Ok(false);
+                }
+                if dialog_only {
+                    record(&format!("event=city_dialog_unconfirmed id={id}"))?;
                     return Ok(false);
                 }
                 let reason = if npc.attackable {
@@ -989,11 +1149,22 @@ impl ActionRun {
             return Ok(Some(vec![target.position]));
         };
         let started = Instant::now();
-        let route = if attempt == 0 {
-            navigator.route(position, target.position, radius)?
-        } else {
-            navigator.route_with_passages(position, target.position, radius, record)?
-        };
+        let initial_exit = self.city.as_ref().and_then(|survey| survey.initial_exit);
+        let mut route =
+            if initial_exit.is_some_and(|link| target.id == 0 && link.end == target.position) {
+                navigator.route_to_exit(position, target.position, record)?
+            } else if attempt == 0 {
+                navigator.route_with_known_passages(position, target.position, radius, record)?
+            } else {
+                navigator.route_with_passages(position, target.position, radius, record)?
+            };
+        if self.city.is_some()
+            && target.kind == 2
+            && !target.attackable
+            && route == Route::Unreachable
+        {
+            route = navigator.dialog_approach(position, target.position, radius)?;
+        }
         record(&format!(
             "event=route_search target_id={} attempt={attempt} origin={position:?} target={:?} elapsed_us={} result={}",
             target.id, target.position, started.elapsed().as_micros(), match &route {
@@ -1007,7 +1178,7 @@ impl ActionRun {
             Route::Found(points) => Ok(Some(points)),
             Route::Unreachable => Ok(None),
             Route::UnknownArea => Err(format!(
-                "ERR-IG-034: геодата не покрывает точку {position:?} на маршруте к цели {}; проверьте файлы XX_YY.l2j",
+                "ERR-IG-034: геодата не покрывает точку {position:?} на маршруте к цели {}; проверьте набор в пункте 11 или файлы XX_YY.l2j",
                 target.id
             )),
             Route::BudgetExceeded => Err(format!(
@@ -1074,8 +1245,11 @@ impl ActionRun {
         source: PositionSource,
         record: &mut impl FnMut(&str) -> Result<(), String>,
     ) -> Result<u32, String> {
+        let started = Instant::now();
+        let mut target_budget = (self.city.is_some() && candidate.actor.id != 0)
+            .then(|| city::TargetBudget::new(origin, candidate.actor.position, started));
         if self.navigator.is_some() || source == PositionSource::Client {
-            self.deadline = Instant::now() + NAVIGATION_TIMEOUT;
+            self.deadline = started + NAVIGATION_TIMEOUT;
         }
         let mut position = origin;
         let mut target = candidate.actor;
@@ -1084,7 +1258,20 @@ impl ActionRun {
         let mut contact_attempted = false;
         let mut alternate = None;
         let mut retreated = false;
-        'plan: for attempt in 1..=MAX_REPLANS + 1 {
+        let mut budget = if self
+            .city
+            .as_ref()
+            .is_some_and(|city| city.initial_exit.is_some())
+        {
+            12
+        } else {
+            MAX_REPLANS
+        };
+        let mut tried = Vec::new();
+        let mut trail = vec![origin];
+        let mut attempt = 0;
+        'plan: while attempt <= budget {
+            attempt += 1;
             // Повторное объединение последних отрезков могло бы срезать обход через NPC.
             let waypoints = match alternate.take() {
                 Some(points) => points,
@@ -1092,21 +1279,133 @@ impl ActionRun {
                     self.plan_route(position, target, radius, attempt, preview.take(), record)?
                 }
             };
+            if self
+                .navigator
+                .as_ref()
+                .is_some_and(|nav| nav.has_passages())
+            {
+                budget = budget.max(8);
+            }
+            if self.navigator.is_some() {
+                let key = (
+                    position,
+                    target.position,
+                    waypoints.first().copied(),
+                    waypoints.get(1).copied(),
+                );
+                if tried.contains(&key) {
+                    record(&format!(
+                        "event=route_repeat_stopped origin={position:?} attempt={attempt}"
+                    ))?;
+                    break 'plan;
+                }
+                tried.push(key);
+                record(&format!(
+                    "event=route_budget attempt={attempt} replans={budget}"
+                ))?;
+            }
             if self.city.is_some() {
+                if target.id == 0
+                    && radius == crate::navigation::SECTOR_RADIUS
+                    && Navigator::excessive_detour(position, target.position, &waypoints)
+                {
+                    record(&format!(
+                        "event=city_sector_detour origin={position:?} point={:?}",
+                        target.position
+                    ))?;
+                    return Err("ERR-IG-035: слишком длинный обход к точке района".into());
+                }
                 record(&format!(
                     "event=city_plan target_id={} attempt={attempt} origin={position:?} goal={:?} waypoints={waypoints:?}",
                     target.id, target.position
                 ))?;
             }
             for (index, &waypoint) in waypoints.iter().enumerate() {
+                if self.refresh_doors(stream, &mut Evidence::Idle, position, record)? {
+                    tried.clear();
+                    preview = None;
+                    continue 'plan;
+                }
+                if let Some(timer) = &target_budget {
+                    // После истечения бюджета не начинаем новый отрезок.
+                    // Уже выданная команда и безопасный возврат имеют собственные
+                    // таймауты подтверждения. Потеря связи остаётся ошибкой.
+                    let now = Instant::now();
+                    if let Some(reason) = timer.expired(now) {
+                        record(&format!(
+                            "event=city_target_timeout id={} reason={reason} position={position:?} elapsed_ms={}",
+                            target.id, now.duration_since(started).as_millis()
+                        ))?;
+                        return Err(city::TARGET_TIMEOUT.into());
+                    }
+                    self.deadline = now + NAVIGATION_TIMEOUT;
+                }
                 let leg = RouteLeg {
                     origin: position,
                     waypoint,
                     next: waypoints.get(index + 1).copied(),
                     source,
                 };
-                match self.walk_leg(stream, &leg, target, radius, record)? {
-                    LegOutcome::Turn(turn) => position = turn,
+                let outcome = self.walk_leg(stream, &leg, target, radius, record)?;
+                if let Some(timer) = &mut target_budget {
+                    match &outcome {
+                        LegOutcome::Turn(turn) => {
+                            let crossed = self
+                                .navigator
+                                .as_ref()
+                                .is_some_and(|nav| nav.passage_to(waypoint).is_some());
+                            timer.observe(*turn, crossed, Instant::now());
+                        }
+                        LegOutcome::Replan {
+                            position, reason, ..
+                        } if *reason != ReplanReason::PassageRejected => {
+                            timer.observe(*position, false, Instant::now());
+                        }
+                        _ => {}
+                    }
+                }
+                match outcome {
+                    LegOutcome::Turn(turn) => {
+                        if let Some(nav) = self.navigator.as_mut() {
+                            if nav.passage_to(waypoint).is_some() {
+                                trail.clear();
+                            } else {
+                                nav.confirm_segment(position, turn, record)?;
+                            }
+                            trail.push(turn);
+                        }
+                        position = turn;
+                    }
+                    LegOutcome::ReturnFromPassage {
+                        position: blocked,
+                        link,
+                        target: updated,
+                        occupied,
+                    } => {
+                        record(&format!(
+                            "event=passage_return_requested position={blocked:?} back={:?} occupied={occupied}",
+                            leg.origin
+                        ))?;
+                        position =
+                            self.walk_back(stream, blocked, leg.origin, LEG_TOLERANCE, record)?;
+                        record(&format!(
+                            "event=passage_return_confirmed position={position:?}"
+                        ))?;
+                        if !occupied {
+                            self.navigator
+                                .as_mut()
+                                .unwrap()
+                                .reject_passage(link, blocked, true, record)?;
+                            record(&format!(
+                                "event=passage_rejected position={blocked:?} start={:?} end={:?}",
+                                link.start, link.end
+                            ))?;
+                        }
+                        budget = budget.max(10);
+                        trail = vec![position];
+                        target = updated.ok_or(city::TARGET_LOST)?;
+                        continue 'plan;
+                    }
                     LegOutcome::Arrived(arrived, evidence, current_target) => {
                         let squared = distance_squared(arrived, current_target);
                         record(&format!(
@@ -1114,6 +1413,13 @@ impl ActionRun {
                             target.id, arrived != origin
                         ))?;
                         self.route_position = Some(arrived);
+                        if let Some(nav) = self.navigator.as_mut() {
+                            if nav.passage_to(waypoint).is_none() && nav.dialog_goal.is_none() {
+                                nav.confirm_segment(position, arrived, record)?;
+                                trail.push(arrived);
+                                nav.remember_route(trail);
+                            }
+                        }
                         return Ok(target.id);
                     }
                     LegOutcome::Replan {
@@ -1121,6 +1427,8 @@ impl ActionRun {
                         target: updated,
                         reason,
                     } => {
+                        budget = budget.max(reason.budget());
+                        trail = vec![observed];
                         let blocked_exit = matches!(
                             reason,
                             ReplanReason::ServerCorrection | ReplanReason::NoProgress
@@ -1159,17 +1467,24 @@ impl ActionRun {
                                 return Ok(updated.id);
                             }
                         }
-                        if blocked_exit && observed == leg.origin && !retreated {
+                        if blocked_exit
+                            && observed == leg.origin
+                            && !retreated
+                            && target_budget
+                                .as_ref()
+                                .is_none_or(|timer| timer.expired(Instant::now()).is_none())
+                        {
                             if let Some(actual) =
                                 self.retreat(stream, observed, waypoint, record)?
                             {
                                 position = actual;
                                 target = updated;
+                                trail = vec![actual];
                                 retreated = true;
                                 continue 'plan;
                             }
                         }
-                        if attempt > MAX_REPLANS {
+                        if attempt > budget {
                             break 'plan;
                         }
                         // На обходе неподвижная цель может временно оказаться дальше
@@ -1211,6 +1526,12 @@ impl ActionRun {
                                 }
                             };
                         } else if let Some(navigator) = &mut self.navigator {
+                            if blocked_exit && retreated {
+                                navigator.avoid_after_retreat(observed);
+                                record(&format!(
+                                    "event=route_avoid_after_retry position={observed:?}"
+                                ))?;
+                            }
                             if blocked_exit && !navigator.block_exit(observed, waypoint)? {
                                 return Err(format!(
                                     "ERR-IG-036: нет нового направления обхода из точки {observed:?}"
@@ -1229,7 +1550,7 @@ impl ActionRun {
             }
         }
         Err(format!(
-            "ERR-IG-036: маршрут к цели {} не пройден, предел пересчётов {MAX_REPLANS}",
+            "ERR-IG-036: маршрут к цели {} не пройден, попыток {attempt}, предел пересчётов {budget}",
             target.id
         ))
     }
@@ -1251,6 +1572,24 @@ impl ActionRun {
         record(&format!(
             "event=city_retreat origin={origin:?} back={back:?}"
         ))?;
+        let actual = self.walk_back(stream, origin, back, 32, record)?;
+        if let Some(nav) = &mut self.navigator {
+            nav.avoid_after_retreat(origin);
+        }
+        record(&format!(
+            "event=city_retreat_confirmed position={actual:?} avoided={origin:?}"
+        ))?;
+        Ok(Some(actual))
+    }
+
+    fn walk_back(
+        &mut self,
+        stream: &mut (impl Read + Write),
+        origin: Position,
+        back: Position,
+        radius: u32,
+        record: &mut impl FnMut(&str) -> Result<(), String>,
+    ) -> Result<Position, String> {
         let retreat = RouteLeg {
             origin,
             waypoint: back,
@@ -1265,13 +1604,12 @@ impl ActionRun {
             dead: false,
         };
         let LegOutcome::Arrived(actual, _, _) =
-            self.walk_leg(stream, &retreat, anchor, 32, record)?
+            self.walk_leg(stream, &retreat, anchor, radius, record)?
         else {
             record("event=city_recovery_failed reason=retreat_unconfirmed")?;
             return Err("ERR-IG-025: отступление не подтверждено".into());
         };
-        record(&format!("event=city_retreat_confirmed position={actual:?}"))?;
-        Ok(Some(actual))
+        Ok(actual)
     }
 
     fn start_leg(
@@ -1281,12 +1619,26 @@ impl ActionRun {
         target_id: u32,
         record: &mut impl FnMut(&str) -> Result<(), String>,
     ) -> Result<Evidence, String> {
-        let observation = MovementObservation::for_leg(
+        if let Some(id) = self
+            .navigator
+            .as_ref()
+            .and_then(|nav| nav.doors.closed(leg.origin, leg.waypoint))
+        {
+            record(&format!("event=door_crossing_blocked door_id={id}"))?;
+            return Err("ERR-IG-035: закрытая дверь на отрезке".into());
+        }
+        let mut observation = MovementObservation::for_leg(
             self.oldest_revision,
             self.next_seq,
             leg,
             self.navigator.is_some(),
         );
+        if let Some(client) = observation.client.as_mut() {
+            client.return_corridor = self
+                .navigator
+                .as_ref()
+                .and_then(|nav| nav.passage_to(leg.waypoint));
+        }
         let mut movement = Vec::with_capacity(24);
         let explicit_origin = leg.source == PositionSource::Client || self.client_origin;
         let kind = if explicit_origin {
@@ -1455,22 +1807,67 @@ impl ActionRun {
                     if let Some(navigator) = self.navigator.as_mut() {
                         city.cover_nearby(position, navigator, record)?;
                     }
-                    // При потере цели новую команду даём только от свежей позиции.
-                    if lost {
+                    // Сначала нужно выйти из разрыва на известный участок пола.
+                    if lost && crossing.is_none() {
                         return Err(city::TARGET_LOST.into());
                     }
                 }
                 progress.observe(position, leg.waypoint, now);
                 self.update_actors(&snapshot, target.id);
+                // Пауза между опросами не доказывает остановку. Два разных
+                // отчёта клиента позволяют измерить её независимо от компенсации паузы.
+                let stationary = crossing.is_some()
+                    && source == CLIENT_REPORT
+                    && observation
+                        .client
+                        .is_some_and(|client| client.passage_stalled(LEG_STALL));
+                if stationary {
+                    record(&format!(
+                        "event=passage_stalled position={position:?} anchor={:?}",
+                        observation.client.and_then(|client| client.progress_anchor)
+                    ))?;
+                }
                 let report = LegSample {
                     position,
                     source,
                     destination: observation.destination,
-                    stalled: now.duration_since(progress.last_progress) >= LEG_STALL,
+                    stalled: stationary || now.duration_since(progress.last_progress) >= LEG_STALL,
                     turn_distance: leg.turn_distance(progress.speed()),
                 };
                 let outcome = if let Some(link) = crossing {
-                    self.cross_passage(leg, link, actor, radius, report, record)?
+                    if observation.passage_conflict()
+                        && (Passage::near(position, link.end)
+                            || report.stalled
+                            || source == "Stopped")
+                    {
+                        record(&format!(
+                            "event=passage_position_conflict actual={:?} client={:?}",
+                            observation.actual,
+                            observation.client.and_then(|state| state.report)
+                        ))?;
+                        return Err(
+                            "ERR-IG-025: позиции сервера и клиента при переходе расходятся".into(),
+                        );
+                    }
+                    let mut result =
+                        self.cross_passage(leg, link, actor, radius, report, record)?;
+                    if let Some(LegOutcome::ReturnFromPassage { target: goal, .. }) = &mut result {
+                        if lost {
+                            *goal = None;
+                        }
+                        self.update_actors(&snapshot, 0);
+                        let corridor = observation.client.and_then(|client| client.return_corridor);
+                        let nav = self.navigator.as_ref().unwrap();
+                        if corridor != Some(link) || !nav.actors_clear(position, leg.origin) {
+                            record("event=passage_return_blocked")?;
+                            return Err(
+                                "ERR-IG-025: обратный путь по проходу не подтверждён".into()
+                            );
+                        }
+                    } else if lost && result.is_some() {
+                        return Err(city::TARGET_LOST.into());
+                    }
+                    result
                 } else {
                     self.evaluate_position(leg, target, actor, radius, report)?
                 };
@@ -1583,12 +1980,21 @@ impl ActionRun {
                 reason,
             })
         };
-        if Passage::near(position, link.end) && nav.clear_to_target(position, link.end)? {
+        let initial_exit = self.city.as_ref().and_then(|survey| survey.initial_exit) == Some(link);
+        if Passage::near(position, link.end)
+            && nav.passage_landing(position, link.end, initial_exit)?
+        {
+            if initial_exit && distance_squared(position, link.end) > u128::from(radius).pow(2) {
+                return Ok(None);
+            }
             nav.record_passage(link, true);
             record(&format!(
                 "event=passage_confirmed position={position:?} start={:?} end={:?} source={}",
                 link.start, link.end, sample.source
             ))?;
+            if initial_exit {
+                return Ok(Some(LegOutcome::Arrived(position, sample.source, link.end)));
+            }
             if let Some(next) = leg.next {
                 return Ok(if nav.can_walk(position, next)? {
                     Some(LegOutcome::Turn(position))
@@ -1603,21 +2009,43 @@ impl ActionRun {
                 && distance_squared(point, position) <= LEG_TOLERANCE_SQUARED
         });
         if sample.stalled || sample.source == "Stopped" || corrected {
-            if !nav.actors_clear(position, link.end) {
+            let occupied = !nav.actors_clear(position, link.end);
+            if occupied {
                 record("event=passage_occupied")?;
+            }
+            let on_start = nav.clear_to_target(position, link.start)?;
+            let on_end = nav.clear_to_target(position, link.end)?;
+            if !on_start
+                && !on_end
+                && self.city.is_some()
+                && link.contains(position)
+                && position != leg.origin
+                && (sample.stalled || sample.source == "Stopped")
+            {
+                return Ok(Some(LegOutcome::ReturnFromPassage {
+                    position,
+                    link,
+                    target: Some(actor),
+                    occupied,
+                }));
+            }
+            if occupied && (on_start || on_end) {
                 return Ok(replan(ReplanReason::ActorBlocking));
             }
-            if nav.clear_to_target(position, link.start)?
-                && !nav.clear_to_target(position, link.end)?
-            {
-                nav.record_passage(link, false);
+            if on_start && !on_end {
+                nav.reject_passage(
+                    link,
+                    position,
+                    sample.stalled || sample.source == "Stopped",
+                    record,
+                )?;
                 record(&format!(
                     "event=passage_rejected position={position:?} start={:?} end={:?}",
                     link.start, link.end
                 ))?;
                 return Ok(replan(ReplanReason::PassageRejected));
             }
-            if nav.clear_to_target(position, link.end)? {
+            if on_end {
                 return Ok(replan(ReplanReason::TurnClearance));
             }
         }
@@ -1644,7 +2072,15 @@ impl ActionRun {
             return Err("ERR-IG-022: цель переместилась во время подхода".into());
         }
         let in_range = distance_squared(position, actor.position) <= u128::from(radius).pow(2);
-        let reached = in_range && self.clear_to_target(position, actor.position)?;
+        let reached = in_range
+            && (self.clear_to_target(position, actor.position)?
+                || (self.city.is_some()
+                    && actor.kind == 2
+                    && !actor.attackable
+                    && match self.navigator.as_mut() {
+                        Some(nav) => nav.can_request_dialog(position, actor.position)?,
+                        None => false,
+                    }));
         if reached {
             if leg.source == PositionSource::Server && source == CLIENT_REPORT {
                 // Пока сервер не подтвердил финиш, ожидание в радиусе
@@ -1680,10 +2116,24 @@ impl ActionRun {
         }
         // Назначение сервера описывает намерение. Пока есть продвижение,
         // расхождение координат само по себе не отменяет маршрут.
-        let at_correction = destination.is_some_and(|point| {
-            (point == leg.origin || distance_squared(point, leg.waypoint) > LEG_TOLERANCE_SQUARED)
-                && distance_squared(position, point) <= LEG_TOLERANCE_SQUARED
-        });
+        // На коротком повороте сервер может вернуть центр стартовой клетки.
+        // Используем свежий отчёт сейчас, следующего после остановки может не быть.
+        let clipped_turn = self.city.is_some()
+            && remaining <= 48 * 48
+            && leg.next.is_some()
+            && position == leg.origin
+            && destination.is_some_and(|point| {
+                point != leg.waypoint
+                    && distance_squared(point, position) <= 16 * 16
+                    && distance_squared(point, leg.waypoint) >= 16 * 16
+                    && remaining > LEG_TOLERANCE_SQUARED
+            });
+        let at_correction = clipped_turn
+            || destination.is_some_and(|point| {
+                (point == leg.origin
+                    || distance_squared(point, leg.waypoint) > LEG_TOLERANCE_SQUARED)
+                    && distance_squared(position, point) <= LEG_TOLERANCE_SQUARED
+            });
         let stopped = stalled
             || source == "Stopped"
             || (at_correction && remaining >= distance_squared(leg.origin, leg.waypoint));
@@ -1855,7 +2305,7 @@ impl ActionRun {
             0x0053,
             seq,
             &self.session_id.to_le_bytes(),
-            |event| self.observe(event, evidence),
+            |kind, event| self.receive(kind, event, evidence),
         )?;
         let snapshot = world_snapshot(&reply, self.session_id)?;
         if snapshot.own.id != self.own_id
@@ -1867,6 +2317,9 @@ impl ActionRun {
             return Err("ERR-IG-022: персонаж больше не готов действовать в этом мире".into());
         }
         self.oldest_revision = snapshot.revision;
+        if self.door_api.as_ref().is_some_and(|api| api.lost) {
+            self.sync_doors(stream, evidence, &mut |_| Ok(()))?;
+        }
         if let Some(city) = &mut self.city {
             city.observe(&snapshot);
             if self.snapshot_position != snapshot.own.position {
@@ -1889,9 +2342,12 @@ impl ActionRun {
         command.extend(seq.to_le_bytes());
         command.extend(kind.to_le_bytes());
         command.extend(fields);
-        let reply = request_with_events(stream, 0x0030, 0x0031, seq, &command, |event| {
-            self.observe(event, evidence)
+        let reply = request_with_events(stream, 0x0030, 0x0031, seq, &command, |kind, event| {
+            self.receive(kind, event, evidence)
         })?;
+        if self.door_api.as_ref().is_some_and(|api| api.lost) {
+            self.sync_doors(stream, evidence, &mut |_| Ok(()))?;
+        }
         let mut reply = reply.as_slice();
         let session_id = u32::from_le_bytes(take(&mut reply)?);
         let command_id = u32::from_le_bytes(take(&mut reply)?);
@@ -2234,6 +2690,7 @@ mod tests {
         assert!(navigator.covers([152, 152, 0]).unwrap());
         std::fs::remove_dir_all(&root).unwrap();
         ActionRun {
+            door_api: None,
             session_id: 1,
             own_id: 1,
             own_name: String::new(),
@@ -2380,6 +2837,44 @@ mod tests {
                 < observation.position_timeout(false, limit)
         );
         assert!(progress.best_distance <= LEG_TOLERANCE_SQUARED);
+    }
+
+    #[test]
+    fn passage_progress_accumulates_forward_steps_and_ignores_sideways_drift() {
+        let link = Passage {
+            start: [-84008, 151784, -3112],
+            end: [-84008, 152024, -3112],
+        };
+        let leg = RouteLeg {
+            origin: link.start,
+            waypoint: link.end,
+            next: None,
+            source: PositionSource::Client,
+        };
+        let mut observation = MovementObservation::for_leg(1, 1, &leg, true);
+        let client = observation.client.as_mut().unwrap();
+        client.return_corridor = Some(link);
+        client.observed_tick = Some(1);
+        for (tick, x, y, stalled) in [
+            (100, -84009, 151869, false),
+            (1600, -84008, 151869, true),
+            (1700, -84008, 151871, true),
+            (1800, -84008, 151873, false),
+            (3300, -84007, 151873, true),
+        ] {
+            let position: Position = [x, y, -3129];
+            let payload: Vec<_> = position
+                .into_iter()
+                .chain([0])
+                .flat_map(i32::to_le_bytes)
+                .collect();
+            client.observe(10, tick, &payload).unwrap();
+            assert_eq!(client.passage_stalled(LEG_STALL), stalled);
+        }
+        observation.destination = Some(link.end);
+        assert!(!observation.passage_conflict());
+        observation.actual = Some(("PositionValidated", link.end));
+        assert!(observation.passage_conflict());
     }
 
     #[test]
@@ -2934,6 +3429,7 @@ mod tests {
             attackable: false,
         };
         WorldSnapshot {
+            run_dir: None,
             generation: 1,
             revision: 1,
             own,
@@ -3184,6 +3680,30 @@ mod tests {
     }
 
     #[test]
+    fn retreat_avoids_the_stalled_area_until_the_next_target() {
+        let mut run = flat_navigation();
+        let nav = run.navigator.as_mut().unwrap();
+        let origin = [152, 152, 0];
+        let wall = [152, 280, 0];
+        let goal = [152, 440, 0];
+        nav.avoid_after_retreat(wall);
+        nav.update_actors(std::iter::empty());
+        assert!(!nav.can_walk(origin, [168, 280, 0]).unwrap());
+        assert!(nav.can_walk(wall, origin).unwrap());
+        let Route::Found(path) = nav.route(origin, goal, 30).unwrap() else {
+            panic!()
+        };
+        let mut last = origin;
+        for point in path {
+            assert!(nav.can_walk(last, point).unwrap());
+            last = point;
+        }
+        assert!(distance_squared(last, goal) <= 30 * 30);
+        nav.reset_obstacles();
+        assert!(nav.can_walk(origin, goal).unwrap());
+    }
+
+    #[test]
     fn narrow_turn_waits_for_the_planned_cell() {
         let mut run = flat_navigation();
         let navigator = run.navigator.as_mut().unwrap();
@@ -3386,6 +3906,7 @@ mod tests {
             ..target
         };
         let mut world = WorldSnapshot {
+            run_dir: None,
             generation: 1,
             revision: 1,
             own: ActorSummary {

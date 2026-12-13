@@ -1,10 +1,15 @@
 [package]
 name = "lineage2-ig"
-version = "0.2.50"
+version = "0.2.55"
 edition = "2021"
 
 [features]
 standalone = []
+
+[dependencies]
+rusqlite = { version = "0.37", features = ["bundled"] }
+zstd = { version = "0.13", default-features = false }
+crc32fast = "1"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

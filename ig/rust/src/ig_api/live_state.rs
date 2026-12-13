@@ -55,7 +55,7 @@ fn request(
     seq: u32,
     payload: &[u8],
 ) -> Result<Vec<u8>, String> {
-    request_with_events(stream, kind, response, seq, payload, |_| Ok(()))
+    request_with_events(stream, kind, response, seq, payload, |_, _| Ok(()))
 }
 
 pub(super) fn request_with_events(
@@ -64,7 +64,7 @@ pub(super) fn request_with_events(
     response: u16,
     seq: u32,
     payload: &[u8],
-    mut observe: impl FnMut(&[u8]) -> Result<(), String>,
+    mut observe: impl FnMut(u16, &[u8]) -> Result<(), String>,
 ) -> Result<Vec<u8>, String> {
     write_frame(stream, kind, seq, payload)?;
     loop {
@@ -73,7 +73,7 @@ pub(super) fn request_with_events(
             return Ok(payload);
         }
         match (reply, reply_seq) {
-            (SESSION_EVENT, 0) => observe(&payload)?,
+            (SESSION_EVENT, 0) | (super::protocol::DOOR_EVENT, _) => observe(reply, &payload)?,
             (ERROR, _) if reply_seq == 0 || reply_seq == seq => {
                 let status = error_status(&payload)?;
                 return Err(format!(
@@ -116,6 +116,7 @@ pub(super) struct ActorSummary {
 }
 
 pub(super) struct WorldSnapshot {
+    pub run_dir: Option<(std::path::PathBuf, bool)>,
     pub generation: u32,
     pub revision: u32,
     pub own: ActorSummary,
@@ -151,6 +152,7 @@ pub(super) fn world_snapshot(mut payload: &[u8], session_id: u32) -> Result<Worl
     }
     end(payload)?;
     Ok(WorldSnapshot {
+        run_dir: None,
         generation,
         revision,
         own,

@@ -4,7 +4,7 @@ use super::{
     ActionRun, ActorSummary, Candidate, Evidence, PositionSource, Session, WorldSnapshot,
     ACTION_TIMEOUT, MAPPED_DISTANCE, POLL_INTERVAL,
 };
-use crate::navigation::{CityBounds, Navigator, Route, SECTOR_RADIUS};
+use crate::navigation::{CityBounds, Navigator, Passage, Route, SECTOR_RADIUS};
 use crate::world::{distance_squared, Position};
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
@@ -18,15 +18,58 @@ const GLUDIN: CityBounds = CityBounds {
     radius: 4096,
 };
 const VISIT_RADIUS: u32 = 80;
+const EXIT_RADIUS: u32 = 48;
 pub(super) const TARGET_LOST: &str = "ERR-IG-022: цель покинула область подхода";
 pub(in crate::ig_api) const TOUR_TIMEOUT: Duration = Duration::from_secs(3600);
+
+pub(super) const TARGET_TIMEOUT: &str = "ERR-IG-036: исчерпано время подхода к персонажу";
+
+pub(super) struct TargetBudget {
+    started: Instant,
+    improved: Instant,
+    goal: Position,
+    closest: f64,
+}
+
+impl TargetBudget {
+    pub(super) fn new(origin: Position, goal: Position, now: Instant) -> Self {
+        Self {
+            started: now,
+            improved: now,
+            goal,
+            closest: (distance_squared(origin, goal) as f64).sqrt(),
+        }
+    }
+
+    // Движение по кругу не продлевает попытку. Измеряем относительно
+    // начальной цели, чтобы смещение самого NPC не засчитывалось за шаг Pawn.
+    pub(super) fn observe(&mut self, position: Position, crossed: bool, now: Instant) {
+        let distance = (distance_squared(position, self.goal) as f64).sqrt();
+        if crossed || distance + 64.0 <= self.closest {
+            self.closest = self.closest.min(distance);
+            self.improved = now;
+        }
+    }
+
+    pub(super) fn expired(&self, now: Instant) -> Option<&'static str> {
+        if now.duration_since(self.started) >= super::NAVIGATION_TIMEOUT {
+            Some("target_timeout")
+        } else if now.duration_since(self.improved) >= Duration::from_secs(30) {
+            Some("no_progress")
+        } else {
+            None
+        }
+    }
+}
 
 pub(super) struct Survey {
     pub(super) bounds: CityBounds,
     pub(super) deadline: Instant,
+    pub(super) initial_exit: Option<Passage>,
     seen: HashSet<u32>,
     visited: HashSet<u32>,
     attempts: HashMap<u32, u8>,
+    inaccessible: HashMap<u32, u32>,
     sectors: Vec<Position>,
     missed_sectors: usize,
     passing_sectors: usize,
@@ -131,13 +174,30 @@ impl Survey {
         Ok(None)
     }
 
+    pub(super) fn restore_access(
+        &mut self,
+        nav: &Navigator,
+        record: &mut impl FnMut(&str) -> Result<(), String>,
+    ) -> Result<(), String> {
+        // Открыться мог другой вход в ту же комнату. Доступность проверит новый поиск.
+        if let Some(door) = nav.doors.reopened {
+            for (id, previous) in self.inaccessible.drain() {
+                self.attempts.remove(&id);
+                record(&format!("event=target_access_restored id={id} door_id={door} previous_blocker={previous} recheck=required"))?;
+            }
+        }
+        Ok(())
+    }
+
     fn new(bounds: CityBounds, sectors: Vec<Position>) -> Self {
         Self {
             bounds,
             deadline: Instant::now() + TOUR_TIMEOUT,
+            initial_exit: None,
             seen: HashSet::new(),
             visited: HashSet::new(),
             attempts: HashMap::new(),
+            inaccessible: HashMap::new(),
             sectors,
             missed_sectors: 0,
             passing_sectors: 0,
@@ -183,6 +243,9 @@ impl Survey {
         navigator: &mut Navigator,
         record: &mut impl FnMut(&str) -> Result<(), String>,
     ) -> Result<(), String> {
+        if self.initial_exit.is_some() {
+            return Ok(());
+        }
         let mut index = 0;
         while index < self.sectors.len() {
             let point = self.sectors[index];
@@ -222,7 +285,9 @@ impl Survey {
             .actors
             .iter()
             .filter(|actor| self.eligible(actor, world.own.id))
-            .filter(|actor| !self.visited.contains(&actor.id))
+            .filter(|actor| {
+                !self.visited.contains(&actor.id) && !self.inaccessible.contains_key(&actor.id)
+            })
             .filter(|actor| self.attempts.get(&actor.id).copied().unwrap_or(0) < limit)
             .filter(|actor| {
                 self.sectors.is_empty()
@@ -308,6 +373,9 @@ fn walk_to(
         };
         selected = snapshot.target_id;
         origin = run.route_position.unwrap_or(snapshot.own.position);
+        if run.refresh_doors(stream, &mut evidence, origin, record)? {
+            candidate.preview = None;
+        }
         if !GLUDIN.contains(origin) {
             return Err("ERR-IG-034: персонаж покинул границы города".into());
         }
@@ -349,7 +417,8 @@ fn walk_to(
         "event=city_focus id={id} desired={desired} selected={selected} confirmed={}",
         desired == selected
     ))?;
-    if candidate.preview.is_none()
+    if run.city.as_ref().unwrap().initial_exit.is_none()
+        && candidate.preview.is_none()
         && distance_squared(origin, candidate.actor.position) <= u128::from(radius).pow(2)
         && run.clear_to_target(origin, candidate.actor.position)?
     {
@@ -372,6 +441,121 @@ fn walk_to(
     Ok(false)
 }
 
+// Не расходуем попытки посещения NPC, пока карта ограничена стартовой комнатой.
+// Вывод относится только к исследованным выходам стартовой комнаты.
+// Снимок не подтверждает отсутствие боя, поэтому автоматической команды нет.
+fn recovery_reason(
+    confirmed: bool,
+    elapsed: Duration,
+    start: Position,
+    last: Option<Position>,
+) -> &'static str {
+    if !confirmed {
+        return "exit_not_confirmed";
+    }
+    let Some(last) = last else {
+        return "position_unknown";
+    };
+    if distance_squared(start, last) > 48 * 48 {
+        return "away_from_start";
+    }
+    if elapsed < Duration::from_secs(120) {
+        return "observation_short";
+    }
+    "isolated_start"
+}
+
+fn leave_initial_room(
+    run: &mut ActionRun,
+    stream: &mut (impl Read + Write),
+    start: Position,
+    record: &mut impl FnMut(&str) -> Result<(), String>,
+) -> Result<bool, String> {
+    let (exits, closed) = run.navigator.as_mut().unwrap().starting_room(start)?;
+    if exits.is_empty() && closed.is_empty() {
+        return Ok(true);
+    }
+    let count = exits.len();
+    record(&format!(
+        "event=city_initial_room origin={start:?} exits={count} closed_doors={closed:?}"
+    ))?;
+    if exits.is_empty() {
+        record("event=city_initial_room_blocked")?;
+        record("event=unstuck_assessment reason=known_exits_closed attempts=0 manual_only=true recommended=false")?;
+        return Ok(false);
+    }
+    let started = Instant::now();
+    let mut confirmed_blockage = true;
+    for exit in exits {
+        run.deadline = Instant::now() + ACTION_TIMEOUT;
+        let world = run.snapshot(stream, &mut Evidence::Idle)?;
+        run.update_actors(&world, 0);
+        run.navigator.as_mut().unwrap().reset_obstacles();
+        let candidate = Candidate {
+            actor: ActorSummary {
+                id: 0,
+                kind: 0,
+                dead: false,
+                attackable: false,
+                position: exit.end,
+            },
+            preview: None,
+        };
+        record(&format!(
+            "event=city_exit_attempt start={:?} end={:?}",
+            exit.start, exit.end
+        ))?;
+        run.city.as_mut().unwrap().initial_exit = Some(exit);
+        let result = walk_to(run, stream, &world, candidate, EXIT_RADIUS, record);
+        run.city.as_mut().unwrap().initial_exit = None;
+        match result {
+            Ok(_) => {
+                let actual = run
+                    .route_position
+                    .ok_or("ERR-IG-025: нет позиции после выхода")?;
+                let survey = run.city.as_mut().unwrap();
+                let previous = survey.sectors.len();
+                survey.sectors = run
+                    .navigator
+                    .as_mut()
+                    .unwrap()
+                    .rebuild_sectors(actual, GLUDIN)?;
+                survey.passing_sectors = 0;
+                record(&format!(
+                    "event=city_sectors_rebuilt position={actual:?} previous={previous} sectors={}",
+                    survey.sectors.len()
+                ))?;
+                return Ok(true);
+            }
+            Err(error) if error.starts_with("ERR-IG-035:") || error.starts_with("ERR-IG-036:") => {
+                confirmed_blockage &= run.navigator.as_ref().unwrap().rejected_in_attempt(exit);
+                record(&format!("event=city_exit_failed error={error:?}"))?;
+            }
+            Err(error) => {
+                if error.starts_with("ERR-IG-025:") {
+                    record("event=city_exit_unconfirmed unstuck=false")?;
+                    record("event=unstuck_assessment reason=position_unknown manual_only=true recommended=false")?;
+                }
+                return Err(error);
+            }
+        }
+    }
+    record("event=city_initial_room_blocked")?;
+    let elapsed = started.elapsed();
+    let last = run.route_position;
+    let reason = if run.refresh_doors(stream, &mut Evidence::Idle, last.unwrap_or(start), record)? {
+        "doors_changed"
+    } else {
+        recovery_reason(confirmed_blockage, elapsed, start, last)
+    };
+    let recommended = reason == "isolated_start";
+    record(&format!("event=unstuck_assessment reason={reason} attempts={count} confirmed={confirmed_blockage} elapsed_ms={} start={start:?} last={last:?} manual_only=true recommended={recommended}",elapsed.as_millis()))?;
+    if recommended {
+        record("event=unstuck_required reason=isolated_start manual_only=true")?;
+    }
+    Ok(false)
+}
+
 pub(in crate::ig_api) fn tour(
     stream: &mut (impl Read + Write),
     session: &Session,
@@ -383,12 +567,15 @@ pub(in crate::ig_api) fn tour(
     let mut survey = Survey::new(GLUDIN, Vec::new());
     survey.observe(&initial);
     let mut run = ActionRun::new(session, initial, release, &mut record)?;
+    run.sync_doors(stream, &mut Evidence::Idle, &mut record)?;
     let navigator = run
         .navigator
         .as_mut()
         .ok_or("ERR-IG-034: для обхода города нужна геодата")?;
     survey.sectors = navigator.city_sectors(start, GLUDIN)?;
-    let total = survey.sectors.len();
+    run.city = Some(survey);
+    let outside = leave_initial_room(&mut run, stream, start, &mut record)?;
+    let total = run.city.as_ref().unwrap().sectors.len();
     if total == 0 {
         return Err("ERR-IG-035: нет доступных районов города".into());
     }
@@ -396,7 +583,6 @@ pub(in crate::ig_api) fn tour(
         "event=city_started center={:?} radius={} sectors={total}",
         GLUDIN.center, GLUDIN.radius
     ))?;
-    run.city = Some(survey);
     let mut idle = false;
     let mut stalled_at = None;
     loop {
@@ -406,6 +592,7 @@ pub(in crate::ig_api) fn tour(
         if !GLUDIN.contains(position) {
             return Err("ERR-IG-034: персонаж за границей Gludin".into());
         }
+        run.refresh_doors(stream, &mut Evidence::Idle, position, &mut record)?;
         let survey = run.city.as_mut().unwrap();
         let navigator = run.navigator.as_mut().unwrap();
         navigator.reset_obstacles();
@@ -444,9 +631,41 @@ pub(in crate::ig_api) fn tour(
         let radius = if id == 0 { SECTOR_RADIUS } else { VISIT_RADIUS };
         run.update_actors(&world, id);
         let navigator = run.navigator.as_mut().unwrap();
-        let route = navigator.route_with_passages(position, point, radius, &mut record)?;
+        let started = Instant::now();
+        let mut route = navigator.route_with_passages(position, point, radius, &mut record)?;
+        if id != 0 && attempt == 1 && matches!(route, Route::Found(_)) {
+            if let Some(entry) = navigator.deferred_entry() {
+                record(&format!(
+                    "event=city_entry_deferred id={id} start={:?} end={:?}",
+                    entry.start, entry.end
+                ))?;
+                continue;
+            }
+        }
+        if route == Route::Unreachable && target.kind == 2 && !target.attackable {
+            route = navigator.dialog_approach(position, point, radius)?;
+            if navigator.dialog_goal.is_some() {
+                record(&format!(
+                    "event=city_dialog_approach id={id} point={point:?}"
+                ))?;
+            }
+        }
+        let mut skip_reason = "no_route";
+        record(&format!(
+            "event=city_search id={id} elapsed_us={}",
+            started.elapsed().as_micros()
+        ))?;
         let mut dialog = false;
         let reached = match route {
+            Route::Found(points)
+                if id == 0 && Navigator::excessive_detour(position, point, &points) =>
+            {
+                skip_reason = "excessive_detour";
+                record(&format!(
+                    "event=city_sector_detour origin={position:?} point={point:?}"
+                ))?;
+                false
+            }
             Route::Found(points) if points.is_empty() => true,
             Route::Found(points) => {
                 let candidate = Candidate {
@@ -466,6 +685,10 @@ pub(in crate::ig_api) fn tour(
                     }
                     Err(error) if error == TARGET_LOST => {
                         record(&format!("event=city_skipped id={id} reason=target_lost"))?;
+                        continue;
+                    }
+                    Err(error) if error == TARGET_TIMEOUT => {
+                        record(&format!("event=city_skipped id={id} reason=target_timeout"))?;
                         continue;
                     }
                     Err(error)
@@ -488,6 +711,12 @@ pub(in crate::ig_api) fn tour(
                 }
             }
             Route::Unreachable => {
+                if let Some(door) = navigator.doors.blocked.get().filter(|_| id != 0) {
+                    run.city.as_mut().unwrap().inaccessible.insert(id, door);
+                    record(&format!(
+                        "event=target_access_blocked id={id} door_id={door}"
+                    ))?;
+                }
                 let cause = navigator.city_route_failure(point)?;
                 record(&format!(
                     "event=city_unreachable id={id} point={point:?} cause={cause}"
@@ -513,7 +742,7 @@ pub(in crate::ig_api) fn tour(
                 survey.missed_sectors += 1;
             }
             record(&format!(
-                "event=city_skipped id={id} point={point:?} reason=no_route"
+                "event=city_skipped id={id} point={point:?} reason={skip_reason}"
             ))?;
             continue;
         }
@@ -536,6 +765,12 @@ pub(in crate::ig_api) fn tour(
         } else {
             false
         };
+        if !opened && run.navigator.as_ref().unwrap().dialog_goal.is_some() {
+            record(&format!(
+                "event=city_skipped id={id} reason=dialog_required"
+            ))?;
+            continue;
+        }
         let result = if opened {
             "dialog_opened"
         } else {
@@ -567,7 +802,7 @@ pub(in crate::ig_api) fn tour(
     if visited == 0 {
         return Err("ERR-IG-035: в городе не подтверждено ни одного посещения".into());
     }
-    Ok(if skipped == 0 && missed == 0 {
+    Ok(if outside && skipped == 0 && missed == 0 {
         "city_tour=completed"
     } else {
         "city_tour=partial"
@@ -577,6 +812,8 @@ pub(in crate::ig_api) fn tour(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ig_api::protocol::write_frame;
+    use std::io::{self, Cursor};
 
     fn actor(id: u32, kind: u8, x: i32) -> ActorSummary {
         ActorSummary {
@@ -591,6 +828,7 @@ mod tests {
     fn scene() -> WorldSnapshot {
         let own = actor(1, 1, -82000);
         WorldSnapshot {
+            run_dir: None,
             generation: 1,
             revision: 1,
             own,
@@ -785,6 +1023,83 @@ mod tests {
     }
 
     #[test]
+    fn target_time_is_not_renewed_by_reversals_or_replans() {
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let mut budget = TargetBudget::new([0, 0, 0], [1000, 0, 0], start);
+        budget.observe([64, 0, 0], false, at(10));
+        budget.observe([0, 0, 0], false, at(20));
+        budget.observe([64, 0, 0], false, at(30));
+        assert_eq!(budget.expired(at(39)), None);
+        assert_eq!(budget.expired(at(40)), Some("no_progress"));
+        let mut moving = TargetBudget::new([0, 0, 0], [1000, 0, 0], start);
+        moving.observe([0, 200, 0], true, at(25));
+        moving.observe([600, 0, 0], false, at(50));
+        assert_eq!(moving.expired(at(59)), None);
+        assert_eq!(moving.expired(at(60)), Some("target_timeout"));
+    }
+
+    #[test]
+    fn confirmed_tail_is_private_and_rechecks_occupancy() {
+        let mut run = super::super::tests::flat_navigation();
+        let nav = run.navigator.as_mut().unwrap();
+        let start = [152, 152, 0];
+        let turn = [312, 152, 0];
+        let end = [312, 312, 0];
+        nav.remember_route(vec![start, turn, end]);
+        let lookup = |nav: &mut Navigator| {
+            let mut hit = false;
+            nav.route_with_passages(turn, end, 30, &mut |event| {
+                hit |= event.starts_with("event=route_cache_hit");
+                Ok(())
+            })
+            .unwrap();
+            hit
+        };
+        assert!(lookup(nav));
+        assert!(!lookup(
+            super::super::tests::flat_navigation()
+                .navigator
+                .as_mut()
+                .unwrap()
+        ));
+        nav.update_actors(std::iter::once([312, 232, 0]));
+        assert!(!lookup(nav));
+        nav.update_actors(std::iter::empty());
+        assert!(lookup(nav));
+    }
+
+    #[test]
+    fn short_turn_of_0_2_53_uses_fresh_correction_before_reports_stop() {
+        use super::super::{LegOutcome, LegSample, ReplanReason, RouteLeg, CLIENT_REPORT};
+        let mut run = super::super::tests::flat_navigation();
+        run.city = Some(Survey::new(GLUDIN, vec![]));
+        let leg = RouteLeg {
+            origin: [-84837, 151826, -3129],
+            waypoint: [-84856, 151848, -3112],
+            next: Some([-84824, 151928, -3112]),
+            source: PositionSource::Client,
+        };
+        let goal = actor(2, 2, -85019);
+        let sample = LegSample {
+            position: leg.origin,
+            source: CLIENT_REPORT,
+            destination: Some([-84840, 151832, -3120]),
+            stalled: false,
+            turn_distance: 24,
+        };
+        assert!(matches!(
+            run.evaluate_position(&leg, goal, goal, 80, sample).unwrap(),
+            Some(LegOutcome::Replan {
+                reason: ReplanReason::ServerCorrection,
+                ..
+            })
+        ));
+        assert_eq!(ReplanReason::PassageRejected.budget(), 10);
+        assert_eq!(ReplanReason::ActorBlocking.budget(), 5);
+    }
+
+    #[test]
     fn only_repeated_directed_failures_survive_city_target_changes() {
         let mut run = super::super::tests::flat_navigation();
         let nav = run.navigator.as_mut().unwrap();
@@ -944,34 +1259,347 @@ mod tests {
         assert!(run.next_seq().unwrap_err().starts_with("ERR-IG-025"));
     }
 
+    struct Snapshots(Cursor<Vec<u8>>, Vec<Vec<u8>>);
+
+    impl Read for Snapshots {
+        fn read(&mut self, data: &mut [u8]) -> io::Result<usize> {
+            self.0.read(data)
+        }
+    }
+
+    impl Write for Snapshots {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            if data[4..6] == 0x30u16.to_le_bytes() {
+                self.1.push(data[24..].to_vec());
+            } else {
+                assert_eq!(data[4..6], 0x52u16.to_le_bytes());
+            }
+            Ok(data.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    #[ignore = "Нужна локальная геодата Gludin"]
+    fn closed_clan_hall_of_0_2_51_returns_once_and_skips_the_blocked_entrance() {
+        replay_clan_hall(false, true);
+        replay_clan_hall(true, true);
+        replay_clan_hall(false, false);
+    }
+
+    fn hall_snapshot(start: Position, seq: u32) -> Vec<u8> {
+        let goal = ActorSummary {
+            position: [-84596, 152253, -3125],
+            ..actor(2, 2, 0)
+        };
+        let mut snapshot = 1u32.to_le_bytes().to_vec();
+        snapshot.extend([0; 8]);
+        snapshot.push(3);
+        snapshot.extend(1u32.to_le_bytes());
+        snapshot.extend(seq.to_le_bytes());
+        snapshot.push(1);
+        for entry in [
+            ActorSummary {
+                position: start,
+                ..actor(1, 1, 0)
+            },
+            goal,
+        ] {
+            snapshot.extend(entry.id.to_le_bytes());
+            snapshot.push(entry.kind);
+            snapshot.extend([0; 6]);
+            for v in entry.position {
+                snapshot.extend(v.to_le_bytes());
+            }
+            snapshot.extend([0; 28]);
+            if entry.id == 1 {
+                snapshot.extend(0u32.to_le_bytes());
+                snapshot.extend(1u16.to_le_bytes());
+            }
+        }
+        snapshot.extend([0; 2]);
+
+        snapshot
+    }
+
+    fn hall_movement(
+        replies: &mut Vec<u8>,
+        seq: u32,
+        origin: Position,
+        destination: Position,
+        tick: u64,
+        reports: &[(u64, Position)],
+    ) {
+        let mut ack = 1u32.to_le_bytes().to_vec();
+        ack.extend(seq.to_le_bytes());
+        ack.extend([0; 6]);
+        write_frame(replies, 0x31, seq, &ack).unwrap();
+        let mut event = |kind: u16, time: u64, fields: Vec<u8>| {
+            let mut data = 1u32.to_le_bytes().to_vec();
+            data.extend(seq.to_le_bytes());
+            data.extend(kind.to_le_bytes());
+            if kind == 8 {
+                data.extend(seq.to_le_bytes());
+            }
+            data.extend(1u32.to_le_bytes());
+            data.extend(1u32.to_le_bytes());
+            data.extend(time.to_le_bytes());
+            data.extend(fields);
+            write_frame(replies, 0x40, 0, &data).unwrap();
+        };
+        event(8, tick, vec![]);
+        let mut observed = vec![1];
+        for v in destination.into_iter().chain(origin) {
+            observed.extend(v.to_le_bytes());
+        }
+        event(9, tick, observed);
+        for &(time, point) in reports {
+            let fields = point
+                .into_iter()
+                .chain([0])
+                .flat_map(i32::to_le_bytes)
+                .collect();
+            event(10, time, fields);
+        }
+
+        write_frame(replies, 0x53, seq + 1, &hall_snapshot(origin, seq)).unwrap();
+    }
+
+    #[test]
+    #[ignore = "Нужна локальная геодата Gludin"]
+    fn blocked_exit_of_0_2_52_keeps_the_room_sectors() {
+        let start = [-84008, 152024, -3120];
+        let outside = [-84008, 151784, -3112];
+        let mut run = super::super::tests::flat_navigation();
+        let mut nav = Navigator::new(std::env::var("EIDOLON_GEODATA_SAMPLE").unwrap());
+        let sectors = nav.city_sectors(start, GLUDIN).unwrap();
+        run.city = Some(Survey::new(GLUDIN, sectors.clone()));
+        run.navigator = Some(nav);
+        let mut replies = Vec::new();
+        write_frame(&mut replies, 0x53, 6, &hall_snapshot(start, 1)).unwrap();
+        hall_movement(
+            &mut replies,
+            7,
+            start,
+            outside,
+            1000,
+            &[(1100, start), (2800, start)],
+        );
+        let mut stream = Snapshots(Cursor::new(replies), Vec::new());
+        let mut log = Vec::new();
+        assert!(
+            !leave_initial_room(&mut run, &mut stream, start, &mut |event| {
+                log.push(event.to_owned());
+                Ok(())
+            })
+            .unwrap()
+        );
+        assert!(log
+            .iter()
+            .any(|line| line.starts_with("event=unstuck_assessment")
+                && line.contains("recommended=false")));
+        assert!(!log.iter().any(|line| line.contains("unstuck_required")));
+        assert_eq!(stream.1.len(), 1);
+        assert_eq!(run.city.unwrap().sectors, sectors);
+        assert!(run
+            .navigator
+            .unwrap()
+            .initial_exits(start)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn manual_recovery_needs_confirmed_exits_time_and_position() {
+        let start = [0, 0, 0];
+        let assess = |confirmed, ms, last| {
+            recovery_reason(confirmed, Duration::from_millis(ms), start, last)
+        };
+        assert_eq!(assess(true, 119999, Some(start)), "observation_short");
+        assert_eq!(assess(true, 120000, Some([48, 0, 0])), "isolated_start");
+        assert_eq!(assess(true, 120001, Some([49, 0, 0])), "away_from_start");
+        assert_eq!(assess(false, 120001, Some(start)), "exit_not_confirmed");
+        assert_eq!(assess(true, 120001, None), "position_unknown");
+    }
+
+    #[test]
+    #[ignore = "Нужна локальная геодата Gludin"]
+    fn isolated_start_of_0_2_52_rebuilds_only_after_confirmed_exit() {
+        let start = [-84008, 152024, -3120];
+        let outside = [-84008, 151784, -3112];
+        let mut run = super::super::tests::flat_navigation();
+        let mut nav = Navigator::new(std::env::var("EIDOLON_GEODATA_SAMPLE").unwrap());
+        let sectors = nav.city_sectors(start, GLUDIN).unwrap();
+        assert_eq!(sectors.len(), 4);
+        let exits = nav.initial_exits(start).unwrap();
+        assert_eq!(exits.len(), 1);
+        assert_eq!(exits[0].end, outside);
+        run.city = Some(Survey::new(GLUDIN, sectors));
+        run.navigator = Some(nav);
+        let mut replies = Vec::new();
+        write_frame(&mut replies, 0x53, 6, &hall_snapshot(start, 1)).unwrap();
+        hall_movement(
+            &mut replies,
+            7,
+            start,
+            outside,
+            1000,
+            &[(2400, [-84008, 151790, -3129])],
+        );
+        let mut stream = Snapshots(Cursor::new(replies), Vec::new());
+        assert!(
+            leave_initial_room(&mut run, &mut stream, start, &mut |event| {
+                println!("{event}");
+                Ok(())
+            })
+            .unwrap()
+        );
+        assert_eq!(stream.1.len(), 1);
+        assert_eq!(run.city.unwrap().sectors.len(), 148);
+        assert!(run
+            .navigator
+            .unwrap()
+            .initial_exits(outside)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    #[ignore = "Нужна локальная геодата Gludin"]
+    fn closed_door_of_0_2_52_tolerates_sideways_drift() {
+        replay_door(
+            &[
+                (225888843, [-84009, 151869, -3129]),
+                (225894968, [-84008, 151869, -3129]),
+            ],
+            false,
+            true,
+        );
+    }
+
+    fn replay_clan_hall(left_corridor: bool, returned: bool) {
+        let first = if left_corridor {
+            [-84048, 151811, -3129]
+        } else {
+            [-84011, 151811, -3129]
+        };
+        let stopped = [-84008, 151869, -3129];
+        replay_door(
+            &[
+                (224372437, first),
+                (224373640, stopped),
+                (224379343, stopped),
+            ],
+            left_corridor,
+            returned,
+        );
+    }
+
+    fn replay_door(reports: &[(u64, Position)], left_corridor: bool, returned: bool) {
+        let start = [-84011, 151778, -3129];
+        let stopped = [-84008, 151869, -3129];
+        let end = [-84008, 152024, -3112];
+        let goal = ActorSummary {
+            position: [-84596, 152253, -3125],
+            ..actor(2, 2, 0)
+        };
+        let mut run = super::super::tests::flat_navigation();
+        let mut nav = Navigator::new(std::env::var("EIDOLON_GEODATA_SAMPLE").unwrap());
+        let sectors = nav.city_sectors([-84184, 150824, -3120], GLUDIN).unwrap();
+        let Route::Found(points) = nav
+            .route_with_passages(start, goal.position, 80, &mut |_| Ok(()))
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(points[0], end);
+        assert!(!nav.can_walk(stopped, start).unwrap());
+        run.city = Some(Survey::new(GLUDIN, sectors));
+        run.navigator = Some(nav);
+        let mut replies = Vec::new();
+        hall_movement(&mut replies, 6, start, end, reports[0].0 - 100, reports);
+        if !left_corridor {
+            let actual = if returned {
+                [-84010, 151786, -3129]
+            } else {
+                stopped
+            };
+            let tick = reports.last().unwrap().0 + 100;
+            hall_movement(
+                &mut replies,
+                8,
+                stopped,
+                start,
+                tick,
+                &[(tick + 500, actual)],
+            );
+        }
+        let mut stream = Snapshots(Cursor::new(replies), Vec::new());
+        let mut events = Vec::new();
+        let result = run.navigate(
+            &mut stream,
+            start,
+            Candidate {
+                actor: goal,
+                preview: Some(points),
+            },
+            80,
+            PositionSource::Client,
+            &mut |event| {
+                events.push(event.to_owned());
+                Ok(())
+            },
+        );
+        if left_corridor || !returned {
+            assert!(result.is_err());
+            assert_eq!(stream.1.len(), if left_corridor { 1 } else { 2 });
+            assert!(!events
+                .iter()
+                .any(|line| line.starts_with("event=passage_rejected")
+                    || line.starts_with("event=passage_return_confirmed")));
+            if left_corridor {
+                assert!(events
+                    .iter()
+                    .any(|line| line.starts_with("event=passage_return_blocked")));
+            }
+            return;
+        }
+        assert!(
+            matches!(&result, Err(error) if error.starts_with("ERR-IG-035:")),
+            "{result:?} {events:?}"
+        );
+        assert_eq!(stream.1.len(), 2);
+        assert_eq!(run.route_position, Some([-84010, 151786, -3129]));
+        for name in ["event=passage_return_confirmed", "event=passage_rejected"] {
+            assert_eq!(
+                events.iter().filter(|line| line.starts_with(name)).count(),
+                1
+            );
+        }
+        let nav = run.navigator.as_mut().unwrap();
+        nav.reset_obstacles();
+        // Новый подход может проверить единственный выход даже до истечения TTL.
+        let mut retried = false;
+        assert!(matches!(
+            nav.route_with_passages(start, goal.position, 80, &mut |line| {
+                retried |= line == "event=route_cache_retry";
+                Ok(())
+            })
+            .unwrap(),
+            Route::Found(_)
+        ));
+        assert!(retried);
+        assert!(matches!(
+            nav.route(start, [-84760, 151665, -3129], 80).unwrap(),
+            Route::Found(_)
+        ));
+    }
+
     #[test]
     fn disappearing_npc_does_not_cancel_player_visit_or_trigger_an_action() {
-        use crate::ig_api::protocol::write_frame;
-        use std::io::{self, Cursor};
-
-        struct Snapshots(Cursor<Vec<u8>>, Vec<Vec<u8>>);
-
-        impl Read for Snapshots {
-            fn read(&mut self, data: &mut [u8]) -> io::Result<usize> {
-                self.0.read(data)
-            }
-        }
-
-        impl Write for Snapshots {
-            fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-                if data[4..6] == 0x30u16.to_le_bytes() {
-                    self.1.push(data[24..].to_vec());
-                } else {
-                    assert_eq!(data[4..6], 0x52u16.to_le_bytes());
-                }
-                Ok(data.len())
-            }
-
-            fn flush(&mut self) -> io::Result<()> {
-                Ok(())
-            }
-        }
-
         // Один проходимый блок в центре города, остальные выше на 3120 единиц.
         let root =
             crate::run_log::create_run_directory(&std::env::temp_dir(), "city-visit").unwrap();

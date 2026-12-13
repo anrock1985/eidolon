@@ -174,6 +174,7 @@ fn login_configured(
             server_id: settings.server_id,
             character: settings.character.to_owned(),
             actions: settings.actions,
+            directory: directory.to_owned(),
         }),
         protocol::launch_payload(
             settings.game_path,

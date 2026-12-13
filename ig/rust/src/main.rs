@@ -7,6 +7,11 @@ mod client_path;
 #[cfg(all(windows, not(feature = "standalone")))]
 mod credential_store;
 #[cfg(not(feature = "standalone"))]
+#[cfg_attr(not(any(test, windows)), allow(dead_code))]
+mod doors;
+#[cfg(not(feature = "standalone"))]
+mod geodata;
+#[cfg(not(feature = "standalone"))]
 mod ig_api;
 mod interlude;
 #[cfg(not(feature = "standalone"))]
@@ -27,6 +32,11 @@ use std::fs::File;
 use std::io::{self, BufReader};
 use std::path::Path;
 use std::time::Instant;
+
+// Cargo объединяет зависимости двух вариантов одного бинарного файла.
+// В автономном меню модули клиента и подготовки карт отключены.
+#[cfg(feature = "standalone")]
+use {crc32fast as _, rusqlite as _, zstd as _};
 
 fn main() {
     let entry = Instant::now();

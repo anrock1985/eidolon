@@ -4,6 +4,9 @@ use std::io::{Read, Write};
 const MAGIC: u16 = 0x2502;
 const VERSION: u16 = 2;
 const ABI: u16 = 1;
+pub(super) const AGENT_CAP_DOORS: u32 = 0x0400;
+pub(super) const DOOR_EVENT: u16 = 0x0058;
+const CLIENT_FLAG_DOOR_EVENTS: u32 = 1;
 const HELLO: u16 = 0x0001;
 const HELLO_ACK: u16 = 0x0002;
 pub(super) const ERROR: u16 = 0x000f;
@@ -58,6 +61,7 @@ pub(super) fn write_frame(
 
 pub(super) fn handshake(
     stream: &mut (impl Read + Write),
+    doors: bool,
     mut record: impl FnMut(&str) -> Result<(), String>,
 ) -> Result<HelloAck, String> {
     record(&format!(
@@ -66,6 +70,9 @@ pub(super) fn handshake(
     let mut payload = [0; 8];
     payload[0..2].copy_from_slice(&VERSION.to_le_bytes());
     payload[2..4].copy_from_slice(&ABI.to_le_bytes());
+    if doors {
+        payload[4..].copy_from_slice(&CLIENT_FLAG_DOOR_EVENTS.to_le_bytes());
+    }
     write_frame(stream, HELLO, HELLO_SEQ, &payload)?;
     record("event=hello_sent seq=1")?;
 
@@ -78,6 +85,7 @@ pub(super) fn handshake(
                 return Err(format!("ERR-IG-022: агент отклонил Hello, status={status}"));
             }
             (SESSION_EVENT, 0) => {}
+            (DOOR_EVENT, _) if doors => {}
             _ => return Err(INVALID_FRAME.into()),
         }
     };
@@ -188,6 +196,8 @@ pub(super) fn launch_and_login(
     let session = loop {
         let (kind, seq, payload) = read_frame(stream)?;
         match (kind, seq) {
+            // Первый QueryDoors заменит все состояния, полученные до входа.
+            (DOOR_EVENT, _) if agent.capabilities & AGENT_CAP_DOORS != 0 => {}
             (LAUNCH_ACK, LAUNCH_SEQ) => break parse_launch_ack(&payload)?,
             (ERROR, 0 | LAUNCH_SEQ) => return Err(launch_error(error_status(&payload)?)),
             (SESSION_EVENT, 0) => {
@@ -235,6 +245,7 @@ pub(super) fn launch_and_login(
                     }
                 }
             }
+            (DOOR_EVENT, _) if agent.capabilities & AGENT_CAP_DOORS != 0 => {}
             (ERROR, 0 | LAUNCH_SEQ) => return Err(launch_error(error_status(&payload)?)),
             _ => return Err(INVALID_FRAME.into()),
         }
@@ -416,7 +427,7 @@ mod tests {
     use std::time::Duration;
 
     fn hello(stream: &mut (impl Read + Write)) -> Result<HelloAck, String> {
-        handshake(stream, |_| Ok(()))
+        handshake(stream, false, |_| Ok(()))
     }
 
     fn launch_and_login(
@@ -424,7 +435,7 @@ mod tests {
         payload: Vec<u8>,
         mut record: impl FnMut(&str) -> Result<(), String>,
     ) -> Result<(HelloAck, Session), String> {
-        let agent = handshake(stream, &mut record)?;
+        let agent = handshake(stream, false, &mut record)?;
         super::launch_and_login(stream, agent, payload, true, record)
     }
 
@@ -496,6 +507,19 @@ mod tests {
             stream.outgoing,
             [2, 0x25, 2, 0, 1, 0, 0, 0, 1, 0, 0, 0, 8, 0, 0, 0, 2, 0, 1, 0, 0, 0, 0, 0,]
         );
+    }
+
+    #[test]
+    fn door_subscription_precedes_early_events() {
+        let mut input = ack(1, 0x7ff, 1);
+        input.extend(frame(0x58, 0, &[0; 21]));
+        input.extend(launch_ack());
+        input.extend(frame(0x58, 2, &[0; 21]));
+        input.extend(phase(7, 3));
+        let mut stream = FragmentedStream::new(input);
+        let agent = handshake(&mut stream, true, |_| Ok(())).unwrap();
+        assert_eq!(stream.outgoing, frame(1, 1, &[2, 0, 1, 0, 1, 0, 0, 0]));
+        super::launch_and_login(&mut stream, agent, Vec::new(), true, |_| Ok(())).unwrap();
     }
 
     #[test]
@@ -1482,7 +1506,7 @@ mod tests {
         let mut input = ack(1, 0x1ff, 1);
         input.extend(launch_ack());
         let mut stream = FragmentedStream::new(input);
-        let agent = handshake(&mut stream, |_| Ok(())).unwrap();
+        let agent = handshake(&mut stream, false, |_| Ok(())).unwrap();
         let request =
             launch_payload("l2.exe", Backend::EnginePacket, 1, "not used", None, "logs").unwrap();
 

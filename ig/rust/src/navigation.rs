@@ -1,7 +1,7 @@
 //! Поиск пути по локальной геодате L2J.
 //!
 //! Данные сервера недоступны, поэтому Eidolon читает локальную копию геодаты
-//! формата L2J (`XX_YY.l2j`), подготовленную заранее из поставки клиента.
+//! формата L2J из SQLite или файлов `XX_YY.l2j`.
 //! Модель повторяет загрузчик aCis: ячейка 16×16, блок 8×8, регион 256×256
 //! блоков, высота и маска направлений NSWE. Путь строится алгоритмом A* по
 //! допустимым переходам и сглаживается только прямыми, каждая точка которых
@@ -17,6 +17,12 @@ use std::path::{Path, PathBuf};
 #[path = "passages.rs"]
 mod passages;
 pub(crate) use passages::Passage;
+#[path = "route_memory.rs"]
+mod route_memory;
+#[path = "tiles.rs"]
+mod tiles;
+use route_memory::History;
+type Exit = (Node, (i32, i32));
 
 /// Начало системы координат геодаты. Совпадает с aCis: `World.WORLD_X_MIN`
 /// и `World.WORLD_Y_MIN` для диапазона тайлов 16..26 / 10..25.
@@ -115,15 +121,23 @@ impl CityBounds {
 pub(crate) struct Navigator {
     passages: passages::Cache,
     directory: PathBuf,
+    pub(crate) doors: crate::doors::Doors,
+    tiles: tiles::Cache,
+    pub(crate) database: Option<rusqlite::Connection>,
     // Для локального маршрута нужны обычно один регион и максимум три соседних.
     regions: Vec<((i32, i32), Option<Region>)>,
     blocked: Vec<(Node, (i32, i32))>,
-    previous_failures: HashSet<(Node, (i32, i32))>,
-    repeated_failures: HashSet<(Node, (i32, i32))>,
+    previous_failures: History<Exit, 32, 30>,
+    repeated_failures: History<Exit, 32, 180>,
+    routes: route_memory::Routes,
+    ignore_history: bool,
+    preferred_floor: Option<i32>,
+    pub(crate) dialog_goal: Option<Position>,
     #[cfg(any(windows, test))]
     sector_backups: std::collections::BTreeMap<Position, Position>,
     actors: Vec<Position>,
     approach_guard: Option<(Position, i32)>,
+    retreat_obstacle: Option<(Position, i32)>,
     bounds: Option<CityBounds>,
     // Ключи задают область возврата, значения — запас до края в шагах сетки.
     returnable: Option<HashMap<Node, u8>>,
@@ -134,14 +148,22 @@ impl Navigator {
         Self {
             passages: passages::Cache::default(),
             directory: directory.into(),
+            database: None,
+            doors: Default::default(),
+            tiles: Default::default(),
             regions: Vec::new(),
             blocked: Vec::new(),
-            previous_failures: HashSet::new(),
-            repeated_failures: HashSet::new(),
+            previous_failures: Default::default(),
+            repeated_failures: Default::default(),
+            routes: Default::default(),
+            ignore_history: false,
+            preferred_floor: None,
+            dialog_goal: None,
             #[cfg(any(windows, test))]
             sector_backups: Default::default(),
             actors: Vec::new(),
             approach_guard: None,
+            retreat_obstacle: None,
             bounds: None,
             returnable: None,
         }
@@ -172,6 +194,9 @@ impl Navigator {
             .ok_or("ERR-IG-034: нет стартового слоя города")?;
         self.bounds = Some(bounds);
         self.passages = passages::Cache::default();
+        self.routes = Default::default();
+        self.ignore_history = false;
+        self.retreat_obstacle = None;
         self.blocked.clear();
         self.previous_failures.clear();
         self.repeated_failures.clear();
@@ -262,11 +287,24 @@ impl Navigator {
                 }
             }
         }
+        let street: HashSet<_> = self
+            .returnable
+            .as_ref()
+            .unwrap()
+            .iter()
+            .filter(|(node, gap)| **gap != RETURN_ONLY && node.z.abs_diff(origin.z) <= 48)
+            .map(|(node, _)| (node.geo_x, node.geo_y))
+            .collect();
         for (&node, &gap) in self.returnable.as_ref().unwrap() {
             if gap == RETURN_ONLY {
                 continue;
             }
             let point = world_position(node);
+            // Не ставим обзорную точку под доступным полом стартового уровня.
+            // Это ограничение выбора района, по другим этажам всё ещё можно идти к NPC.
+            if node.z < origin.z - FLOOR_TOLERANCE && street.contains(&(node.geo_x, node.geo_y)) {
+                continue;
+            }
             if bounds.contains(point) {
                 let x = (point[0] - min_x) / SIDE;
                 let y = (point[1] - min_y) / SIDE;
@@ -332,6 +370,89 @@ impl Navigator {
         )
     }
 
+    pub(crate) fn excessive_detour(from: Position, to: Position, points: &[Position]) -> bool {
+        let direct = (distance_squared(from, to) as f64).sqrt();
+        passages::route_cost(from, points) > (direct * 4.0).max(1536.0)
+    }
+
+    // В некоторых ячейках NPC стоит у декорации. Подходим по настоящему
+    // полу до края модели, но успех здесь может подтвердить только диалог.
+    pub(crate) fn dialog_approach(
+        &mut self,
+        from: Position,
+        to: Position,
+        radius: u32,
+    ) -> Result<Route, String> {
+        let Some(center) = self.node_at(to)? else {
+            return Ok(Route::Unreachable);
+        };
+        if center.z.abs_diff(to[2]) <= MAX_CLIMB as u32 {
+            return Ok(Route::Unreachable);
+        }
+        let mut candidates = Vec::new();
+        for (dx, dy) in DIRECTIONS {
+            for steps in 2..=4 {
+                let x = center.geo_x + steps * dx;
+                let y = center.geo_y + steps * dy;
+                let Some(node) = self.node_at([world_x(x), world_y(y), to[2]])? else {
+                    continue;
+                };
+                let point = world_position(node);
+                if point[2].abs_diff(to[2]) <= 32
+                    && distance_squared(point, to) <= u128::from(radius).pow(2)
+                    && self
+                        .returnable
+                        .as_ref()
+                        .is_some_and(|map| map.get(&node).is_some_and(|&gap| gap != RETURN_ONLY))
+                    && self.actors_clear(point, point)
+                    && self.clear_to_model_edge(point, to)?
+                {
+                    candidates.push((distance_squared(from, point), point));
+                    break;
+                }
+            }
+        }
+        candidates.sort_unstable();
+        for (_, point) in candidates.into_iter().take(3) {
+            let route = self.route(from, point, 0)?;
+            if matches!(route, Route::Found(_)) {
+                self.dialog_goal = Some(to);
+                return Ok(route);
+            }
+            if route != Route::Unreachable {
+                return Ok(route);
+            }
+        }
+        Ok(Route::Unreachable)
+    }
+
+    pub(crate) fn can_request_dialog(
+        &mut self,
+        from: Position,
+        to: Position,
+    ) -> Result<bool, String> {
+        if self.dialog_goal != Some(to) || from[2].abs_diff(to[2]) > 40 {
+            return Ok(false);
+        }
+        self.clear_to_model_edge(from, to)
+    }
+
+    fn clear_to_model_edge(&mut self, from: Position, to: Position) -> Result<bool, String> {
+        if !self.doors.clear(from, to) {
+            return Ok(false);
+        }
+        // Проверяем путь до внешней зоны взаимодействия в три клетки.
+        let mut edge = from;
+        for (dx, dy) in line_steps(from, to) {
+            if distance_squared(edge, to) <= 48 * 48 {
+                break;
+            }
+            edge[0] += dx * CELL_SIZE;
+            edge[1] += dy * CELL_SIZE;
+        }
+        self.clear_to_target(from, edge)
+    }
+
     pub(crate) fn update_actors(&mut self, positions: impl Iterator<Item = Position>) {
         self.actors.clear();
         self.actors.extend(positions);
@@ -344,9 +465,18 @@ impl Navigator {
     }
 
     fn actors_clear_at(&self, from: Position, to: Position, clearance: i32) -> bool {
+        if !self.doors.clear(from, to) {
+            return false;
+        }
         if self
             .approach_guard
             .is_some_and(|(target, gap)| crosses_actor(from, to, target, gap))
+        {
+            return false;
+        }
+        if self
+            .retreat_obstacle
+            .is_some_and(|(point, gap)| crosses_actor(from, to, point, gap))
         {
             return false;
         }
@@ -642,7 +772,12 @@ impl Navigator {
             for region_y in min_y.div_euclid(REGION_CELLS) + TILE_Y_MIN
                 ..=max_y.div_euclid(REGION_CELLS) + TILE_Y_MIN
             {
-                if self.region_file(region_x, region_y)?.is_none() {
+                let covered = if let Some(db) = &self.database {
+                    self.tiles.has_region(db, region_x, region_y)?
+                } else {
+                    self.region_file(region_x, region_y)?.is_some()
+                };
+                if !covered {
                     return Ok(false);
                 }
             }
@@ -858,7 +993,12 @@ impl Navigator {
         let (dx, dy) = direction;
         let first = self.step(horizontal, 0, dy, unknown_area)?;
         let second = self.step(vertical, dx, 0, unknown_area)?;
-        Ok(first.filter(|next| Some(*next) == second))
+        Ok(first.filter(|next| {
+            Some(*next) == second
+                && self
+                    .doors
+                    .clear(world_position(node), world_position(*next))
+        }))
     }
 
     /// Переход в соседнюю ячейку. Для диагонали нужны оба ортогональных
@@ -904,7 +1044,16 @@ impl Navigator {
             CellState::Surface(surface)
                 if surface.height - node.z < MAX_CLIMB && node.z - surface.height <= MAX_DROP =>
             {
+                if self
+                    .preferred_floor
+                    .is_some_and(|floor| surface.height < floor)
+                {
+                    return Ok(None);
+                }
                 let next = Node::new(next_x, next_y, surface);
+                if !self.doors.clear(world_position(node), world_position(next)) {
+                    return Ok(None);
+                }
                 if self.returnable.as_ref().is_some_and(|nodes| {
                     !nodes.contains_key(&next) && !self.passages.same_area(node, next)
                 }) {
@@ -927,6 +1076,9 @@ impl Navigator {
         to: Position,
         goal: Node,
     ) -> Result<bool, String> {
+        if !self.doors.clear(from, to) {
+            return Ok(false);
+        }
         let mut missing = false;
         for (dx, dy) in line_steps(from, to) {
             let Some(next) = self.step(current, dx, dy, &mut missing)? else {
@@ -1094,10 +1246,30 @@ impl Navigator {
         Ok(fallback)
     }
 
+    // После отхода обход соседней клеткой может привести к той же стене.
+    // Держим запрет только до смены цели и разрешаем удаляться от места отказа.
+    pub(crate) fn avoid_after_retreat(&mut self, position: Position) {
+        let gap = if self
+            .retreat_obstacle
+            .is_some_and(|(old, _)| distance_squared(old, position) <= 64 * 64)
+        {
+            64
+        } else {
+            ACTOR_CLEARANCE
+        };
+        self.retreat_obstacle = Some((position, gap));
+    }
+
     pub(crate) fn reset_obstacles(&mut self) {
+        self.dialog_goal = None;
+        self.passages.attempted.clear();
+        self.ignore_history = false;
+        self.previous_failures.expire();
+        self.repeated_failures.expire();
+        self.retreat_obstacle = None;
         self.approach_guard = None;
         // Только два независимых подхода с подтверждённым отказом закрепляют
-        // запрет направленного перехода на время текущего обхода города.
+        // временный запрет направленного перехода между целями.
         self.passages.planned.clear();
         let failures = std::mem::take(&mut self.blocked);
         if self.bounds.is_some() {
@@ -1117,7 +1289,7 @@ impl Navigator {
 
     fn exit_blocked(&self, node: Node, direction: (i32, i32)) -> bool {
         self.blocked.contains(&(node, direction))
-            || self.repeated_failures.contains(&(node, direction))
+            || (!self.ignore_history && self.repeated_failures.contains(&(node, direction)))
     }
 
     /// Исключаем только наблюдавшийся выход с этого слоя.
@@ -1209,6 +1381,9 @@ impl Navigator {
         }
         let region_x = geo_x / REGION_CELLS + TILE_X_MIN;
         let region_y = geo_y / REGION_CELLS + TILE_Y_MIN;
+        if let Some(db) = &self.database {
+            return self.tiles.get(db, geo_x, geo_y);
+        }
         self.region_file(region_x, region_y)
     }
 
@@ -1219,14 +1394,16 @@ impl Navigator {
         }
         let name = format!("{region_x}_{region_y}.l2j");
         let path = self.directory.join(&name);
-        let region = match fs::read(&path) {
-            Ok(bytes) => Some(parse_region(bytes, &name)?),
-            Err(error) if error.kind() == ErrorKind::NotFound => None,
-            Err(error) => {
-                return Err(format!(
-                    "ERR-IG-034: не удалось прочитать файл геодаты {}: {error}",
-                    path.display()
-                ))
+        let region = {
+            match fs::read(&path) {
+                Ok(bytes) => Some(parse_region(bytes, &name)?),
+                Err(error) if error.kind() == ErrorKind::NotFound => None,
+                Err(error) => {
+                    return Err(format!(
+                        "ERR-IG-034: не удалось прочитать файл геодаты {}: {error}",
+                        path.display()
+                    ))
+                }
             }
         };
         self.regions.push((key, region));
@@ -1285,6 +1462,7 @@ impl Surface {
 
 /// Узел пути. Маска направления уже относится к выбранному слою.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(test, derive(Debug))]
 struct Node {
     geo_x: i32,
     geo_y: i32,
@@ -1321,9 +1499,15 @@ struct Region {
 
 impl Region {
     fn surface(&self, geo_x: i32, geo_y: i32, z: i32, level: Level) -> Option<Surface> {
-        let local_x = geo_x % REGION_CELLS;
-        let local_y = geo_y % REGION_CELLS;
-        let block = &self.blocks[(local_x / BLOCK_CELLS as i32) as usize * BLOCKS_PER_REGION
+        let stride = if self.blocks.len() == REGION_BLOCKS {
+            BLOCKS_PER_REGION
+        } else {
+            32
+        };
+        let side = (stride * BLOCK_CELLS) as i32;
+        let local_x = geo_x % side;
+        let local_y = geo_y % side;
+        let block = &self.blocks[(local_x / BLOCK_CELLS as i32) as usize * stride
             + (local_y / BLOCK_CELLS as i32) as usize];
         let cell = (local_x % BLOCK_CELLS as i32) as usize * BLOCK_CELLS
             + (local_y % BLOCK_CELLS as i32) as usize;
@@ -1523,6 +1707,10 @@ fn line_steps(from: Position, to: Position) -> impl Iterator<Item = (i32, i32)> 
         Some((if step_x { dx } else { 0 }, if step_y { dy } else { 0 }))
     })
 }
+
+#[cfg(test)]
+#[path = "hierarchy.rs"]
+mod hierarchy;
 
 #[path = "navigation_tests.rs"]
 #[cfg(test)]

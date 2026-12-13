@@ -26,6 +26,7 @@
 | Модель Go | [`ig/go/world`](ig/go/world/INVARIANTS.md) |
 | Сборка и запуск Rust | [`ig/rust`](ig/rust/INVARIANTS.md) |
 | Сценарии, навигация и журналы | [`ig/rust/src`](ig/rust/src/INVARIANTS.md) |
+| Генерация и хранение геодаты | [`ig/rust/src/geodata`](ig/rust/src/geodata/INVARIANTS.md) |
 | Потребитель агента | [`ig/rust/src/ig_api`](ig/rust/src/ig_api/INVARIANTS.md) |
 | Схемы компонентов | [`docs/plans/component-interaction`](docs/plans/01-03-component-interaction/INVARIANTS.md) |
 | Схемы пакетного IG | [`docs/plans/ig-interlude`](docs/plans/02-01-ig-interlude/INVARIANTS.md) |
