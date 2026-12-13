@@ -4,7 +4,7 @@ digraph Architecture {
     edge [fontname="Arial" fontsize=12 fontcolor="#3C5368" color="#597187" penwidth=1.25 arrowsize=0.72]
 
     target [label="Ближайшая допустимая цель\nСверить выбор в снимке" fillcolor="#E6F0FF" color="#4273AD"]
-    one [label="Одна цель · радиус 80\nПункт 3 напрямую\nПункт 5 по геодате" fillcolor="#E6F0FF" color="#4273AD"]
+    one [label="Одна цель · радиус 80\nПункт 3 напрямую\nПункт 5 по геодате, поворот по\nпозиции сервера или отчёту клиента" fillcolor="#E6F0FF" color="#4273AD"]
     multi [label="Маршрут · пункт 7\nТри разные цели, радиус 30" fillcolor="#E6F0FF" color="#4273AD"]
     server [label="Новая позиция своего объекта\nиз серверного события" fillcolor="#DDF5EE" color="#258572"]
     client [label="Путь по локальной геодате\nСвежий отчёт клиента об отрезке" fillcolor="#DDF5EE" color="#258572"]
@@ -14,7 +14,7 @@ digraph Architecture {
 
     target -> one [label=" одна цель "]
     target -> multi [label=" цель вне радиуса "]
-    one -> server [label=" если требовался шаг "]
+    one -> server [label=" финиш после движения "]
     multi -> client [label=" путь найден "]
     server -> distance [label=" координаты сервера "]
     client -> distance [label=" координаты клиента "]

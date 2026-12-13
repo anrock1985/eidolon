@@ -144,6 +144,37 @@ enum PositionSource {
     Client,
 }
 
+const CLIENT_REPORT: &str = "ClientPositionReported";
+
+struct Candidate {
+    actor: ActorSummary,
+    preview: Option<Vec<Position>>,
+}
+
+fn obstacles(world: &WorldSnapshot, target_id: u32) -> impl Iterator<Item = Position> + '_ {
+    world
+        .actors
+        .iter()
+        .filter(move |actor| actor.id != 0 && actor.id != world.own.id && actor.id != target_id)
+        .filter(|actor| !actor.dead && matches!(actor.kind, 1 | 2))
+        .map(|actor| actor.position)
+}
+
+impl Candidate {
+    fn confirm(&mut self, before: &WorldSnapshot, after: &WorldSnapshot) -> Result<(), String> {
+        let current = current_target(after, self.actor.id)?;
+        // Сам выбор меняет ревизию. Сверяем входы расчёта, а не номер снимка.
+        if before.own.position != after.own.position
+            || self.actor.position != current.position
+            || !obstacles(before, current.id).eq(obstacles(after, current.id))
+        {
+            self.preview = None;
+        }
+        self.actor = current;
+        Ok(())
+    }
+}
+
 struct RouteLeg {
     origin: Position,
     waypoint: Position,
@@ -190,7 +221,7 @@ enum LegOutcome {
 struct Progress {
     best_distance: u128,
     last_progress: Instant,
-    last_report: Option<(u64, Position)>,
+    last_report: Option<Position>,
 }
 
 impl Progress {
@@ -202,23 +233,13 @@ impl Progress {
         }
     }
 
-    fn observe(
-        &mut self,
-        stamp: u64,
-        position: Position,
-        waypoint: Position,
-        now: Instant,
-    ) -> bool {
-        if self.last_report == Some((stamp, position)) {
-            return false;
-        }
+    fn observe(&mut self, position: Position, waypoint: Position, now: Instant) {
         let distance = distance_squared(position, waypoint);
         if self.last_report.is_none() || distance < self.best_distance {
             self.last_progress = now;
             self.best_distance = self.best_distance.min(distance);
         }
-        self.last_report = Some((stamp, position));
-        true
+        self.last_report = Some(position);
     }
 }
 
@@ -293,6 +314,43 @@ fn read_position(payload: &mut &[u8]) -> Result<Position, String> {
 }
 
 impl MovementObservation {
+    fn for_leg(revision: u32, command_id: u32, leg: &RouteLeg, mapped: bool) -> Self {
+        let mut observation = Self::new(revision);
+        if mapped || leg.source == PositionSource::Client {
+            observation.client = Some(ClientMovement {
+                command_id,
+                origin: leg.origin,
+                destination: leg.waypoint,
+                requested_tick: None,
+                observed_tick: None,
+                report: None,
+            });
+        }
+        observation
+    }
+
+    // Ревизия сервера и время клиента принадлежат разным шкалам. Сравниваем
+    // каждый источник только с его прошлым значением, включая отчёты до ACK.
+    fn fresh_sample(
+        &self,
+        previous: Option<Self>,
+        source: PositionSource,
+    ) -> Option<(&'static str, Position)> {
+        if source == PositionSource::Server {
+            if let Some((name, position)) = self.actual {
+                if previous.is_none_or(|old| {
+                    old.latest_revision != self.latest_revision || old.actual != self.actual
+                }) {
+                    return Some((name, position));
+                }
+            }
+        }
+        let (tick, position) = self.client?.report?;
+        let last = previous.and_then(|old| old.client?.report);
+        last.is_none_or(|(old_tick, _)| tick > old_tick)
+            .then_some((CLIENT_REPORT, position))
+    }
+
     fn new(revision: u32) -> Self {
         Self {
             before_command: revision,
@@ -337,6 +395,7 @@ struct ActionRun {
     next_seq: u32,
     deadline: Instant,
     route_position: Option<Position>,
+    client_origin: bool,
     navigator: Option<Navigator>,
 }
 
@@ -359,6 +418,7 @@ impl ActionRun {
             next_seq: 6,
             deadline: Instant::now() + ACTION_TIMEOUT,
             route_position: None,
+            client_origin: false,
             navigator,
         })
     }
@@ -377,7 +437,7 @@ impl ActionRun {
         radius: u32,
         visited: Option<&[u32]>,
         record: &mut impl FnMut(&str) -> Result<(), String>,
-    ) -> Result<Option<ActorSummary>, String> {
+    ) -> Result<Option<Candidate>, String> {
         let origin = self.route_position.unwrap_or(world.own.position);
         let limit = self.distance_limit();
         let mut candidates = Vec::new();
@@ -404,7 +464,10 @@ impl ActionRun {
             return Ok(candidates
                 .into_iter()
                 .min_by_key(key)
-                .map(|(_, actor)| actor));
+                .map(|(_, actor)| Candidate {
+                    actor,
+                    preview: None,
+                }));
         }
 
         candidates.sort_unstable_by_key(key);
@@ -419,14 +482,12 @@ impl ActionRun {
             if Instant::now() >= self.deadline {
                 return Err(TIMEOUT.into());
             }
-            // Проверяем до TargetSelect. После подтверждения выбора позиции
-            // могут измениться, поэтому исполнять этот пробный путь нельзя.
             self.update_actors(world, actor.id);
-            if self
-                .search_route(origin, actor, radius, 0, record)?
-                .is_some()
-            {
-                return Ok(Some(actor));
+            if let Some(points) = self.search_route(origin, actor, radius, 0, record)? {
+                return Ok(Some(Candidate {
+                    actor,
+                    preview: Some(points),
+                }));
             }
             skipped += 1;
             record(&format!(
@@ -450,19 +511,21 @@ impl ActionRun {
         mut record: impl FnMut(&str) -> Result<(), String>,
     ) -> Result<u32, String> {
         self.deadline = Instant::now() + ACTION_TIMEOUT;
+        self.client_origin = false;
         let radius_squared = u128::from(radius).pow(2);
         if let Some(navigator) = self.navigator.as_mut() {
             navigator.reset_obstacles();
         }
         // Даём сцене короткое время на первичное появление объектов после InGame.
         thread::sleep(POLL_INTERVAL);
-        let (world, target) = loop {
+        let (world, mut candidate) = loop {
             let world = self.snapshot(stream, &mut Evidence::Idle)?;
             if let Some(target) = self.nearest_reachable(&world, radius, visited, &mut record)? {
                 break (world, target);
             }
             thread::sleep(POLL_INTERVAL);
         };
+        let target = candidate.actor;
         let squared = distance_squared(
             self.route_position.unwrap_or(world.own.position),
             target.position,
@@ -476,19 +539,23 @@ impl ActionRun {
             self.command(stream, 6, &target.id.to_le_bytes(), &mut Evidence::Idle)?;
         }
 
-        let (selected, target) = loop {
+        let selected = loop {
             let snapshot = self.snapshot(stream, &mut Evidence::Idle)?;
-            let actor = current_target(&snapshot, target.id)?;
             if snapshot.target_id == target.id {
-                break (snapshot, actor);
+                candidate.confirm(&world, &snapshot)?;
+                break snapshot;
             }
+            current_target(&snapshot, target.id)?;
             thread::sleep(POLL_INTERVAL);
         };
+        let target = candidate.actor;
         record(&format!("event=target_confirmed id={}", target.id))?;
         let origin = self.route_position.unwrap_or(selected.own.position);
         let destination = target.position;
         let squared = distance_squared(origin, destination);
-        self.update_actors(&selected, target.id);
+        if candidate.preview.is_none() {
+            self.update_actors(&selected, target.id);
+        }
         if squared <= radius_squared && self.clear_to_target(origin, destination)? {
             if visited.is_some() {
                 return Err("ERR-IG-022: цель оказалась в радиусе до команды движения".into());
@@ -506,21 +573,12 @@ impl ActionRun {
         } else {
             PositionSource::Server
         };
-        self.navigate(stream, origin, target, radius, source, &mut record)
+        self.navigate(stream, origin, candidate, radius, source, &mut record)
     }
 
     fn update_actors(&mut self, snapshot: &WorldSnapshot, target_id: u32) {
         if let Some(navigator) = &mut self.navigator {
-            navigator.update_actors(
-                snapshot
-                    .actors
-                    .iter()
-                    .filter(|actor| {
-                        actor.id != 0 && actor.id != self.own_id && actor.id != target_id
-                    })
-                    .filter(|actor| !actor.dead && matches!(actor.kind, 1 | 2))
-                    .map(|actor| actor.position),
-            );
+            navigator.update_actors(obstacles(snapshot, target_id));
         }
     }
 
@@ -574,9 +632,19 @@ impl ActionRun {
         target: ActorSummary,
         radius: u32,
         attempt: u32,
+        preview: Option<Vec<Position>>,
         record: &mut impl FnMut(&str) -> Result<(), String>,
     ) -> Result<Vec<Position>, String> {
-        let Some(waypoints) = self.search_route(position, target, radius, attempt, record)? else {
+        let route = if preview.is_some() {
+            record(&format!(
+                "event=route_reused target_id={} attempt={attempt} origin={position:?}",
+                target.id
+            ))?;
+            preview
+        } else {
+            self.search_route(position, target, radius, attempt, record)?
+        };
+        let Some(waypoints) = route else {
             return Err(format!(
                 "ERR-IG-035: путь к цели {} не найден с учётом геодаты и занятых участков",
                 target.id
@@ -597,7 +665,7 @@ impl ActionRun {
         &mut self,
         stream: &mut (impl Read + Write),
         origin: Position,
-        mut target: ActorSummary,
+        candidate: Candidate,
         radius: u32,
         source: PositionSource,
         record: &mut impl FnMut(&str) -> Result<(), String>,
@@ -606,8 +674,11 @@ impl ActionRun {
             self.deadline = Instant::now() + NAVIGATION_TIMEOUT;
         }
         let mut position = origin;
+        let mut target = candidate.actor;
+        let mut preview = candidate.preview;
         'plan: for attempt in 1..=MAX_REPLANS + 1 {
-            let waypoints = self.plan_route(position, target, radius, attempt, record)?;
+            let waypoints =
+                self.plan_route(position, target, radius, attempt, preview.take(), record)?;
             for (index, &waypoint) in waypoints.iter().enumerate() {
                 let leg = RouteLeg {
                     origin: position,
@@ -682,33 +753,38 @@ impl ActionRun {
         target_id: u32,
         record: &mut impl FnMut(&str) -> Result<(), String>,
     ) -> Result<Evidence, String> {
-        let mut observation = MovementObservation::new(self.oldest_revision);
+        let observation = MovementObservation::for_leg(
+            self.oldest_revision,
+            self.next_seq,
+            leg,
+            self.navigator.is_some(),
+        );
         let mut movement = Vec::with_capacity(24);
-        let (kind, ack) = match leg.source {
+        let explicit_origin = leg.source == PositionSource::Client || self.client_origin;
+        let kind = if explicit_origin {
+            // Снимок мира не обновляется по отчётам клиента. После такого
+            // поворота передаём фактическое начало следующего отрезка сами.
+            for coordinate in leg.origin {
+                movement.extend(coordinate.to_le_bytes());
+            }
+            24
+        } else {
+            1
+        };
+        let ack = match leg.source {
             PositionSource::Server => {
                 record(&format!(
-                    "event=move_requested target_id={target_id} origin={:?} destination={:?}",
+                    "event=move_requested target_id={target_id} origin={:?} destination={:?} explicit_origin={explicit_origin}",
                     leg.origin, leg.waypoint
                 ))?;
-                (1, "move_ack")
+                "move_ack"
             }
             PositionSource::Client => {
                 record(&format!(
                     "event=route_leg_requested target_id={target_id} origin={:?} waypoint={:?} final={}",
                     leg.origin, leg.waypoint, leg.next.is_none()
                 ))?;
-                observation.client = Some(ClientMovement {
-                    command_id: self.next_seq,
-                    origin: leg.origin,
-                    destination: leg.waypoint,
-                    requested_tick: None,
-                    observed_tick: None,
-                    report: None,
-                });
-                for coordinate in leg.origin {
-                    movement.extend(coordinate.to_le_bytes());
-                }
-                (24, "route_leg_ack")
+                "route_leg_ack"
             }
         };
         for coordinate in leg.waypoint {
@@ -731,7 +807,7 @@ impl ActionRun {
         let mut evidence = self.start_leg(stream, leg, target.id, record)?;
         let started = Instant::now();
         let mut progress = Progress::new(leg, started);
-        let mut previous = None;
+        let mut previous: Option<(Position, MovementObservation)> = None;
         let mut zero_since = None;
         let timeout = leg_timeout(leg.origin, leg.waypoint);
         loop {
@@ -744,6 +820,7 @@ impl ActionRun {
                 return Err("ERR-IG-022: цель сменилась во время подхода".into());
             }
             let state = (snapshot.own.position, observation);
+            let sample = observation.fresh_sample(previous.map(|(_, old)| old), leg.source);
             if previous != Some(state) {
                 record(&format!(
                     "event=movement_observation snapshot_position={:?} destination={:?} actual={:?} stale={} revision={} client={:?}",
@@ -762,37 +839,27 @@ impl ActionRun {
                 zero_since = None;
             }
 
-            let sample = match observation.client {
-                Some(client) => client
-                    .report
-                    .map(|(tick, position)| (tick, "ClientPositionReported", position)),
-                None => observation.actual.map(|(source, position)| {
-                    (u64::from(observation.latest_revision), source, position)
-                }),
-            };
-            if let Some((stamp, source, position)) = sample {
-                if progress.observe(stamp, position, leg.waypoint, now) {
-                    self.update_actors(&snapshot, target.id);
-                    let report = LegSample {
-                        position,
-                        source,
-                        destination: observation.destination,
-                        stalled: now.duration_since(progress.last_progress) >= LEG_STALL,
-                    };
-                    if let Some(outcome) =
-                        self.evaluate_position(leg, target, actor, radius, report)?
-                    {
-                        if matches!(outcome, LegOutcome::Turn(_) | LegOutcome::Arrived(..)) {
-                            record(&format!("event=route_leg_confirmed target_id={} position={position:?} source={source}", target.id))?;
-                        }
-                        return Ok(outcome);
+            if let Some((source, position)) = sample {
+                progress.observe(position, leg.waypoint, now);
+                self.update_actors(&snapshot, target.id);
+                let report = LegSample {
+                    position,
+                    source,
+                    destination: observation.destination,
+                    stalled: now.duration_since(progress.last_progress) >= LEG_STALL,
+                };
+                if let Some(outcome) = self.evaluate_position(leg, target, actor, radius, report)? {
+                    self.client_origin = source == CLIENT_REPORT;
+                    if matches!(outcome, LegOutcome::Turn(_) | LegOutcome::Arrived(..)) {
+                        record(&format!("event=route_leg_confirmed target_id={} position={position:?} source={source}", target.id))?;
                     }
+                    return Ok(outcome);
                 }
             }
             if zero_since.is_some_and(|since| since.elapsed() >= LEG_START_TIMEOUT)
                 && progress
                     .last_report
-                    .is_none_or(|(_, position)| position == leg.origin)
+                    .is_none_or(|position| position == leg.origin)
             {
                 return Err(format!("ERR-IG-025: сервер вернул исходную точку {:?} вместо {:?}, смещение не подтверждено", leg.origin, leg.waypoint));
             }
@@ -829,6 +896,11 @@ impl ActionRun {
         }
         let in_range = distance_squared(position, actor.position) <= u128::from(radius).pow(2);
         if in_range && self.clear_to_target(position, actor.position)? {
+            if leg.source == PositionSource::Server && source == CLIENT_REPORT {
+                // Пока сервер не подтвердил финиш, ожидание в радиусе
+                // не является ни успехом, ни застреванием.
+                return Ok(None);
+            }
             if position != leg.origin {
                 return Ok(Some(LegOutcome::Arrived(position, source, actor.position)));
             }
@@ -1100,8 +1172,147 @@ mod tests {
             next_seq: 6,
             deadline: Instant::now() + ACTION_TIMEOUT,
             route_position: None,
+            client_origin: false,
             navigator: Some(navigator),
         }
+    }
+
+    #[test]
+    fn mapped_progress_replays_the_first_leg_of_0_2_38() {
+        let leg = RouteLeg {
+            origin: [-84984, 150760, -3104],
+            waypoint: [-84984, 149736, -3104],
+            next: None,
+            source: PositionSource::Server,
+        };
+        let mut observation = MovementObservation::for_leg(113, 10, &leg, true);
+        assert!(MovementObservation::for_leg(113, 10, &leg, false)
+            .client
+            .is_none());
+        let client = observation.client.as_mut().unwrap();
+        client.observe(8, 201544875, &[]).unwrap();
+        let mut observed = vec![1];
+        for coordinate in leg.waypoint.into_iter().chain(leg.origin) {
+            observed.extend(coordinate.to_le_bytes());
+        }
+        client.observe(9, 201544890, &observed).unwrap();
+        observation.destination = Some([-84984, 149736, -3120]);
+        let started = Instant::now();
+        let mut progress = Progress::new(&leg, started);
+        for (tick, y, z) in [
+            (201544890, 149736, -3104),
+            (201545062, 150759, -3106),
+            (201546265, 150561, -3117),
+            (201547468, 150339, -3119),
+            (201548671, 150115, -3120),
+            (201549875, 149892, -3120),
+        ] {
+            let previous = observation;
+            let position: Position = [-84984, y, z];
+            let mut payload = Vec::new();
+            for value in position.into_iter().chain([0]) {
+                payload.extend(value.to_le_bytes());
+            }
+            observation
+                .client
+                .as_mut()
+                .unwrap()
+                .observe(10, tick, &payload)
+                .unwrap();
+            let sample = observation.fresh_sample(Some(previous), leg.source);
+            if tick == 201544890 {
+                // Отчёт с отметкой самой отправки не доказывает продвижение.
+                assert!(sample.is_none());
+                continue;
+            }
+            assert_eq!(sample, Some((CLIENT_REPORT, position)));
+            assert!(observation
+                .fresh_sample(Some(observation), leg.source)
+                .is_none());
+            progress.observe(
+                position,
+                leg.waypoint,
+                started + Duration::from_millis(tick - 201544875),
+            );
+        }
+        assert_eq!(progress.last_report, Some([-84984, 149892, -3120]));
+        assert_eq!(progress.last_progress, started + LEG_START_TIMEOUT);
+        assert!(leg_timeout(leg.origin, leg.waypoint) > LEG_START_TIMEOUT);
+        let previous = observation;
+        observation.actual = Some(("Stopped", leg.waypoint));
+        assert_eq!(
+            observation.fresh_sample(Some(previous), leg.source),
+            observation.actual
+        );
+    }
+
+    #[test]
+    fn preview_survives_selection_only_when_route_inputs_match() {
+        let mut run = flat_navigation();
+        let before = test_scene([152, 152, 0], &[[552, 152, 0], [552, 552, 0]]);
+        for change in 0..=3 {
+            let mut candidate = run
+                .nearest_reachable(&before, 80, None, &mut |_| Ok(()))
+                .unwrap()
+                .unwrap();
+            let mut after = test_scene(before.own.position, &[[552, 152, 0], [552, 552, 0]]);
+            after.target_id = candidate.actor.id;
+            after.revision += 1;
+            match change {
+                1 => after.own.position[0] += 16,
+                2 => after.actors[0].position[0] += 16,
+                3 => after.actors[1].position = [352, 152, 0],
+                _ => {}
+            }
+            candidate.confirm(&before, &after).unwrap();
+            assert_eq!(candidate.preview.is_some(), change == 0);
+            if change == 0 {
+                let mut log = Vec::new();
+                run.plan_route(
+                    after.own.position,
+                    candidate.actor,
+                    80,
+                    1,
+                    candidate.preview,
+                    &mut |line| {
+                        log.push(line.to_owned());
+                        Ok(())
+                    },
+                )
+                .unwrap();
+                assert!(log[0].starts_with("event=route_reused "));
+                assert!(!log
+                    .iter()
+                    .any(|entry| entry.starts_with("event=route_search ")));
+            }
+        }
+    }
+
+    #[test]
+    fn client_at_the_goal_does_not_finish_a_server_approach() {
+        let mut run = flat_navigation();
+        let target = test_scene([152, 152, 0], &[[552, 152, 0]]).actors[0];
+        let leg = RouteLeg {
+            origin: [152, 152, 0],
+            waypoint: [488, 152, 0],
+            next: None,
+            source: PositionSource::Server,
+        };
+        let report = |source| LegSample {
+            position: leg.waypoint,
+            source,
+            destination: Some(leg.waypoint),
+            stalled: true,
+        };
+        assert!(run
+            .evaluate_position(&leg, target, target, 80, report("ClientPositionReported"))
+            .unwrap()
+            .is_none());
+        assert!(matches!(
+            run.evaluate_position(&leg, target, target, 80, report("PositionValidated"))
+                .unwrap(),
+            Some(LegOutcome::Arrived(_, "PositionValidated", _))
+        ));
     }
 
     #[test]
@@ -1120,7 +1331,7 @@ mod tests {
             })
             .unwrap()
             .unwrap();
-        assert_eq!(chosen.id, 3);
+        assert_eq!(chosen.actor.id, 3);
         assert!(log
             .iter()
             .any(|entry| entry.starts_with("event=target_skipped target_id=2 ")));
@@ -1128,13 +1339,13 @@ mod tests {
             .nearest_reachable(&world, 30, Some(&[3]), &mut |_| Ok(()))
             .unwrap()
             .unwrap();
-        assert_eq!(next.id, 4);
+        assert_eq!(next.actor.id, 4);
         run.navigator = None;
         let direct = run
             .nearest_reachable(&world, 80, None, &mut |_| Ok(()))
             .unwrap()
             .unwrap();
-        assert_eq!(direct.id, 2);
+        assert_eq!(direct.actor.id, 2);
     }
 
     fn test_scene(origin: Position, positions: &[Position]) -> WorldSnapshot {
@@ -1214,10 +1425,12 @@ mod tests {
                 .nearest_reachable(&scene, radius, visited, &mut |_| Ok(()))
                 .unwrap()
                 .unwrap();
-            assert_eq!(target.position, martin);
+            assert_eq!(target.actor.position, martin);
             let mut start = scene.own.position;
             let path = run
-                .plan_route(start, target, radius, 1, &mut |_| Ok(()))
+                .plan_route(start, target.actor, radius, 1, target.preview, &mut |_| {
+                    Ok(())
+                })
                 .unwrap();
             assert!(path.len() > 1);
             let navigator = run.navigator.as_mut().unwrap();
@@ -1301,7 +1514,7 @@ mod tests {
         };
         run.update_actors(&world, target.id);
         let direct = run
-            .plan_route(origin, target, 30, 1, &mut |_| Ok(()))
+            .plan_route(origin, target, 30, 1, None, &mut |_| Ok(()))
             .unwrap();
         assert_eq!(direct.len(), 1);
         let position = [200, 152, 0];
@@ -1329,7 +1542,7 @@ mod tests {
                 Some(LegOutcome::Replan { reason: ReplanReason::ActorBlocking, position: observed, .. }) if observed == position
             ));
             let detour = run
-                .plan_route(position, target, 30, 2, &mut |_| Ok(()))
+                .plan_route(position, target, 30, 2, None, &mut |_| Ok(()))
                 .unwrap();
             assert!(detour.len() > 1);
             let mut start = position;
@@ -1351,7 +1564,7 @@ mod tests {
             world.actors.pop();
             run.update_actors(&world, target.id);
             assert_eq!(
-                run.plan_route(origin, target, 30, 3, &mut |_| Ok(()))
+                run.plan_route(origin, target, 30, 3, None, &mut |_| Ok(()))
                     .unwrap(),
                 direct
             );
@@ -1393,7 +1606,7 @@ mod tests {
     }
 
     #[test]
-    fn stale_reports_and_returns_to_the_same_point_do_not_reset_progress() {
+    fn returns_to_the_same_point_do_not_reset_progress() {
         let leg = RouteLeg {
             origin: [0; 3],
             waypoint: [100, 0, 0],
@@ -1402,13 +1615,13 @@ mod tests {
         };
         let start = Instant::now();
         let mut progress = Progress::new(&leg, start);
-        assert!(progress.observe(1, [20, 0, 0], leg.waypoint, start));
+        progress.observe([20, 0, 0], leg.waypoint, start);
         let later = start + LEG_STALL;
-        assert!(!progress.observe(1, [20, 0, 0], leg.waypoint, later));
-        assert!(progress.observe(2, leg.origin, leg.waypoint, later));
-        assert!(progress.observe(3, [20, 0, 0], leg.waypoint, later));
+        progress.observe([20, 0, 0], leg.waypoint, later);
+        progress.observe(leg.origin, leg.waypoint, later);
+        progress.observe([20, 0, 0], leg.waypoint, later);
         assert_eq!(progress.last_progress, start);
-        assert!(progress.observe(4, [50, 0, 0], leg.waypoint, later));
+        progress.observe([50, 0, 0], leg.waypoint, later);
         assert_eq!(progress.last_progress, later);
     }
 
