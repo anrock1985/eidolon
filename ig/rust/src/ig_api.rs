@@ -64,6 +64,7 @@ fn logged_login(
 pub(crate) enum ActionPlan {
     Approach(u32),
     ApproachOnMap(u32),
+    CityTour,
     RouteAndChat {
         radius: u32,
         settle: std::time::Duration,

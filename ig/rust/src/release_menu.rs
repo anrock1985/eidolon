@@ -21,7 +21,7 @@ const MENU: &str = "\nEidolon\n1. Verify release files\n2. Run offline scenarios
                     6. Launch client without login\n\
                     7. Visit three targets and send a chat message\n\
                     8. Launch game and capture events while playing manually\n\
-                    9. Offline logs\n0. Exit\nSelect a scenario and press Enter: ";
+                    9. Offline logs\n10. Visit reachable NPCs and players in town\n0. Exit\nSelect a scenario and press Enter: ";
 
 #[cfg(not(feature = "standalone"))]
 pub(crate) enum LoginMode {
@@ -29,6 +29,7 @@ pub(crate) enum LoginMode {
     AgentDefault,
     WithoutLogin,
     RouteAndChat,
+    CityTour,
     Capture,
 }
 const FIXTURES: &[(&str, &[u8])] = &[
@@ -195,6 +196,8 @@ fn menu(log: &RunLog, launch_id: &str) -> Result<(), String> {
             #[cfg(not(feature = "standalone"))]
             "route_and_chat" => launch_login(&release, log, LoginMode::RouteAndChat),
             #[cfg(not(feature = "standalone"))]
+            "city_tour" => launch_login(&release, log, LoginMode::CityTour),
+            #[cfg(not(feature = "standalone"))]
             "capture" => launch_login(&release, log, LoginMode::Capture),
             _ => {
                 show(log, "Выберите один из показанных пунктов меню.\n")?;
@@ -235,6 +238,8 @@ fn action_for(choice: &str) -> &'static str {
         #[cfg(not(feature = "standalone"))]
         "8" => "capture",
         "9" => "offline_logs",
+        #[cfg(not(feature = "standalone"))]
+        "10" => "city_tour",
         _ => "invalid",
     }
 }
@@ -741,7 +746,7 @@ mod tests {
     fn standalone_offers_only_local_checks() {
         assert_eq!(action_for("3"), "plans");
         assert!(super::MENU.contains("3. Plan scenarios"));
-        for choice in ["4", "5", "6", "7", "8"] {
+        for choice in ["4", "5", "6", "7", "8", "10"] {
             assert_eq!(action_for(choice), "invalid");
             assert!(!super::MENU.contains(&format!("\n{choice}. ")));
         }
@@ -754,6 +759,7 @@ mod tests {
     #[cfg(not(feature = "standalone"))]
     #[test]
     fn menu_selects_recording_for_item_eight() {
+        assert_eq!(action_for("10"), "city_tour");
         assert_eq!(action_for("7"), "route_and_chat");
         assert_eq!(action_for("8"), "capture");
         assert_eq!(action_for("9"), "offline_logs");

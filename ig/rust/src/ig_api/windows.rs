@@ -21,8 +21,10 @@ pub(super) fn login(
     let worker_log = Arc::clone(&log);
     let automatic = world_check.is_some();
     let actions = world_check.as_ref().and_then(|check| check.actions);
-    if matches!(actions, Some(ActionPlan::RouteAndChat { .. }))
-        && agent.capabilities & live_actions::CLIENT_MOVEMENT_CAPABILITY == 0
+    if matches!(
+        actions,
+        Some(ActionPlan::RouteAndChat { .. } | ActionPlan::CityTour)
+    ) && agent.capabilities & live_actions::CLIENT_MOVEMENT_CAPABILITY == 0
     {
         return Err("ERR-IG-032: сервис IG не поддерживает AGENT_CAP_CLIENT_MOVEMENT".into());
     }
@@ -91,8 +93,10 @@ pub(super) fn login(
                 "approach=confirmed",
             ),
             ActionPlan::ApproachOnMap(_) => (
-                "Eidolon проверяет подход к ближайшей цели по геодате.",
-                live_actions::ACTION_TIMEOUT + live_actions::NAVIGATION_TIMEOUT,
+                "Eidolon ищет ближайшего доступного NPC и проверяет диалог или подход.",
+                live_actions::ACTION_TIMEOUT
+                    + live_actions::NAVIGATION_TIMEOUT
+                    + live_actions::DIALOG_WAIT,
                 "approach=confirmed",
             ),
             ActionPlan::RouteAndChat { settle, .. } => (
@@ -100,12 +104,19 @@ pub(super) fn login(
                 live_actions::route_timeout(settle),
                 "route=confirmed chat=confirmed position_source=client",
             ),
+            ActionPlan::CityTour => (
+                "Eidolon обследует районы города и посещает доступных NPC и игроков. Для остановки нажмите Enter.",
+                live_actions::city::TOUR_TIMEOUT + live_actions::NAVIGATION_TIMEOUT,
+                "city_tour=completed",
+            ),
             // Режим записи завершается выше и до игрового сценария не доходит.
             ActionPlan::Capture => unreachable!("режим записи обработан до игрового сценария"),
         };
         println!("{description}");
         let release = match actions {
-            ActionPlan::ApproachOnMap(_) | ActionPlan::RouteAndChat { .. } => {
+            ActionPlan::ApproachOnMap(_)
+            | ActionPlan::RouteAndChat { .. }
+            | ActionPlan::CityTour => {
                 let executable = std::env::current_exe().map_err(|error| {
                     format!("ERR-IG-034: не удалось определить путь программы: {error}")
                 })?;
@@ -120,22 +131,37 @@ pub(super) fn login(
         thread::Builder::new()
             .spawn(move || {
                 let result = match actions {
-                    ActionPlan::Approach(radius) | ActionPlan::ApproachOnMap(radius) => {
-                        live_actions::approach_nearest(
-                            &mut stream,
-                            &session,
-                            snapshot,
-                            radius,
-                            release,
-                            |event| log.record(event),
-                        )
-                    }
+                    ActionPlan::Approach(radius) => live_actions::approach_nearest(
+                        &mut stream,
+                        &session,
+                        snapshot,
+                        radius,
+                        release,
+                        |event| log.record(event),
+                    )
+                    .map(|()| outcome),
+                    ActionPlan::ApproachOnMap(radius) => live_actions::visit_npc(
+                        &mut stream,
+                        &session,
+                        snapshot,
+                        radius,
+                        release,
+                        |event| log.record(event),
+                    ),
                     ActionPlan::RouteAndChat { radius, settle } => live_actions::route_then_chat(
                         &mut stream,
                         &session,
                         snapshot,
                         radius,
                         settle,
+                        release,
+                        |event| log.record(event),
+                    )
+                    .map(|()| outcome),
+                    ActionPlan::CityTour => live_actions::city::tour(
+                        &mut stream,
+                        &session,
+                        snapshot,
                         release,
                         |event| log.record(event),
                     ),
@@ -146,7 +172,7 @@ pub(super) fn login(
                 let _ = result_sender.send(result);
             })
             .map_err(|error| format!("ERR-IG-023: не удалось начать игровой сценарий: {error}"))?;
-        result_receiver
+        let outcome = result_receiver
             .recv_timeout(timeout + Duration::from_secs(1))
             .map_err(|_| "ERR-IG-025: истёк срок игрового сценария")??;
         return Ok(format!("{summary} {outcome}"));

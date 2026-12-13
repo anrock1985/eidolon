@@ -58,6 +58,7 @@ pub(crate) fn start(release: &Path, log: &RunLog, mode: LoginMode) -> Result<(),
         LoginMode::AgentDefault => ("stage1-login", "agent-default"),
         LoginMode::Approach => ("stage1-login", "engine-packet"),
         LoginMode::RouteAndChat => ("stage1-login", "route-and-chat"),
+        LoginMode::CityTour => ("stage1-login", "city-tour"),
         LoginMode::Capture => ("stage1-capture", "capture"),
     };
     let directory = run_log::create_run_directory(&release.join("logs"), run_prefix)
@@ -103,6 +104,7 @@ pub(crate) fn run(id: &OsStr, mode: &OsStr) -> Result<(), String> {
             }),
         ),
         Some("capture") => (Backend::EnginePacket, Some(ActionPlan::Capture)),
+        Some("city-tour") => (Backend::EnginePacket, Some(ActionPlan::CityTour)),
         _ => return Err("Неизвестный режим подключения сервиса IG".into()),
     };
     let id = id
@@ -125,6 +127,7 @@ pub(crate) fn run(id: &OsStr, mode: &OsStr) -> Result<(), String> {
     let result = login(release, &directory, id, backend, actions, &log);
     match &result {
         Ok(Completion::Finished) => log.finish("result=success")?,
+        Ok(Completion::Partial) => log.finish("result=partial")?,
         Ok(Completion::Stopped) => log.finish("result=cancelled reason=operator_stop")?,
         Err(error) => {
             log.finish(format_args!("result=failed error={error:?}"))?;
@@ -135,6 +138,7 @@ pub(crate) fn run(id: &OsStr, mode: &OsStr) -> Result<(), String> {
 
 enum Completion {
     Finished,
+    Partial,
     Stopped,
 }
 
@@ -187,6 +191,8 @@ fn login(
     let capture = matches!(actions, Some(ActionPlan::Capture));
     let profile = if capture {
         "Профиль: LS [x10], персонаж Pawn. Запись событий без игровых команд."
+    } else if matches!(actions, Some(ActionPlan::CityTour)) {
+        "Профиль: LS [x10], персонаж Pawn. Обход NPC и игроков в границах города."
     } else if automatic {
         "Профиль: LS [x10], персонаж Pawn. Проверка выбора цели и подхода."
     } else {
@@ -262,10 +268,14 @@ fn monitor_login(
                 (input, Ok(Completion::Stopped))
             }
             LiveEvent::Finished(result) => {
+                let mut completion = Completion::Finished;
                 match &result {
                     Ok(summary) => {
                         show(log, &format!("{summary}\n"))?;
-                        if capture {
+                        if summary.ends_with(" city_tour=partial") {
+                            completion = Completion::Partial;
+                            show(log, "Обход Gludin завершён с пропусками. Нажмите Enter, чтобы завершить прогон.\n")?;
+                        } else if capture {
                             show(
                                 log,
                                 "Запись идёт. Играйте вручную; нажмите Enter, чтобы остановить запись и завершить прогон.\n",
@@ -298,7 +308,7 @@ fn monitor_login(
                 else {
                     return Err("Не получена команда остановки".into());
                 };
-                (input, result.map(|_| Completion::Finished))
+                (input, result.map(|_| completion))
             }
         };
         if !agent_stopped {
@@ -323,7 +333,7 @@ fn monitor_login(
         if matches!(outcome, Ok(Completion::Stopped)) {
             show(
                 log,
-                "Прогон остановлен по запросу. Подтверждение входа не получено.\n",
+                "Прогон остановлен по запросу до получения итогового результата.\n",
             )?;
         }
         outcome

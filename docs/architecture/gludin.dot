@@ -1,0 +1,27 @@
+digraph gludin {
+    graph [bgcolor="white", pad=0.2, nodesep=0.4, ranksep=0.45]
+    node [fontname="Arial", fontsize=14, shape=box, style="rounded,filled", margin="0.18,0.12", color="#447090", fillcolor="#edf6fb", fontcolor="#15394f"]
+    edge [fontname="Arial", fontsize=12, color="#51728a", fontcolor="#244b66", arrowsize=0.7]
+    map [label="Геодата Gludin · радиус 4096\nОтбираем клетки с путём туда и обратно"]
+    points [label="Квадраты 640 × 640 · оцениваем запас до стен\nВыбираем основную и по возможности запасную точку"]
+    view [label="Свежий снимок мира · ближайшая цель\nПри развороте от 135° проверяем альтернативу\nс прямым проходом в пределах прибавки 25% и 192 единиц", fillcolor="#fff3cd", color="#b68021"]
+    person [label="Игрок или NPC · проверяем путь\nПеред движением выделяем\nигрока или мирного NPC"]
+    area [label="Остался район · снимаем выделение\nПредпочитаем широкие проходы\nк контрольной точке"]
+    result [label="Диалог или близость → запоминаем ID\nПотеря цели → отмечаем пропуск"]
+    done [label="Два снимка без задач\nИтог по персонажам и районам", fillcolor="#def5ea", color="#278566"]
+    map -> points -> view
+    path [label="К персонажу сначала ищем обычный путь\nПри разрыве пола проверяем возможный вход\nПереход подтверждаем по позиции Pawn"]
+    view -> path [label="Есть цель"]
+    path -> person
+    view -> area [label="Пока нет цели"]
+    person -> result
+    repeat [label="По пути снимаем с очереди точки в радиусе 192\nпри свежем отчёте и свободном проходе.\nОбновляем снимок", fillcolor="#fff3cd", color="#b68021"]
+    result -> repeat
+    backup [label="Если путь не найден, добавляем\nзапасную точку района один раз"]
+    area -> backup [label="Не прошли"]
+    backup -> repeat
+    area -> repeat [label="Дошли"]
+    { rank=same; person; done; area }
+    person -> done -> area [style=invis]
+    view -> done [label="Маршрут исчерпан"]
+}

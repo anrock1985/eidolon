@@ -112,6 +112,7 @@ pub(super) struct ActorSummary {
     pub kind: u8,
     pub position: [i32; 3],
     pub dead: bool,
+    pub attackable: bool,
 }
 
 pub(super) struct WorldSnapshot {
@@ -171,13 +172,15 @@ pub(super) fn read_actor<'a>(payload: &mut &'a [u8]) -> Result<(ActorSummary, &'
     }
     take::<25>(payload)?; // Направление, HP/MP, PvP и карма.
     let dead = take::<1>(payload)? != [0];
-    take::<2>(payload)?; // Флаги движения и атаки.
+    take::<1>(payload)?; // Режим бега.
+    let attackable = take::<1>(payload)? != [0];
     Ok((
         ActorSummary {
             id,
             kind,
             position,
             dead,
+            attackable,
         },
         name,
     ))
