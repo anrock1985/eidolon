@@ -13,8 +13,9 @@ pub(super) const ACTION_TIMEOUT: Duration = Duration::from_secs(15);
 #[cfg(windows)]
 pub(super) const CLIENT_MOVEMENT_CAPABILITY: u32 = 0x0200;
 const CHAT_TIMEOUT: Duration = Duration::from_secs(5);
-/// Маршрут с обходом длиннее одиночного подхода: несколько отрезков и пересчёт.
-pub(super) const NAVIGATION_TIMEOUT: Duration = Duration::from_secs(30);
+/// До Martin по прямой 962 единицы, но по карте путь занимает почти 4000.
+/// Общий запас на длинный обход не продлевает ожидание первого наблюдения.
+pub(super) const NAVIGATION_TIMEOUT: Duration = Duration::from_secs(60);
 /// Отрезок считается пройденным, когда клиент подошёл к точке настолько.
 const LEG_TOLERANCE: u32 = 24;
 const LEG_TOLERANCE_SQUARED: u128 = (LEG_TOLERANCE as u128) * (LEG_TOLERANCE as u128);
@@ -25,7 +26,8 @@ const LEG_START_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_REPLANS: u32 = 3;
 const ROUTE_TARGETS: usize = 3;
 const CHAT_TEXT: &str = "Eidolon: route check complete.";
-const MAX_APPROACH_DISTANCE: u128 = 600;
+const DIRECT_DISTANCE: u128 = 600;
+const MAPPED_DISTANCE: u128 = 1_200;
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
 const TIMEOUT: &str = "ERR-IG-025: сервис IG не подтвердил выбор или прибытие в срок";
 
@@ -105,10 +107,10 @@ fn load_navigation(
     ))
 }
 
-fn check_distance(squared: u128) -> Result<(), String> {
-    if squared > MAX_APPROACH_DISTANCE.pow(2) {
+fn check_distance(squared: u128, limit: u128) -> Result<(), String> {
+    if squared > limit.pow(2) {
         return Err(format!(
-            "ERR-IG-025: ближайшая цель дальше {MAX_APPROACH_DISTANCE} единиц; движение не запрашивалось"
+            "ERR-IG-025: цель дальше {limit} единиц, новое движение не запрашивалось"
         ));
     }
     Ok(())
@@ -361,6 +363,85 @@ impl ActionRun {
         })
     }
 
+    fn distance_limit(&self) -> u128 {
+        if self.navigator.is_some() {
+            MAPPED_DISTANCE
+        } else {
+            DIRECT_DISTANCE
+        }
+    }
+
+    fn nearest_reachable(
+        &mut self,
+        world: &WorldSnapshot,
+        radius: u32,
+        visited: Option<&[u32]>,
+        record: &mut impl FnMut(&str) -> Result<(), String>,
+    ) -> Result<Option<ActorSummary>, String> {
+        let origin = self.route_position.unwrap_or(world.own.position);
+        let limit = self.distance_limit();
+        let mut candidates = Vec::new();
+        for &actor in &world.actors {
+            if actor.id == world.own.id
+                || actor.id == 0
+                || actor.dead
+                || !matches!(actor.kind, 1 | 2)
+            {
+                continue;
+            }
+            let squared = distance_squared(origin, actor.position);
+            if visited.is_some_and(|ids| {
+                ids.contains(&actor.id)
+                    || squared <= u128::from(radius).pow(2)
+                    || squared > limit.pow(2)
+            }) {
+                continue;
+            }
+            candidates.push((squared, actor));
+        }
+        let key = |(squared, actor): &(u128, ActorSummary)| (*squared, actor.id);
+        if self.navigator.is_none() {
+            return Ok(candidates
+                .into_iter()
+                .min_by_key(key)
+                .map(|(_, actor)| actor));
+        }
+
+        candidates.sort_unstable_by_key(key);
+        let mut skipped = 0;
+        for (squared, actor) in candidates {
+            if squared > limit.pow(2) {
+                if skipped == 0 {
+                    check_distance(squared, limit)?;
+                }
+                break;
+            }
+            if Instant::now() >= self.deadline {
+                return Err(TIMEOUT.into());
+            }
+            // Проверяем до TargetSelect. После подтверждения выбора позиции
+            // могут измениться, поэтому исполнять этот пробный путь нельзя.
+            self.update_actors(world, actor.id);
+            if self
+                .search_route(origin, actor, radius, 0, record)?
+                .is_some()
+            {
+                return Ok(Some(actor));
+            }
+            skipped += 1;
+            record(&format!(
+                "event=target_skipped target_id={} distance_squared={squared} reason=unreachable",
+                actor.id
+            ))?;
+        }
+        if skipped > 0 {
+            return Err(format!(
+                "ERR-IG-035: нет достижимой цели в пределах {limit} единиц, проверено целей: {skipped}"
+            ));
+        }
+        Ok(None)
+    }
+
     fn approach(
         &mut self,
         stream: &mut (impl Read + Write),
@@ -370,29 +451,14 @@ impl ActionRun {
     ) -> Result<u32, String> {
         self.deadline = Instant::now() + ACTION_TIMEOUT;
         let radius_squared = u128::from(radius).pow(2);
+        if let Some(navigator) = self.navigator.as_mut() {
+            navigator.reset_obstacles();
+        }
         // Даём сцене короткое время на первичное появление объектов после InGame.
         thread::sleep(POLL_INTERVAL);
         let (world, target) = loop {
             let world = self.snapshot(stream, &mut Evidence::Idle)?;
-            let origin = self.route_position.unwrap_or(world.own.position);
-            let closest = world
-                .actors
-                .iter()
-                .filter(|actor| actor.id != world.own.id && actor.id != 0 && !actor.dead)
-                .filter(|actor| matches!(actor.kind, 1 | 2))
-                .filter(|actor| {
-                    if let Some(visited) = visited {
-                        let squared = distance_squared(origin, actor.position);
-                        !visited.contains(&actor.id)
-                            && squared > radius_squared
-                            && squared <= MAX_APPROACH_DISTANCE.pow(2)
-                    } else {
-                        true
-                    }
-                })
-                .min_by_key(|actor| (distance_squared(origin, actor.position), actor.id))
-                .copied();
-            if let Some(target) = closest {
+            if let Some(target) = self.nearest_reachable(&world, radius, visited, &mut record)? {
                 break (world, target);
             }
             thread::sleep(POLL_INTERVAL);
@@ -405,7 +471,7 @@ impl ActionRun {
             "event=nearest_target own_id={} target_id={} distance_squared={squared} revision={}",
             world.own.id, target.id, world.revision
         ))?;
-        check_distance(squared)?;
+        check_distance(squared, self.distance_limit())?;
         if world.target_id != target.id {
             self.command(stream, 6, &target.id.to_le_bytes(), &mut Evidence::Idle)?;
         }
@@ -422,9 +488,6 @@ impl ActionRun {
         let origin = self.route_position.unwrap_or(selected.own.position);
         let destination = target.position;
         let squared = distance_squared(origin, destination);
-        if let Some(navigator) = self.navigator.as_mut() {
-            navigator.reset_obstacles();
-        }
         self.update_actors(&selected, target.id);
         if squared <= radius_squared && self.clear_to_target(origin, destination)? {
             if visited.is_some() {
@@ -436,7 +499,7 @@ impl ActionRun {
             ))?;
             return Ok(target.id);
         }
-        check_distance(squared)?;
+        check_distance(squared, self.distance_limit())?;
 
         let source = if visited.is_some() {
             PositionSource::Client
@@ -468,17 +531,17 @@ impl ActionRun {
         }
     }
 
-    fn plan_route(
+    fn search_route(
         &mut self,
         position: Position,
         target: ActorSummary,
         radius: u32,
         attempt: u32,
         record: &mut impl FnMut(&str) -> Result<(), String>,
-    ) -> Result<Vec<Position>, String> {
+    ) -> Result<Option<Vec<Position>>, String> {
         let Some(navigator) = self.navigator.as_mut() else {
             // Прямой подход пункта 3 и протокольные тесты с заданной траекторией.
-            return Ok(vec![target.position]);
+            return Ok(Some(vec![target.position]));
         };
         let started = Instant::now();
         let route = navigator.route(position, target.position, radius)?;
@@ -491,26 +554,33 @@ impl ActionRun {
                 Route::BudgetExceeded => "budget_exceeded",
             }
         ))?;
-        let waypoints = match route {
-            Route::Found(waypoints) => waypoints,
-            Route::UnknownArea => {
-                return Err(format!(
-                    "ERR-IG-034: геодата не покрывает точку {position:?} на маршруте к цели {}; проверьте файлы XX_YY.l2j",
-                    target.id
-                ))
-            }
-            Route::Unreachable => {
-                return Err(format!(
-                    "ERR-IG-035: путь к цели {} не найден с учётом геодаты и занятых участков",
-                    target.id
-                ))
-            }
-            Route::BudgetExceeded => {
-                return Err(format!(
-                    "ERR-IG-035: поиск пути к цели {} исчерпал предел раскрытых точек",
-                    target.id
-                ))
-            }
+        match route {
+            Route::Found(points) => Ok(Some(points)),
+            Route::Unreachable => Ok(None),
+            Route::UnknownArea => Err(format!(
+                "ERR-IG-034: геодата не покрывает точку {position:?} на маршруте к цели {}; проверьте файлы XX_YY.l2j",
+                target.id
+            )),
+            Route::BudgetExceeded => Err(format!(
+                "ERR-IG-035: поиск пути к цели {} исчерпал предел раскрытых точек",
+                target.id
+            )),
+        }
+    }
+
+    fn plan_route(
+        &mut self,
+        position: Position,
+        target: ActorSummary,
+        radius: u32,
+        attempt: u32,
+        record: &mut impl FnMut(&str) -> Result<(), String>,
+    ) -> Result<Vec<Position>, String> {
+        let Some(waypoints) = self.search_route(position, target, radius, attempt, record)? else {
+            return Err(format!(
+                "ERR-IG-035: путь к цели {} не найден с учётом геодаты и занятых участков",
+                target.id
+            ));
         };
         record(&format!(
             "event=route_planned target_id={} attempt={attempt} origin={position:?} points={}",
@@ -574,10 +644,15 @@ impl ActionRun {
                         if attempt > MAX_REPLANS {
                             break 'plan;
                         }
-                        if !blocked_exit {
-                            check_distance(distance_squared(observed, updated.position))?;
+                        // На обходе неподвижная цель может временно оказаться дальше
+                        // радиуса выбора. Повторно ограничиваем только погоню за целью.
+                        if reason == ReplanReason::TargetMoved {
+                            check_distance(
+                                distance_squared(observed, updated.position),
+                                self.distance_limit(),
+                            )?;
                         } else if let Some(navigator) = &mut self.navigator {
-                            if !navigator.block_exit(observed, waypoint)? {
+                            if blocked_exit && !navigator.block_exit(observed, waypoint)? {
                                 return Err(format!(
                                     "ERR-IG-036: нет нового направления обхода из точки {observed:?}"
                                 ));
@@ -1027,6 +1102,151 @@ mod tests {
             route_position: None,
             navigator: Some(navigator),
         }
+    }
+
+    #[test]
+    fn selection_skips_unreachable_targets_before_sending_commands() {
+        let mut run = flat_navigation();
+        let mut world = test_scene(
+            [152, 152, 0],
+            &[[352, 152, 256], [152, 552, 0], [552, 152, 0]],
+        );
+        world.actors.reverse();
+        let mut log = Vec::new();
+        let chosen = run
+            .nearest_reachable(&world, 80, None, &mut |event| {
+                log.push(event.to_owned());
+                Ok(())
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(chosen.id, 3);
+        assert!(log
+            .iter()
+            .any(|entry| entry.starts_with("event=target_skipped target_id=2 ")));
+        let next = run
+            .nearest_reachable(&world, 30, Some(&[3]), &mut |_| Ok(()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(next.id, 4);
+        run.navigator = None;
+        let direct = run
+            .nearest_reachable(&world, 80, None, &mut |_| Ok(()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(direct.id, 2);
+    }
+
+    fn test_scene(origin: Position, positions: &[Position]) -> WorldSnapshot {
+        let own = ActorSummary {
+            id: 1,
+            kind: 1,
+            position: origin,
+            dead: false,
+        };
+        WorldSnapshot {
+            generation: 1,
+            revision: 1,
+            own,
+            own_name: String::new(),
+            target_id: 0,
+            actors: positions
+                .iter()
+                .enumerate()
+                .map(|(index, &position)| ActorSummary {
+                    id: index as u32 + 2,
+                    kind: 2,
+                    position,
+                    dead: false,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    #[ignore = "нужен внешний набор геодаты: EIDOLON_GEODATA_SAMPLE"]
+    fn selection_replays_the_isolated_npcs_of_0_2_37() {
+        let mut run = flat_navigation();
+        run.navigator = Some(Navigator::new(
+            std::env::var("EIDOLON_GEODATA_SAMPLE").unwrap(),
+        ));
+        let world = test_scene(
+            [-84904, 149912, -3120],
+            &[
+                [-84401, 149606, -3127],
+                [-84642, 149630, -3127],
+                [-84661, 149989, -3127],
+                [-84400, 149872, -3129],
+            ],
+        );
+        let mut skipped = Vec::new();
+        let result = run.nearest_reachable(&world, 80, None, &mut |entry| {
+            if entry.starts_with("event=target_skipped ") {
+                skipped.push(entry.to_owned());
+            }
+            Ok(())
+        });
+        assert!(matches!(result, Err(error) if error.starts_with("ERR-IG-035")));
+        assert_eq!(skipped.len(), 4);
+        assert!(skipped[0].contains("target_id=4 "));
+
+        // Остальные NPC в пределах 1200 единиц и два соседних с поворотом.
+        // ID тестовые. У Martin (шаблон 30731) проверяем именно координаты.
+        let martin = [-84624, 150832, -3129];
+        let mut scene = world;
+        for position in [
+            [-84816, 151056, -3127],
+            [-84816, 151008, -3127],
+            [-84664, 150904, -3120],
+            [-83520, 149262, -3120],
+            [-83524, 149488, -3127],
+            martin,
+        ] {
+            scene.actors.push(ActorSummary {
+                id: scene.actors.len() as u32 + 2,
+                kind: 2,
+                position,
+                dead: false,
+            });
+        }
+        for (radius, visited) in [(80, None), (30, Some(&[][..]))] {
+            let target = run
+                .nearest_reachable(&scene, radius, visited, &mut |_| Ok(()))
+                .unwrap()
+                .unwrap();
+            assert_eq!(target.position, martin);
+            let mut start = scene.own.position;
+            let path = run
+                .plan_route(start, target, radius, 1, &mut |_| Ok(()))
+                .unwrap();
+            assert!(path.len() > 1);
+            let navigator = run.navigator.as_mut().unwrap();
+            assert!(!navigator.can_walk(start, martin).unwrap());
+            for point in path {
+                assert!(navigator.can_walk(start, point).unwrap());
+                start = point;
+            }
+            assert!(distance_squared(start, martin) <= u128::from(radius).pow(2));
+            assert!(navigator.clear_to_target(start, martin).unwrap());
+        }
+    }
+
+    #[test]
+    fn mapped_distance_limit_is_inclusive_and_only_applies_with_geodata() {
+        let mut run = flat_navigation();
+        let mut world = test_scene([152, 152, 0], &[[1352, 152, 0]]);
+        assert!(run
+            .nearest_reachable(&world, 80, None, &mut |_| Ok(()))
+            .unwrap()
+            .is_some());
+        world.actors[0].position[0] += 1;
+        assert!(
+            matches!(run.nearest_reachable(&world, 80, None, &mut |_| Ok(())),
+            Err(error) if error.starts_with("ERR-IG-025"))
+        );
+        run.navigator = None;
+        assert!(check_distance(600 * 600, run.distance_limit()).is_ok());
+        assert!(check_distance(601 * 601, run.distance_limit()).is_err());
     }
 
     #[test]
