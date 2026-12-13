@@ -255,6 +255,7 @@ fn monitor_login(
         });
 
         let first = incoming.recv().map_err(|error| error.to_string())?;
+        let mut agent_stopped = false;
         let (input, outcome) = match first {
             LiveEvent::Stop(input) => {
                 cancelled.store(true, Ordering::Release);
@@ -276,8 +277,16 @@ fn monitor_login(
                             )?;
                         }
                     }
+                    Err(error) if error.starts_with(crate::navigation::LEG_TIMEOUT_PREFIX) => {
+                        log.record("event=route_capture_until_enter")?;
+                        show(
+                            log,
+                            &format!("FAIL: {error}\nДвижение больше не запрашивается. Запись агента продолжается до Enter.\n"),
+                        )?;
+                    }
                     Err(error) => {
                         let stopped = stop_agent(agent, log);
+                        agent_stopped = true;
                         show(
                             log,
                             &format!("FAIL: {error}\nНажмите Enter для возврата в меню.\n"),
@@ -292,7 +301,7 @@ fn monitor_login(
                 (input, result.map(|_| Completion::Finished))
             }
         };
-        if outcome.is_ok() {
+        if !agent_stopped {
             stop_agent(agent, log)?;
         }
         let count = input.map_err(|error| error.to_string())?;

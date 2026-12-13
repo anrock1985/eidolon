@@ -2,7 +2,7 @@ use super::live_state::{
     read_actor, request_with_events, world_snapshot, ActorSummary, WorldSnapshot,
 };
 use super::protocol::{put_string, take, take_string, Session, INVALID_FRAME};
-use crate::navigation::{Navigator, Route};
+use crate::navigation::{Navigator, Route, LEG_TIMEOUT_PREFIX};
 use crate::world::{distance_squared, Position};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -314,6 +314,19 @@ fn read_position(payload: &mut &[u8]) -> Result<Position, String> {
 }
 
 impl MovementObservation {
+    // После наблюдения исходящей команды даём запоздалой позиции
+    // оставшееся время отрезка. Саму команду не повторяем.
+    fn position_timeout(&self, waiting_for_start: bool, leg_limit: Duration) -> Duration {
+        let sent = self
+            .client
+            .is_some_and(|client| client.observed_tick.is_some());
+        if waiting_for_start && !sent {
+            LEG_START_TIMEOUT.min(leg_limit)
+        } else {
+            leg_limit
+        }
+    }
+
     fn for_leg(revision: u32, command_id: u32, leg: &RouteLeg, mapped: bool) -> Self {
         let mut observation = Self::new(revision);
         if mapped || leg.source == PositionSource::Client {
@@ -809,6 +822,7 @@ impl ActionRun {
         let mut progress = Progress::new(leg, started);
         let mut previous: Option<(Position, MovementObservation)> = None;
         let mut zero_since = None;
+        let mut delay_logged = false;
         let timeout = leg_timeout(leg.origin, leg.waypoint);
         loop {
             let snapshot = self.snapshot(stream, &mut evidence)?;
@@ -863,14 +877,27 @@ impl ActionRun {
             {
                 return Err(format!("ERR-IG-025: сервер вернул исходную точку {:?} вместо {:?}, смещение не подтверждено", leg.origin, leg.waypoint));
             }
-            let missing_start = progress.last_report.is_none()
-                && zero_since.is_none()
-                && started.elapsed() >= LEG_START_TIMEOUT;
-            if self.navigator.is_some() && (missing_start || started.elapsed() >= timeout) {
+            let waiting_for_start = progress.last_report.is_none() && zero_since.is_none();
+            let elapsed = started.elapsed();
+            if self.navigator.is_some()
+                && elapsed >= observation.position_timeout(waiting_for_start, timeout)
+            {
                 return Err(format!(
-                    "ERR-IG-025: отрезок к точке {:?} не подтверждён, последняя позиция {:?}",
+                    "{LEG_TIMEOUT_PREFIX} {:?} не подтверждён, последняя позиция {:?}",
                     leg.waypoint, progress.last_report
                 ));
+            }
+            if self.navigator.is_some()
+                && waiting_for_start
+                && elapsed >= LEG_START_TIMEOUT
+                && !delay_logged
+            {
+                record(&format!(
+                    "event=route_observation_delayed target_id={} timeout_ms={}",
+                    target.id,
+                    timeout.as_millis()
+                ))?;
+                delay_logged = true;
             }
             thread::sleep(POLL_INTERVAL);
         }
@@ -921,7 +948,7 @@ impl ActionRun {
             && distance_squared(position, leg.waypoint) <= LEG_TOLERANCE_SQUARED;
         if let Some(navigator) = self.navigator.as_mut() {
             if let Some(next) = leg.next.filter(|_| near_turn) {
-                if navigator.can_walk(position, next)? {
+                if navigator.can_turn(position, leg.waypoint, next)? {
                     return Ok(Some(LegOutcome::Turn(position)));
                 }
             }
@@ -1186,6 +1213,9 @@ mod tests {
             source: PositionSource::Server,
         };
         let mut observation = MovementObservation::for_leg(113, 10, &leg, true);
+        let limit = leg_timeout(leg.origin, leg.waypoint);
+        assert_eq!(observation.position_timeout(true, limit), LEG_START_TIMEOUT);
+        assert_eq!(observation.position_timeout(false, limit), limit);
         assert!(MovementObservation::for_leg(113, 10, &leg, false)
             .client
             .is_none());
@@ -1196,6 +1226,8 @@ mod tests {
             observed.extend(coordinate.to_le_bytes());
         }
         client.observe(9, 201544890, &observed).unwrap();
+        assert_eq!(observation.position_timeout(true, limit), limit);
+        assert_eq!(observation.fresh_sample(None, leg.source), None);
         observation.destination = Some([-84984, 149736, -3120]);
         let started = Instant::now();
         let mut progress = Progress::new(&leg, started);
@@ -1372,6 +1404,56 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    #[test]
+    #[ignore = "нужен внешний набор геодаты: EIDOLON_GEODATA_SAMPLE"]
+    fn pawn_turn_has_room_before_the_long_leg_of_0_2_39() {
+        let mut navigator = Navigator::new(std::env::var("EIDOLON_GEODATA_SAMPLE").unwrap());
+        let start = [-85016, 150760, -3104];
+        let target = [-84816, 151008, -3127];
+        let Route::Found(points) = navigator.route(start, target, 80).unwrap() else {
+            panic!("Не найден обход стены");
+        };
+        let turn = points[1];
+        let next = points[2];
+        assert!(turn[1] <= 149320, "{points:?}");
+        let old_position = [-84921, 149342, -3125];
+        assert!(navigator.can_walk(old_position, next).unwrap());
+        assert!(!navigator.can_turn(old_position, turn, next).unwrap());
+        assert!(navigator
+            .can_turn([-84921, 149326, -3125], turn, next)
+            .unwrap());
+        for offset in [-16, 16] {
+            assert!(navigator
+                .can_walk([turn[0], turn[1] + offset, turn[2]], next)
+                .unwrap());
+        }
+        let mut previous = start;
+        for point in points {
+            assert!(navigator.can_walk(previous, point).unwrap());
+            previous = point;
+        }
+        assert!(navigator.block_exit(old_position, next).unwrap());
+        let Route::Found(detour) = navigator.route(old_position, target, 80).unwrap() else {
+            panic!("Не найден выход от стены");
+        };
+        assert!(detour[0][1] <= 149320);
+        assert!(navigator.can_walk(old_position, detour[0]).unwrap());
+        assert!(!navigator.can_walk(old_position, next).unwrap());
+    }
+
+    #[test]
+    fn narrow_turn_waits_for_the_planned_cell() {
+        let mut run = flat_navigation();
+        let navigator = run.navigator.as_mut().unwrap();
+        let waypoint = [152, 152, 0];
+        let next = [320, 152, 0];
+        for y in [136, 152] {
+            assert!(navigator.block_exit([152, y, 0], [152, y - 16, 0]).unwrap());
+        }
+        assert!(!navigator.can_turn([152, 136, 0], waypoint, next).unwrap());
+        assert!(navigator.can_turn([152, 150, 0], waypoint, next).unwrap());
     }
 
     #[test]

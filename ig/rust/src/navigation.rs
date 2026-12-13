@@ -19,6 +19,8 @@ use std::path::{Path, PathBuf};
 const WORLD_X_MIN: i32 = -131_072;
 const WORLD_Y_MIN: i32 = -262_144;
 const CELL_SIZE: i32 = 16;
+/// Этот отказ завершает движение, но оставляет агент для записи до Enter.
+pub(crate) const LEG_TIMEOUT_PREFIX: &str = "ERR-IG-025: отрезок к точке";
 const REGION_CELLS: i32 = 2_048;
 const BLOCK_CELLS: usize = 8;
 const BLOCKS_PER_REGION: usize = 256;
@@ -535,6 +537,74 @@ impl Navigator {
         Ok(self.actors_clear(from, to) && self.clear_to_target(from, to)?)
     }
 
+    // Проверяем отклонение начала отрезка на целую клетку в обе стороны.
+    // В отличие от clear_shortcut, край исходной клетки не уменьшает запас.
+    fn turn_clearance(&mut self, from: Position, to: Position) -> Result<bool, String> {
+        let (Some(start), Some(goal)) = (self.node_at(from)?, self.node_at(to)?) else {
+            return Ok(false);
+        };
+        let horizontal = from[0].abs_diff(to[0]) >= from[1].abs_diff(to[1]);
+        for sign in [-1, 1] {
+            let (dx, dy) = if horizontal { (0, sign) } else { (sign, 0) };
+            let Some(side) = self.step(start, dx, dy, &mut false)? else {
+                return Ok(false);
+            };
+            let offset = [from[0] + dx * CELL_SIZE, from[1] + dy * CELL_SIZE, side.z];
+            if !self.clear_segment(offset, side, to, goal)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    pub(crate) fn can_turn(
+        &mut self,
+        position: Position,
+        waypoint: Position,
+        next: Position,
+    ) -> Result<bool, String> {
+        if !self.can_walk(position, next)? {
+            return Ok(false);
+        }
+        // В узком проходе ждём выхода в запланированную клетку.
+        Ok(self.turn_clearance(position, next)?
+            || (self.node_at(position)? == self.node_at(waypoint)?
+                && !self.turn_clearance(waypoint, next)?))
+    }
+
+    fn wider_turn(
+        &mut self,
+        previous: Position,
+        pivot: Position,
+        next: Position,
+    ) -> Result<Option<Position>, String> {
+        // Не удлиняем переход на соседнюю клетку поперёк узкого прохода.
+        if distance_squared(pivot, next) <= (CELL_SIZE as u128).pow(2)
+            || self.turn_clearance(pivot, next)?
+        {
+            return Ok(None);
+        }
+        let Some(node) = self.node_at(pivot)? else {
+            return Ok(None);
+        };
+        // Сначала пробуем соседей по стороне, затем по диагонали.
+        for (dx, dy) in DIRECTIONS {
+            let Some(neighbor) = self.step(node, dx, dy, &mut false)? else {
+                continue;
+            };
+            let point = world_position(neighbor);
+            if point != previous
+                && point != next
+                && self.can_walk(previous, point)?
+                && self.can_walk(point, next)?
+                && self.turn_clearance(point, next)?
+            {
+                return Ok(Some(point));
+            }
+        }
+        Ok(None)
+    }
+
     pub(crate) fn reset_obstacles(&mut self) {
         self.blocked.clear();
     }
@@ -582,6 +652,19 @@ impl Navigator {
         }
         if nodes.len() == 1 && origin != world_position(nodes[0]) {
             waypoints.push(world_position(nodes[0]));
+        }
+        // Идём от финиша, чтобы конец проверяемого отрезка уже не сдвигался.
+        for index in (1..waypoints.len()).rev() {
+            let previous = if index == 1 {
+                origin
+            } else {
+                waypoints[index - 2]
+            };
+            if let Some(point) =
+                self.wider_turn(previous, waypoints[index - 1], waypoints[index])?
+            {
+                waypoints[index - 1] = point;
+            }
         }
         Ok(waypoints)
     }
