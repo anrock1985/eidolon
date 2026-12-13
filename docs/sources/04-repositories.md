@@ -539,7 +539,7 @@
 
 | Источник | Где упоминается |
 |---|---|
-| [Данные рельефа](https://github.com/rocoder/l2j-geodata) | `Eidolon/ig/rust/src/navigation_tests.rs`, `Каталог/02-resources.md` |
+| [Данные рельефа](https://github.com/rocoder/l2j-geodata) | `Каталог/02-resources.md` |
 
 ## github.com/Sfurors/sfurbot
 
