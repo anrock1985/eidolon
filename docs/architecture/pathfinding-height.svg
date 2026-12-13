@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="466" viewBox="0 0 1080 466" role="img" aria-labelledby="title desc">
+  <title id="title">Почему расстояния по карте недостаточно для подтверждения прибытия</title>
+  <desc id="desc">Слева проекция кандидата на карту в 52,6 единицы от цели. Справа разрез через обе точки. Кандидат ниже цели на 121 единицу и находится за пределами сферы радиуса 80.</desc>
+  <style>
+    text { font-family: Arial, sans-serif; font-size: 19px; fill: #18334c }
+    .head { font-size: 23px; font-weight: bold }
+    .hint { font-size: 16px; fill: #405d75 }
+    .zone { fill: #e0f6ee; stroke: #15806d; stroke-width: 2; stroke-dasharray: 6 4 }
+    .target { fill: #006c59; stroke: white; stroke-width: 2 }
+    .candidate { fill: #ae402f; stroke: white; stroke-width: 2 }
+  </style>
+  <rect width="1080" height="466" fill="white"/>
+  <path d="M529 20V448" stroke="#cfdae2"/>
+  <text class="head" x="22" y="34">Вид сверху</text>
+  <text x="22" y="63" class="hint">На плоскости точка попадает в круг радиуса 80.</text>
+  <circle class="zone" cx="265" cy="236" r="141"/>
+  <path d="M265 236L175.11 258.91" stroke="#195b98" stroke-width="4"/>
+  <path d="M175.11 258.91V236H265" stroke="#748da1" stroke-dasharray="4 3" fill="none"/>
+  <circle class="target" cx="265" cy="236" r="8"/><circle class="candidate" cx="175.11" cy="258.91" r="8"/>
+  <text x="283" y="230">Цель</text><text x="163" y="290">Кандидат</text>
+  <text x="184" y="207" font-weight="bold">52,6</text>
+  <text x="33" y="417" fill="#18334c">Разница по X равна 51, по Y — 13.</text>
+  <text x="33" y="443" class="hint">Высота на такой карте не видна.</text>
+  <text class="head" x="553" y="34">Разрез по линии между точками</text>
+  <text x="553" y="63" class="hint">С учётом высоты точка за пределами радиуса.</text>
+  <circle class="zone" cx="818" cy="220" r="128"/>
+  <path d="M733.79 220H818L733.79 413.6Z" fill="none" stroke="#587187" stroke-dasharray="5 4" stroke-width="2"/>
+  <path d="M818 220L733.79 413.6" stroke="#ae402f" stroke-width="4"/>
+  <path d="M818 220H946" stroke="#15806d" stroke-width="2"/>
+  <circle class="target" cx="818" cy="220" r="8"/><circle class="candidate" cx="733.79" cy="413.6" r="8"/>
+  <text x="821" y="166" text-anchor="middle">Цель · Z = −3127</text>
+  <text x="874" y="209" font-weight="bold">80</text>
+  <text x="774" y="209" text-anchor="middle">52,6</text>
+  <text x="716" y="310" text-anchor="end">Перепад</text><text x="716" y="336" text-anchor="end" font-weight="bold">121</text>
+  <text x="808" y="287" font-weight="bold" style="fill:#a73324">132,0</text>
+  <text x="757" y="420">Кандидат · Z = −3248</text>
+</svg>

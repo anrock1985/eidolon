@@ -155,6 +155,103 @@ fn flat_ground_gives_short_route() {
 }
 
 #[test]
+fn waypoint_must_be_inside_the_three_dimensional_radius() {
+    let region = flat_region();
+    let from = world_of(100, 100, FLOOR);
+    let to = world_of(120, 100, FLOOR + 48);
+    let waypoints = found(region.navigator().route(from, to, 80).unwrap());
+    assert!(crate::world::distance_squared(*waypoints.last().unwrap(), to) <= 80 * 80);
+}
+
+#[test]
+fn approach_from_outside_radius_can_finish_in_the_starting_cell() {
+    let region = flat_region();
+    let center = world_of(100, 100, FLOOR);
+    let mut origin = center;
+    origin[0] -= 1;
+    let target = world_of(105, 100, FLOOR);
+    let route = region.navigator().route(origin, target, 80).unwrap();
+    assert_eq!(route, Route::Found(vec![center]));
+}
+
+#[test]
+fn temporary_block_changes_the_path_only_for_this_approach() {
+    let region = flat_region();
+    let from = world_of(100, 100, FLOOR);
+    let to = world_of(112, 100, FLOOR);
+    let mut navigator = region.navigator();
+    let direct = found(navigator.route(from, to, 30).unwrap());
+    assert_eq!(direct.len(), 1);
+    assert!(navigator.block_exit(from, direct[0]).unwrap());
+    assert!(!navigator.can_walk(from, direct[0]).unwrap());
+    assert!(!navigator.block_exit(from, direct[0]).unwrap());
+
+    let detour = found(navigator.route(from, to, 30).unwrap());
+    let mut position = from;
+    for point in detour {
+        assert!(navigator.can_walk(position, point).unwrap());
+        position = point;
+    }
+    assert!(distance_squared(position, to) <= 30 * 30);
+    navigator.reset_obstacles();
+    assert_eq!(navigator.route(from, to, 30).unwrap(), Route::Found(direct));
+}
+
+#[test]
+fn a_wall_inside_the_radius_prevents_arrival_and_corner_cutting() {
+    let region = TestRegion::new();
+    region.write(|x, y| {
+        let flags = if x == 100 && (98..=102).contains(&y) {
+            OPEN & !FLAG_E
+        } else {
+            OPEN
+        };
+        vec![(FLOOR, flags)]
+    });
+    let from = world_of(100, 100, FLOOR);
+    let target = world_of(101, 100, FLOOR);
+    let mut navigator = region.navigator();
+    assert!(!navigator.can_walk(from, target).unwrap());
+    assert!(!navigator.can_walk(from, world_of(101, 101, FLOOR)).unwrap());
+    let path = found(navigator.route(from, target, 30).unwrap());
+    assert!(!path.is_empty());
+    let last = *path.last().unwrap();
+    assert!(navigator.can_walk(last, target).unwrap());
+    assert!(distance_squared(last, target) <= 30 * 30);
+}
+
+#[test]
+fn segment_checks_the_actual_offset_within_the_cell() {
+    // У старта y на одну единицу ниже границы клетки. Сначала пересекаем
+    // горизонтальную границу, хотя основное направление движения восточное.
+    let steps: Vec<_> = line_steps([1, 15, 0], [42, 24, 0]).collect();
+    assert_eq!(steps, [(0, 1), (1, 0), (1, 0)]);
+    let reverse: Vec<_> = line_steps([42, 24, 0], [1, 15, 0]).collect();
+    assert_eq!(reverse, [(-1, 0), (-1, 0), (0, -1)]);
+}
+
+#[test]
+fn reverse_search_preserves_a_one_way_drop_on_a_layered_cell() {
+    let region = TestRegion::new();
+    region.write(|x, y| match (x, y) {
+        (100, 100) => vec![(FLOOR, FLAG_E), (FLOOR + MAX_DROP, FLAG_E)],
+        (101, 100) => vec![(FLOOR, 0)],
+        _ => vec![(FLOOR, 0)],
+    });
+    let mut navigator = region.navigator();
+    let high = navigator
+        .node_at(world_of(100, 100, FLOOR + MAX_DROP))
+        .unwrap()
+        .unwrap();
+    let low = navigator
+        .node_at(world_of(101, 100, FLOOR))
+        .unwrap()
+        .unwrap();
+    assert!(!navigator.sealed_goal(high, low).unwrap());
+    assert!(navigator.sealed_goal(low, high).unwrap());
+}
+
+#[test]
 fn wall_is_bypassed_through_the_only_opening() {
     let region = TestRegion::new();
     let opening_y = 112;
@@ -440,6 +537,13 @@ fn client_geodata_around_last_live_run() {
     let sealed = [-84661, 149989, -3127];
     assert_eq!(
         navigator.route(own, sealed, 30).unwrap(),
+        Route::Unreachable
+    );
+    // В 0.2.36 та же цель выбрана из другой точки. Проекция пути на плоскость
+    // допускала финиш на 121 единицу ниже цели при радиусе всего 80.
+    let origin = [-84904, 149912, -3120];
+    assert_eq!(
+        navigator.route(origin, sealed, 80).unwrap(),
         Route::Unreachable
     );
 }

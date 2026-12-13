@@ -675,6 +675,16 @@ mod tests {
     }
 
     fn approach_snapshot(name: &str, revision: u32, target: u32, own_x: i32) -> Vec<u8> {
+        approach_snapshot_at(name, revision, target, own_x, 200)
+    }
+
+    fn approach_snapshot_at(
+        name: &str,
+        revision: u32,
+        target: u32,
+        own_x: i32,
+        target_x: i32,
+    ) -> Vec<u8> {
         let mut payload = 7u32.to_le_bytes().to_vec();
         payload.extend([0; 8]); // tick_ms.
         payload.push(3);
@@ -686,7 +696,7 @@ mod tests {
         payload.extend(3u16.to_le_bytes());
         payload.extend(actor(90, 3, "", 1)); // Ближайший предмет не выбирается.
         payload.extend(actor(40, 1, "", 300));
-        payload.extend(actor(30, 2, "", 200));
+        payload.extend(actor(30, 2, "", target_x));
         payload.extend(0u16.to_le_bytes());
         payload
     }
@@ -740,7 +750,7 @@ mod tests {
         let mut stream = FragmentedStream::new(approach_input(6));
         let mut log = Vec::new();
         let session = Session { id: 7, pid: 42 };
-        approach_nearest(&mut stream, &session, initial, 80, |event| {
+        approach_nearest(&mut stream, &session, initial, 80, None, |event| {
             log.push(event.to_owned());
             Ok(())
         })
@@ -763,6 +773,267 @@ mod tests {
     }
 
     #[test]
+    fn mapped_approach_rejects_missing_or_corrupt_geodata_before_sending_commands() {
+        let root =
+            crate::run_log::create_run_directory(&std::env::temp_dir(), "eidolon-missing").unwrap();
+        let release = root.join("eidolon-test");
+        let local = release.join("geodata");
+        let shared = root.join("geodata");
+        std::fs::create_dir_all(&local).unwrap();
+        std::fs::create_dir(&shared).unwrap();
+        for corrupt in [false, true] {
+            if corrupt {
+                std::fs::write(local.join("20_18.l2j"), [255]).unwrap();
+                std::fs::write(shared.join("20_18.l2j"), vec![0; 256 * 256 * 3]).unwrap();
+            }
+            let mut stream = FragmentedStream::new(approach_input(6));
+            let error = approach_nearest(
+                &mut stream,
+                &Session { id: 7, pid: 42 },
+                world_snapshot(&approach_snapshot("Pawn", 1, 0, 0), 7).unwrap(),
+                80,
+                Some(release.clone()),
+                |_| Ok(()),
+            )
+            .unwrap_err();
+            assert!(error.starts_with("ERR-IG-034"), "{error}");
+            assert!(stream.outgoing.is_empty());
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn mapped_approach_replans_from_the_reported_position_when_the_target_moves() {
+        let mut input = frame(0x53, 6, &approach_snapshot("Pawn", 2, 30, 0));
+        input.extend(frame(0x53, 7, &approach_snapshot("Pawn", 3, 30, 0)));
+        input.extend(action_ack(8));
+        input.extend(movement_event(25, 20, 4, 90));
+        input.extend(frame(0x53, 9, &approach_snapshot_at("Pawn", 4, 30, 0, 280)));
+        input.extend(action_ack(10));
+        input.extend(movement_event(6, 20, 5, 245));
+        input.extend(frame(
+            0x53,
+            11,
+            &approach_snapshot_at("Pawn", 5, 30, 0, 280),
+        ));
+        let (result, log) = approach_on_flat_map(input);
+        result.unwrap();
+        assert!(log
+            .iter()
+            .any(|entry| entry.contains("reason=target_moved")));
+        assert!(log
+            .iter()
+            .any(|entry| entry.contains("attempt=2 origin=[90, 0, 0] target=[280, 0, 0]")));
+        assert!(log.last().unwrap().contains("distance_squared=1225"));
+    }
+
+    #[test]
+    fn moving_target_does_not_trigger_unbounded_retries() {
+        let mut input = frame(0x53, 6, &approach_snapshot("Pawn", 2, 30, 0));
+        input.extend(frame(0x53, 7, &approach_snapshot("Pawn", 3, 30, 0)));
+        for attempt in 0..4 {
+            let seq = 8 + 2 * attempt;
+            let revision = 4 + attempt;
+            let position = 10 + attempt as i32 * 10;
+            input.extend(action_ack(seq));
+            input.extend(movement_event(25, 20, revision, position));
+            let snapshot = approach_snapshot_at("Pawn", revision, 30, position, position + 200);
+            input.extend(frame(0x53, seq + 1, &snapshot));
+        }
+        let (result, log) = approach_on_flat_map(input);
+        assert!(result.unwrap_err().starts_with("ERR-IG-036"));
+        assert_eq!(
+            log.iter()
+                .filter(|line| line.starts_with("event=route_replan "))
+                .count(),
+            3
+        );
+        assert_eq!(
+            log.iter()
+                .filter(|line| line.starts_with("event=move_requested "))
+                .count(),
+            4
+        );
+        assert!(!log.iter().any(|line| line.contains("approach_confirmed")));
+    }
+
+    #[test]
+    fn confirmed_stop_avoids_the_blocked_exit_but_missing_observations_do_not_retry() {
+        for confirmed in [true, false] {
+            let mut input = frame(0x53, 6, &approach_snapshot("Pawn", 2, 30, 0));
+            input.extend(frame(0x53, 7, &approach_snapshot("Pawn", 3, 30, 0)));
+            input.extend(action_ack(8));
+            input.extend(movement_event(5, 20, 4, 0));
+            if confirmed {
+                input.extend(movement_event(6, 20, 5, 0));
+            }
+            input.extend(frame(0x53, 9, &approach_snapshot("Pawn", 5, 30, 0)));
+            // Обрыв канала до следующего ответа нельзя выдавать за прибытие.
+            let (result, log) = approach_on_flat_map(input);
+            assert!(result.unwrap_err().starts_with("ERR-IG-023"));
+            let commands: Vec<_> = log
+                .iter()
+                .filter(|line| line.starts_with("event=move_requested"))
+                .collect();
+            if confirmed {
+                assert_eq!(commands.len(), 2);
+                assert_ne!(commands[0], commands[1]);
+                assert!(log
+                    .iter()
+                    .any(|line| line.contains("reason=server_correction")));
+            } else {
+                assert_eq!(commands.len(), 1);
+                assert!(!log.iter().any(|line| line.contains("route_replan")));
+            }
+        }
+    }
+
+    fn approach_on_flat_map(input: Vec<u8>) -> (Result<(), String>, Vec<String>) {
+        let root =
+            crate::run_log::create_run_directory(&std::env::temp_dir(), "eidolon-follow").unwrap();
+        let map = root.join("geodata");
+        std::fs::create_dir(&map).unwrap();
+        let region = vec![0; 256 * 256 * 3];
+        for name in ["19_17.l2j", "19_18.l2j", "20_17.l2j", "20_18.l2j"] {
+            std::fs::write(map.join(name), &region).unwrap();
+        }
+        let mut log = Vec::new();
+        let result = approach_nearest(
+            &mut FragmentedStream::new(input),
+            &Session { id: 7, pid: 42 },
+            world_snapshot(&approach_snapshot("Pawn", 1, 0, 0), 7).unwrap(),
+            80,
+            Some(root.clone()),
+            |event| {
+                log.push(event.to_owned());
+                Ok(())
+            },
+        );
+        std::fs::remove_dir_all(root).unwrap();
+        (result, log)
+    }
+
+    #[test]
+    fn mapped_approach_follows_shared_geodata_and_requires_server_positions() {
+        use crate::navigation::{Navigator, Route};
+        use std::fs;
+
+        let root =
+            crate::run_log::create_run_directory(&std::env::temp_dir(), "eidolon-map").unwrap();
+        let release = root.join("eidolon-test");
+        let shared = root.join("geodata");
+        fs::create_dir_all(release.join("geodata")).unwrap();
+        fs::create_dir(&shared).unwrap();
+        // Начало (0, 0) на стыке четырёх регионов. Стена продолжается по
+        // обе стороны от границы, чтобы с края клетки нельзя было срезать путь.
+        let mut region = vec![0u8; 256 * 256 * 3];
+        for name in ["19_17.l2j", "19_18.l2j"] {
+            fs::write(shared.join(name), &region).unwrap();
+        }
+        let mut block = vec![1];
+        for x in 0..8 {
+            let directions = if x == 3 { 0x0eu16 } else { 0x0f };
+            for _ in 0..8 {
+                block.extend(directions.to_le_bytes());
+            }
+        }
+        let mut north = region.clone();
+        let last_y = 255 * 3;
+        north.splice(last_y..last_y + 3, block.iter().copied());
+        fs::write(shared.join("20_17.l2j"), north).unwrap();
+        region.splice(..3, block);
+        fs::write(shared.join("20_18.l2j"), region).unwrap();
+        let Route::Found(points) = Navigator::new(&shared)
+            .route([0; 3], [200, 0, 0], 80)
+            .unwrap()
+        else {
+            panic!("ожидался обход стены");
+        };
+        assert!(points.len() > 1);
+        let mut input = frame(0x53, 6, &approach_snapshot("Pawn", 2, 30, 0));
+        input.extend(frame(0x53, 7, &approach_snapshot("Pawn", 3, 30, 0)));
+        let mut expected = frame(0x52, 6, &7u32.to_le_bytes());
+        expected.extend(frame(0x52, 7, &7u32.to_le_bytes()));
+        for (index, point) in points.iter().enumerate() {
+            let seq = 8 + 2 * index as u32;
+            let mut command = 7u32.to_le_bytes().to_vec();
+            command.extend(seq.to_le_bytes());
+            command.extend(1u16.to_le_bytes());
+            let mut stopped = movement_header(seq, 2);
+            stopped.extend(6u16.to_le_bytes());
+            stopped.extend(20u32.to_le_bytes());
+            for coordinate in point {
+                command.extend(coordinate.to_le_bytes());
+                stopped.extend(coordinate.to_le_bytes());
+            }
+            stopped.extend([0; 4]);
+            expected.extend(frame(0x30, seq, &command));
+            expected.extend(frame(0x52, seq + 1, &7u32.to_le_bytes()));
+            input.extend(action_ack(seq));
+            input.extend(frame(0x40, 0, &stopped));
+            input.extend(frame(
+                0x53,
+                seq + 1,
+                &approach_snapshot("Pawn", seq, 30, point[0]),
+            ));
+        }
+        let mut stream = FragmentedStream::new(input);
+        let mut log = Vec::new();
+        let result = approach_nearest(
+            &mut stream,
+            &Session { id: 7, pid: 42 },
+            world_snapshot(&approach_snapshot("Pawn", 1, 0, 0), 7).unwrap(),
+            80,
+            Some(release),
+            |event| {
+                log.push(event.to_owned());
+                Ok(())
+            },
+        );
+        fs::remove_dir_all(root).unwrap();
+        result.unwrap();
+        assert_eq!(stream.outgoing, expected);
+        assert!(log.contains(&format!("event=geodata_ready directory={shared:?}")));
+        assert!(log.last().unwrap().contains("source=Stopped"));
+    }
+
+    #[test]
+    fn server_destination_at_origin_is_logged_without_confirming_arrival() {
+        let initial = world_snapshot(&approach_snapshot("Pawn", 1, 0, 0), 7).unwrap();
+        let mut input = frame(0x53, 6, &approach_snapshot("Pawn", 2, 30, 0));
+        input.extend(frame(0x53, 7, &approach_snapshot("Pawn", 3, 30, 0)));
+        input.extend(action_ack(8));
+        input.extend(movement_event(5, 20, 4, 0));
+        for seq in 9..=30 {
+            input.extend(frame(0x53, seq, &approach_snapshot("Pawn", 4, 30, 0)));
+        }
+        let mut log = Vec::new();
+        let result = approach_nearest(
+            &mut FragmentedStream::new(input),
+            &Session { id: 7, pid: 42 },
+            initial,
+            80,
+            None,
+            |event| {
+                log.push(event.to_owned());
+                Ok(())
+            },
+        );
+        let error = result.unwrap_err();
+        assert!(
+            error.starts_with("ERR-IG-025: сервер вернул исходную точку"),
+            "{error}"
+        );
+        assert_eq!(
+            log.iter()
+                .filter(|line| line.starts_with("event=move_zero_distance "))
+                .count(),
+            1
+        );
+        assert!(!log.iter().any(|line| line.contains("approach_confirmed")));
+    }
+
+    #[test]
     fn pawn_does_not_report_arrival_using_movement_destination() {
         let initial = world_snapshot(&approach_snapshot("Pawn", 1, 0, 0), 7).unwrap();
         let mut stream = FragmentedStream::new(approach_input(5));
@@ -772,6 +1043,7 @@ mod tests {
             &Session { id: 7, pid: 42 },
             initial,
             80,
+            None,
             |event| {
                 log.push(event.to_owned());
                 Ok(())
@@ -804,6 +1076,7 @@ mod tests {
             &Session { id: 7, pid: 42 },
             initial,
             80,
+            None,
             |event| {
                 log.push(event.to_owned());
                 Ok(())
@@ -823,6 +1096,7 @@ mod tests {
             &Session { id: 7, pid: 42 },
             initial,
             80,
+            None,
             |event| {
                 log.push(event.to_owned());
                 Ok(())
@@ -847,6 +1121,7 @@ mod tests {
                 &Session { id: 7, pid: 42 },
                 initial,
                 80,
+                None,
                 |_| Ok(()),
             );
             assert!(
@@ -1073,7 +1348,7 @@ mod tests {
             initial,
             80,
             Duration::ZERO,
-            Some(directory.clone()),
+            Some(directory.join("eidolon-test")),
             |_| Ok(()),
         );
         let error = result.unwrap_err();

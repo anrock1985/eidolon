@@ -5,7 +5,7 @@ use super::protocol::{put_string, take, take_string, Session, INVALID_FRAME};
 use crate::navigation::{Navigator, Route};
 use crate::world::{distance_squared, Position};
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -14,12 +14,11 @@ pub(super) const ACTION_TIMEOUT: Duration = Duration::from_secs(15);
 pub(super) const CLIENT_MOVEMENT_CAPABILITY: u32 = 0x0200;
 const CHAT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Маршрут с обходом длиннее одиночного подхода: несколько отрезков и пересчёт.
-const NAVIGATION_TIMEOUT: Duration = Duration::from_secs(30);
+pub(super) const NAVIGATION_TIMEOUT: Duration = Duration::from_secs(30);
 /// Отрезок считается пройденным, когда клиент подошёл к точке настолько.
 const LEG_TOLERANCE: u32 = 24;
 const LEG_TOLERANCE_SQUARED: u128 = (LEG_TOLERANCE as u128) * (LEG_TOLERANCE as u128);
-/// Клиент присылает позицию во время движения примерно раз в полсекунды.
-/// Более долгое молчание означает, что персонаж остановился.
+/// Застревание подтверждают только новые наблюдения без приближения к точке.
 const LEG_STALL: Duration = Duration::from_millis(1500);
 const LEG_START_TIMEOUT: Duration = Duration::from_secs(5);
 /// Сколько раз маршрут пересчитывается от фактической точки остановки.
@@ -35,11 +34,11 @@ pub(super) fn approach_nearest(
     session: &Session,
     initial: WorldSnapshot,
     radius: u32,
-    record: impl FnMut(&str) -> Result<(), String>,
+    release: Option<PathBuf>,
+    mut record: impl FnMut(&str) -> Result<(), String>,
 ) -> Result<(), String> {
-    ActionRun::new(session, initial)
-        .approach(stream, radius, None, record)
-        .map(|_| ())
+    let mut run = ActionRun::new(session, initial, release, &mut record)?;
+    run.approach(stream, radius, None, record).map(|_| ())
 }
 
 pub(super) fn route_then_chat(
@@ -48,29 +47,10 @@ pub(super) fn route_then_chat(
     initial: WorldSnapshot,
     radius: u32,
     settle: Duration,
-    geodata: Option<PathBuf>,
+    release: Option<PathBuf>,
     mut record: impl FnMut(&str) -> Result<(), String>,
 ) -> Result<(), String> {
-    let mut run = match geodata {
-        Some(directory) => {
-            let mut navigator = Navigator::new(directory);
-            if !navigator.covers(initial.own.position)? {
-                return Err(format!(
-                    "ERR-IG-034: нет файлов геодаты для региона персонажа {:?}; положите файлы XX_YY.l2j в {}",
-                    initial.own.position,
-                    navigator.directory().display()
-                ));
-            }
-            record(&format!(
-                "event=geodata_ready directory={:?}",
-                navigator.directory()
-            ))?;
-            ActionRun::new(session, initial).with_navigation(navigator)
-        }
-        // Без геодаты маршрут не строится: так проверяются только сценарии
-        // протокола с заранее заданной траекторией.
-        None => ActionRun::new(session, initial),
-    };
+    let mut run = ActionRun::new(session, initial, release, &mut record)?;
     let mut visited = Vec::new();
     for step in 1..=ROUTE_TARGETS {
         record(&format!(
@@ -99,6 +79,32 @@ pub(super) fn route_timeout(settle: Duration) -> Duration {
     (ACTION_TIMEOUT + NAVIGATION_TIMEOUT + settle) * ROUTE_TARGETS as u32 + CHAT_TIMEOUT
 }
 
+fn load_navigation(
+    release: &Path,
+    position: Position,
+    record: &mut impl FnMut(&str) -> Result<(), String>,
+) -> Result<Navigator, String> {
+    // Наборы разных версий клиента не смешиваем. Повреждение файла не скрываем.
+    for root in std::iter::once(release).chain(release.parent()) {
+        let directory = root.join("geodata");
+        record(&format!(
+            "event=geodata_probe directory={directory:?} position={position:?}"
+        ))?;
+        let mut navigator = Navigator::new(directory);
+        if navigator.covers(position)? {
+            record(&format!(
+                "event=geodata_ready directory={:?}",
+                navigator.directory()
+            ))?;
+            return Ok(navigator);
+        }
+    }
+    Err(format!(
+        "ERR-IG-034: нет геодаты XX_YY.l2j для {position:?} в geodata рядом с программой или уровнем выше ({})",
+        release.display()
+    ))
+}
+
 fn check_distance(squared: u128) -> Result<(), String> {
     if squared > MAX_APPROACH_DISTANCE.pow(2) {
         return Err(format!(
@@ -106,23 +112,6 @@ fn check_distance(squared: u128) -> Result<(), String> {
         ));
     }
     Ok(())
-}
-
-/// Достигнута ли точка отрезка. Промежуточная проверяется с допуском сегмента,
-/// последняя — по радиусу вокруг самой цели.
-fn reached(
-    position: Position,
-    waypoint: Position,
-    target: Position,
-    radius: u32,
-    final_leg: bool,
-) -> bool {
-    let (goal, limit) = if final_leg {
-        (target, u128::from(radius) * u128::from(radius))
-    } else {
-        (waypoint, LEG_TOLERANCE_SQUARED)
-    };
-    distance_squared(position, goal) <= limit
 }
 
 /// Предел времени отрезка с запасом относительно скорости персонажа.
@@ -147,23 +136,88 @@ enum Evidence {
     Chat { confirmed: bool },
 }
 
-/// Параметры одного отрезка маршрута.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PositionSource {
+    Server,
+    Client,
+}
+
 struct RouteLeg {
     origin: Position,
     waypoint: Position,
-    final_leg: bool,
+    next: Option<Position>,
+    source: PositionSource,
 }
 
-/// Итог одного отрезка: точка достигнута или персонаж остановился.
+struct LegSample {
+    position: Position,
+    source: &'static str,
+    destination: Option<Position>,
+    stalled: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReplanReason {
+    TargetMoved,
+    ActorBlocking,
+    ServerCorrection,
+    NoProgress,
+}
+
+impl ReplanReason {
+    fn label(self) -> &'static str {
+        match self {
+            Self::TargetMoved => "target_moved",
+            Self::ActorBlocking => "actor_blocking",
+            Self::ServerCorrection => "server_correction",
+            Self::NoProgress => "no_progress",
+        }
+    }
+}
+
 enum LegOutcome {
-    Reached(Position),
-    Stalled(Position),
+    Turn(Position),
+    Arrived(Position, &'static str, Position),
+    Replan {
+        position: Position,
+        target: ActorSummary,
+        reason: ReplanReason,
+    },
 }
 
-/// Итог маршрута: все точки пройдены или нужен пересчёт.
-enum WalkOutcome {
-    Arrived(Position),
-    Stalled(Position),
+struct Progress {
+    best_distance: u128,
+    last_progress: Instant,
+    last_report: Option<(u64, Position)>,
+}
+
+impl Progress {
+    fn new(leg: &RouteLeg, now: Instant) -> Self {
+        Self {
+            best_distance: distance_squared(leg.origin, leg.waypoint),
+            last_progress: now,
+            last_report: None,
+        }
+    }
+
+    fn observe(
+        &mut self,
+        stamp: u64,
+        position: Position,
+        waypoint: Position,
+        now: Instant,
+    ) -> bool {
+        if self.last_report == Some((stamp, position)) {
+            return false;
+        }
+        let distance = distance_squared(position, waypoint);
+        if self.last_report.is_none() || distance < self.best_distance {
+            self.last_progress = now;
+            self.best_distance = self.best_distance.min(distance);
+        }
+        self.last_report = Some((stamp, position));
+        true
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -257,6 +311,19 @@ impl MovementObservation {
         self.latest_revision = revision;
         true
     }
+
+    fn log_zero_distance(
+        &self,
+        target_id: u32,
+        origin: Position,
+        requested: Position,
+        record: &mut impl FnMut(&str) -> Result<(), String>,
+    ) -> Result<(), String> {
+        record(&format!(
+            "event=move_zero_distance target_id={target_id} origin={origin:?} requested={requested:?} revision={}",
+            self.latest_revision
+        ))
+    }
 }
 
 struct ActionRun {
@@ -272,8 +339,16 @@ struct ActionRun {
 }
 
 impl ActionRun {
-    fn new(session: &Session, initial: WorldSnapshot) -> Self {
-        Self {
+    fn new(
+        session: &Session,
+        initial: WorldSnapshot,
+        release: Option<PathBuf>,
+        record: &mut impl FnMut(&str) -> Result<(), String>,
+    ) -> Result<Self, String> {
+        let navigator = release
+            .map(|directory| load_navigation(&directory, initial.own.position, record))
+            .transpose()?;
+        Ok(Self {
             session_id: session.id,
             own_id: initial.own.id,
             own_name: initial.own_name,
@@ -282,13 +357,8 @@ impl ActionRun {
             next_seq: 6,
             deadline: Instant::now() + ACTION_TIMEOUT,
             route_position: None,
-            navigator: None,
-        }
-    }
-
-    fn with_navigation(mut self, navigator: Navigator) -> Self {
-        self.navigator = Some(navigator);
-        self
+            navigator,
+        })
     }
 
     fn approach(
@@ -352,309 +422,392 @@ impl ActionRun {
         let origin = self.route_position.unwrap_or(selected.own.position);
         let destination = target.position;
         let squared = distance_squared(origin, destination);
-        if squared <= radius_squared {
+        if let Some(navigator) = self.navigator.as_mut() {
+            navigator.reset_obstacles();
+        }
+        self.update_actors(&selected, target.id);
+        if squared <= radius_squared && self.clear_to_target(origin, destination)? {
             if visited.is_some() {
                 return Err("ERR-IG-022: цель оказалась в радиусе до команды движения".into());
             }
             record(&format!(
-            "event=approach_confirmed target_id={} distance_squared={squared} radius={radius} moved=false",
-            target.id
-        ))?;
+                "event=approach_confirmed target_id={} distance_squared={squared} radius={radius} moved=false",
+                target.id
+            ))?;
             return Ok(target.id);
         }
         check_distance(squared)?;
 
-        if visited.is_some() && self.navigator.is_some() {
-            return self.navigate(stream, origin, target, radius, &mut record);
-        }
-
-        let mut observation = MovementObservation::new(selected.revision);
-        let mut movement = Vec::new();
-        let command_kind = if visited.is_some() {
-            observation.client = Some(ClientMovement {
-                command_id: self.next_seq,
-                origin,
-                destination,
-                requested_tick: None,
-                observed_tick: None,
-                report: None,
-            });
-            for coordinate in origin {
-                movement.extend(coordinate.to_le_bytes());
-            }
-            24
+        let source = if visited.is_some() {
+            PositionSource::Client
         } else {
-            1
+            PositionSource::Server
         };
-        for coordinate in destination {
+        self.navigate(stream, origin, target, radius, source, &mut record)
+    }
+
+    fn update_actors(&mut self, snapshot: &WorldSnapshot, target_id: u32) {
+        if let Some(navigator) = &mut self.navigator {
+            navigator.update_actors(
+                snapshot
+                    .actors
+                    .iter()
+                    .filter(|actor| {
+                        actor.id != 0 && actor.id != self.own_id && actor.id != target_id
+                    })
+                    .filter(|actor| !actor.dead && matches!(actor.kind, 1 | 2))
+                    .map(|actor| actor.position),
+            );
+        }
+    }
+
+    fn clear_to_target(&mut self, from: Position, to: Position) -> Result<bool, String> {
+        match self.navigator.as_mut() {
+            Some(navigator) => navigator.clear_to_target(from, to),
+            None => Ok(true),
+        }
+    }
+
+    fn plan_route(
+        &mut self,
+        position: Position,
+        target: ActorSummary,
+        radius: u32,
+        attempt: u32,
+        record: &mut impl FnMut(&str) -> Result<(), String>,
+    ) -> Result<Vec<Position>, String> {
+        let Some(navigator) = self.navigator.as_mut() else {
+            // Прямой подход пункта 3 и протокольные тесты с заданной траекторией.
+            return Ok(vec![target.position]);
+        };
+        let started = Instant::now();
+        let route = navigator.route(position, target.position, radius)?;
+        record(&format!(
+            "event=route_search target_id={} attempt={attempt} origin={position:?} target={:?} elapsed_us={} result={}",
+            target.id, target.position, started.elapsed().as_micros(), match &route {
+                Route::Found(_) => "found",
+                Route::UnknownArea => "unknown_area",
+                Route::Unreachable => "unreachable",
+                Route::BudgetExceeded => "budget_exceeded",
+            }
+        ))?;
+        let waypoints = match route {
+            Route::Found(waypoints) => waypoints,
+            Route::UnknownArea => {
+                return Err(format!(
+                    "ERR-IG-034: геодата не покрывает точку {position:?} на маршруте к цели {}; проверьте файлы XX_YY.l2j",
+                    target.id
+                ))
+            }
+            Route::Unreachable => {
+                return Err(format!(
+                    "ERR-IG-035: путь к цели {} не найден с учётом геодаты и занятых участков",
+                    target.id
+                ))
+            }
+            Route::BudgetExceeded => {
+                return Err(format!(
+                    "ERR-IG-035: поиск пути к цели {} исчерпал предел раскрытых точек",
+                    target.id
+                ))
+            }
+        };
+        record(&format!(
+            "event=route_planned target_id={} attempt={attempt} origin={position:?} points={}",
+            target.id,
+            waypoints.len()
+        ))?;
+        if waypoints.is_empty() {
+            return Err("ERR-IG-035: персонаж вне радиуса, но навигатор вернул пустой путь".into());
+        }
+        Ok(waypoints)
+    }
+
+    fn navigate(
+        &mut self,
+        stream: &mut (impl Read + Write),
+        origin: Position,
+        mut target: ActorSummary,
+        radius: u32,
+        source: PositionSource,
+        record: &mut impl FnMut(&str) -> Result<(), String>,
+    ) -> Result<u32, String> {
+        if self.navigator.is_some() || source == PositionSource::Client {
+            self.deadline = Instant::now() + NAVIGATION_TIMEOUT;
+        }
+        let mut position = origin;
+        'plan: for attempt in 1..=MAX_REPLANS + 1 {
+            let waypoints = self.plan_route(position, target, radius, attempt, record)?;
+            for (index, &waypoint) in waypoints.iter().enumerate() {
+                let leg = RouteLeg {
+                    origin: position,
+                    waypoint,
+                    next: waypoints.get(index + 1).copied(),
+                    source,
+                };
+                match self.walk_leg(stream, &leg, target, radius, record)? {
+                    LegOutcome::Turn(turn) => position = turn,
+                    LegOutcome::Arrived(arrived, evidence, current_target) => {
+                        let squared = distance_squared(arrived, current_target);
+                        record(&format!(
+                            "event=approach_confirmed target_id={} position={arrived:?} source={evidence} distance_squared={squared} radius={radius} moved=true",
+                            target.id
+                        ))?;
+                        self.route_position = Some(arrived);
+                        return Ok(target.id);
+                    }
+                    LegOutcome::Replan {
+                        position: observed,
+                        target: updated,
+                        reason,
+                    } => {
+                        let blocked_exit = matches!(
+                            reason,
+                            ReplanReason::ServerCorrection | ReplanReason::NoProgress
+                        );
+                        if blocked_exit {
+                            record(&format!(
+                                "event=route_stalled target_id={} attempt={attempt} position={observed:?} reason={}",
+                                target.id, reason.label()
+                            ))?;
+                        }
+                        if attempt > MAX_REPLANS {
+                            break 'plan;
+                        }
+                        if !blocked_exit {
+                            check_distance(distance_squared(observed, updated.position))?;
+                        } else if let Some(navigator) = &mut self.navigator {
+                            if !navigator.block_exit(observed, waypoint)? {
+                                return Err(format!(
+                                    "ERR-IG-036: нет нового направления обхода из точки {observed:?}"
+                                ));
+                            }
+                        }
+                        record(&format!(
+                            "event=route_replan target_id={} attempt={attempt} position={observed:?} reason={}",
+                            target.id, reason.label()
+                        ))?;
+                        position = observed;
+                        target = updated;
+                        continue 'plan;
+                    }
+                }
+            }
+        }
+        Err(format!(
+            "ERR-IG-036: маршрут к цели {} не пройден, предел пересчётов {MAX_REPLANS}",
+            target.id
+        ))
+    }
+
+    fn start_leg(
+        &mut self,
+        stream: &mut (impl Read + Write),
+        leg: &RouteLeg,
+        target_id: u32,
+        record: &mut impl FnMut(&str) -> Result<(), String>,
+    ) -> Result<Evidence, String> {
+        let mut observation = MovementObservation::new(self.oldest_revision);
+        let mut movement = Vec::with_capacity(24);
+        let (kind, ack) = match leg.source {
+            PositionSource::Server => {
+                record(&format!(
+                    "event=move_requested target_id={target_id} origin={:?} destination={:?}",
+                    leg.origin, leg.waypoint
+                ))?;
+                (1, "move_ack")
+            }
+            PositionSource::Client => {
+                record(&format!(
+                    "event=route_leg_requested target_id={target_id} origin={:?} waypoint={:?} final={}",
+                    leg.origin, leg.waypoint, leg.next.is_none()
+                ))?;
+                observation.client = Some(ClientMovement {
+                    command_id: self.next_seq,
+                    origin: leg.origin,
+                    destination: leg.waypoint,
+                    requested_tick: None,
+                    observed_tick: None,
+                    report: None,
+                });
+                for coordinate in leg.origin {
+                    movement.extend(coordinate.to_le_bytes());
+                }
+                (24, "route_leg_ack")
+            }
+        };
+        for coordinate in leg.waypoint {
             movement.extend(coordinate.to_le_bytes());
         }
-        record(&format!(
-            "event=move_requested target_id={} origin={origin:?} destination={destination:?}",
-            target.id
-        ))?;
         let mut evidence = Evidence::Movement(observation);
-        self.command(stream, command_kind, &movement, &mut evidence)?;
-        record(&format!("event=move_ack target_id={} status=0", target.id))?;
-        let mut previous_observation = None;
+        self.command(stream, kind, &movement, &mut evidence)?;
+        record(&format!("event={ack} target_id={target_id} status=0"))?;
+        Ok(evidence)
+    }
+
+    fn walk_leg(
+        &mut self,
+        stream: &mut (impl Read + Write),
+        leg: &RouteLeg,
+        target: ActorSummary,
+        radius: u32,
+        record: &mut impl FnMut(&str) -> Result<(), String>,
+    ) -> Result<LegOutcome, String> {
+        let mut evidence = self.start_leg(stream, leg, target.id, record)?;
+        let started = Instant::now();
+        let mut progress = Progress::new(leg, started);
+        let mut previous = None;
+        let mut zero_since = None;
+        let timeout = leg_timeout(leg.origin, leg.waypoint);
         loop {
             let snapshot = self.snapshot(stream, &mut evidence)?;
             let Evidence::Movement(observation) = evidence else {
                 return Err(INVALID_FRAME.into());
             };
+            let actor = current_target(&snapshot, target.id)?;
+            if snapshot.target_id != target.id {
+                return Err("ERR-IG-022: цель сменилась во время подхода".into());
+            }
             let state = (snapshot.own.position, observation);
-            if previous_observation != Some(state) {
+            if previous != Some(state) {
                 record(&format!(
                     "event=movement_observation snapshot_position={:?} destination={:?} actual={:?} stale={} revision={} client={:?}",
                     snapshot.own.position, observation.destination, observation.actual,
                     observation.stale, snapshot.revision, observation.client
                 ))?;
-                previous_observation = Some(state);
+                previous = Some(state);
             }
-            let actor = current_target(&snapshot, target.id)?;
-            if snapshot.target_id != target.id || actor.position != destination {
-                return Err("ERR-IG-022: цель сменилась или переместилась во время подхода".into());
+            let now = Instant::now();
+            if observation.destination == Some(leg.origin) {
+                if zero_since.is_none() {
+                    observation.log_zero_distance(target.id, leg.origin, leg.waypoint, record)?;
+                    zero_since = Some(now);
+                }
+            } else {
+                zero_since = None;
             }
-            // Снимок может содержать позицию, наблюдавшуюся до команды.
-            // Для подтверждения подхода нужно свежее наблюдение.
-            let position_evidence = match observation.client {
+
+            let sample = match observation.client {
                 Some(client) => client
                     .report
-                    .map(|(_, position)| ("ClientPositionReported", position)),
-                None => observation.actual,
+                    .map(|(tick, position)| (tick, "ClientPositionReported", position)),
+                None => observation.actual.map(|(source, position)| {
+                    (u64::from(observation.latest_revision), source, position)
+                }),
             };
-            if let Some((source, position)) = position_evidence {
-                let squared = distance_squared(position, actor.position);
-                if position != origin && squared <= radius_squared {
-                    record(&format!(
-                    "event=approach_confirmed target_id={} position={position:?} source={source} distance_squared={squared} radius={radius} moved=true",
-                    target.id
-                    ))?;
-                    if observation.client.is_some() {
-                        self.route_position = Some(position);
-                    }
-                    return Ok(target.id);
-                }
-            }
-            thread::sleep(POLL_INTERVAL);
-            if Instant::now() >= self.deadline && position_evidence.is_none() {
-                if observation.client.is_some() {
-                    return Err(
-                        "ERR-IG-025: не получена клиентская позиция после наблюдаемого MoveToFrom"
-                            .into(),
-                    );
-                }
-                return Err(
-                    "ERR-IG-025: сервис IG не передал свежую фактическую позицию после MoveTo"
-                        .into(),
-                );
-            }
-        }
-    }
-
-    /// Ведёт персонажа по точкам маршрута, пересчитывая путь после остановки.
-    fn navigate(
-        &mut self,
-        stream: &mut (impl Read + Write),
-        origin: Position,
-        target: ActorSummary,
-        radius: u32,
-        record: &mut impl FnMut(&str) -> Result<(), String>,
-    ) -> Result<u32, String> {
-        self.deadline = Instant::now() + NAVIGATION_TIMEOUT;
-        let mut position = origin;
-        for attempt in 1..=MAX_REPLANS + 1 {
-            let navigator = self
-                .navigator
-                .as_mut()
-                .ok_or("ERR-IG-034: маршрут запрошен без геодаты")?;
-            let route = navigator.route(position, target.position, radius)?;
-            let waypoints = match route {
-                Route::Found(waypoints) => waypoints,
-                Route::UnknownArea => {
-                    return Err(format!(
-                        "ERR-IG-034: геодата не покрывает точку {position:?} на маршруте к цели {}; проверьте файлы XX_YY.l2j",
-                        target.id
-                    ))
-                }
-                Route::Unreachable => {
-                    return Err(format!(
-                        "ERR-IG-035: путь к цели {} не найден в области поиска; цель отделена стеной, обрывом или этажом",
-                        target.id
-                    ))
-                }
-                Route::BudgetExceeded => {
-                    return Err(format!(
-                        "ERR-IG-035: поиск пути к цели {} исчерпал предел раскрытых точек",
-                        target.id
-                    ))
-                }
-            };
-            record(&format!(
-                "event=route_planned target_id={} attempt={attempt} origin={position:?} points={}",
-                target.id,
-                waypoints.len()
-            ))?;
-            match self.walk(stream, position, &waypoints, target, radius, record)? {
-                WalkOutcome::Arrived(arrived) => {
-                    self.route_position = Some(arrived);
-                    let squared = distance_squared(arrived, target.position);
-                    record(&format!(
-                        "event=approach_confirmed target_id={} position={arrived:?} source=ClientPositionReported distance_squared={squared} radius={radius} moved=true",
-                        target.id
-                    ))?;
-                    return Ok(target.id);
-                }
-                WalkOutcome::Stalled(stopped) => {
-                    record(&format!(
-                        "event=route_stalled target_id={} attempt={attempt} position={stopped:?}",
-                        target.id
-                    ))?;
-                    position = stopped;
-                }
-            }
-        }
-        Err(format!(
-            "ERR-IG-036: маршрут к цели {} не пройден за {MAX_REPLANS} пересчёта",
-            target.id
-        ))
-    }
-
-    /// Проходит все точки маршрута по порядку.
-    fn walk(
-        &mut self,
-        stream: &mut (impl Read + Write),
-        mut position: Position,
-        waypoints: &[Position],
-        target: ActorSummary,
-        radius: u32,
-        record: &mut impl FnMut(&str) -> Result<(), String>,
-    ) -> Result<WalkOutcome, String> {
-        for (index, waypoint) in waypoints.iter().enumerate() {
-            let final_leg = index + 1 == waypoints.len();
-            if reached(position, *waypoint, target.position, radius, final_leg) {
-                // Предыдущий отрезок закончился прямо у этой точки.
-                continue;
-            }
-            let leg = RouteLeg {
-                origin: position,
-                waypoint: *waypoint,
-                final_leg,
-            };
-            match self.walk_leg(stream, leg, target, radius, record)? {
-                LegOutcome::Reached(arrived) => position = arrived,
-                LegOutcome::Stalled(stopped) => return Ok(WalkOutcome::Stalled(stopped)),
-            }
-        }
-        Ok(WalkOutcome::Arrived(position))
-    }
-
-    /// Выполняет один отрезок маршрута и ждёт фактическую позицию клиента.
-    fn walk_leg(
-        &mut self,
-        stream: &mut (impl Read + Write),
-        leg: RouteLeg,
-        target: ActorSummary,
-        radius: u32,
-        record: &mut impl FnMut(&str) -> Result<(), String>,
-    ) -> Result<LegOutcome, String> {
-        let RouteLeg {
-            origin,
-            waypoint,
-            final_leg,
-        } = leg;
-        record(&format!(
-            "event=route_leg_requested target_id={} origin={origin:?} waypoint={waypoint:?} final={final_leg}",
-            target.id
-        ))?;
-        let mut movement = Vec::with_capacity(24);
-        for coordinate in origin {
-            movement.extend(coordinate.to_le_bytes());
-        }
-        for coordinate in waypoint {
-            movement.extend(coordinate.to_le_bytes());
-        }
-        let mut evidence = Evidence::Movement(MovementObservation::new(self.oldest_revision));
-        let Evidence::Movement(observation) = &mut evidence else {
-            unreachable!("движение создано выше");
-        };
-        observation.client = Some(ClientMovement {
-            command_id: self.next_seq,
-            origin,
-            destination: waypoint,
-            requested_tick: None,
-            observed_tick: None,
-            report: None,
-        });
-        self.command(stream, 24, &movement, &mut evidence)?;
-        record(&format!(
-            "event=route_leg_ack target_id={} status=0",
-            target.id
-        ))?;
-
-        let started = Instant::now();
-        let timeout = leg_timeout(origin, waypoint);
-        let mut latest: Option<(u64, Position)> = None;
-        let mut last_progress = started;
-        // Сервер может заменить недоступную точку на ближайшую доступную.
-        let mut clamp_point: Option<Position> = None;
-        loop {
-            let snapshot = self.snapshot(stream, &mut evidence)?;
-            let Evidence::Movement(observation) = evidence else {
-                return Err(INVALID_FRAME.into());
-            };
-            let actor = current_target(&snapshot, target.id)?;
-            if snapshot.target_id != target.id || actor.position != target.position {
-                return Err("ERR-IG-022: цель сменилась или переместилась во время подхода".into());
-            }
-            if let Some(destination) = observation.destination {
-                if distance_squared(destination, waypoint) > LEG_TOLERANCE_SQUARED {
-                    clamp_point = Some(destination);
-                }
-            }
-            if let Some((tick, position)) = observation.client.and_then(|client| client.report) {
-                let progressed =
-                    latest.is_none_or(|(known, previous)| tick > known && previous != position);
-                if progressed {
-                    last_progress = Instant::now();
-                }
-                if latest.is_none_or(|(known, _)| tick > known) {
-                    latest = Some((tick, position));
-                }
-                match clamp_point {
-                    Some(point) => {
-                        // Ждём, пока клиент дойдёт до доступной точки, и
-                        // пересчитываем маршрут уже от неё.
-                        if distance_squared(position, point) <= LEG_TOLERANCE_SQUARED {
-                            return Ok(LegOutcome::Stalled(position));
+            if let Some((stamp, source, position)) = sample {
+                if progress.observe(stamp, position, leg.waypoint, now) {
+                    self.update_actors(&snapshot, target.id);
+                    let report = LegSample {
+                        position,
+                        source,
+                        destination: observation.destination,
+                        stalled: now.duration_since(progress.last_progress) >= LEG_STALL,
+                    };
+                    if let Some(outcome) =
+                        self.evaluate_position(leg, target, actor, radius, report)?
+                    {
+                        if matches!(outcome, LegOutcome::Turn(_) | LegOutcome::Arrived(..)) {
+                            record(&format!("event=route_leg_confirmed target_id={} position={position:?} source={source}", target.id))?;
                         }
-                    }
-                    None => {
-                        if reached(position, waypoint, target.position, radius, final_leg) {
-                            record(&format!(
-                                "event=route_leg_confirmed target_id={} position={position:?}",
-                                target.id
-                            ))?;
-                            return Ok(LegOutcome::Reached(position));
-                        }
+                        return Ok(outcome);
                     }
                 }
             }
-            if latest.is_none() && started.elapsed() >= LEG_START_TIMEOUT {
-                // Клиент не прислал ни одной позиции: движение не началось.
-                return Ok(LegOutcome::Stalled(origin));
+            if zero_since.is_some_and(|since| since.elapsed() >= LEG_START_TIMEOUT)
+                && progress
+                    .last_report
+                    .is_none_or(|(_, position)| position == leg.origin)
+            {
+                return Err(format!("ERR-IG-025: сервер вернул исходную точку {:?} вместо {:?}, смещение не подтверждено", leg.origin, leg.waypoint));
             }
-            if latest.is_some() && last_progress.elapsed() >= LEG_STALL {
-                let stopped = latest.map(|(_, position)| position).unwrap_or(origin);
-                return Ok(LegOutcome::Stalled(stopped));
-            }
-            if started.elapsed() >= timeout {
+            let missing_start = progress.last_report.is_none()
+                && zero_since.is_none()
+                && started.elapsed() >= LEG_START_TIMEOUT;
+            if self.navigator.is_some() && (missing_start || started.elapsed() >= timeout) {
                 return Err(format!(
-                    "ERR-IG-025: отрезок к точке {waypoint:?} не пройден за {timeout:?}; последняя позиция {latest:?}"
+                    "ERR-IG-025: отрезок к точке {:?} не подтверждён, последняя позиция {:?}",
+                    leg.waypoint, progress.last_report
                 ));
             }
             thread::sleep(POLL_INTERVAL);
         }
+    }
+
+    fn evaluate_position(
+        &mut self,
+        leg: &RouteLeg,
+        target: ActorSummary,
+        actor: ActorSummary,
+        radius: u32,
+        sample: LegSample,
+    ) -> Result<Option<LegOutcome>, String> {
+        let LegSample {
+            position,
+            source,
+            destination,
+            stalled,
+        } = sample;
+        let moved = actor.position != target.position;
+        if moved && self.navigator.is_none() {
+            return Err("ERR-IG-022: цель переместилась во время подхода".into());
+        }
+        let in_range = distance_squared(position, actor.position) <= u128::from(radius).pow(2);
+        if in_range && self.clear_to_target(position, actor.position)? {
+            if position != leg.origin {
+                return Ok(Some(LegOutcome::Arrived(position, source, actor.position)));
+            }
+            if moved {
+                return Err(
+                    "ERR-IG-022: цель приблизилась без подтверждения движения персонажа".into(),
+                );
+            }
+        }
+        if moved {
+            return Ok(Some(LegOutcome::Replan {
+                position,
+                target: actor,
+                reason: ReplanReason::TargetMoved,
+            }));
+        }
+        let near_turn = position != leg.origin
+            && distance_squared(position, leg.waypoint) <= LEG_TOLERANCE_SQUARED;
+        if let Some(navigator) = self.navigator.as_mut() {
+            if let Some(next) = leg.next.filter(|_| near_turn) {
+                if navigator.can_walk(position, next)? {
+                    return Ok(Some(LegOutcome::Turn(position)));
+                }
+            }
+            // Если занят только ранний срез, можно дойти до самого поворота.
+            let blocked_after_turn = near_turn
+                && leg
+                    .next
+                    .is_some_and(|next| !navigator.actors_clear(leg.waypoint, next));
+            if blocked_after_turn || !navigator.actors_clear(position, leg.waypoint) {
+                return Ok(Some(LegOutcome::Replan {
+                    position,
+                    target: actor,
+                    reason: ReplanReason::ActorBlocking,
+                }));
+            }
+        }
+        let corrected = destination.is_some_and(|point| {
+            (point == leg.origin || distance_squared(point, leg.waypoint) > LEG_TOLERANCE_SQUARED)
+                && distance_squared(position, point) <= LEG_TOLERANCE_SQUARED
+        });
+        if self.navigator.is_some() && (corrected || stalled || source == "Stopped") {
+            let reason = if corrected {
+                ReplanReason::ServerCorrection
+            } else {
+                ReplanReason::NoProgress
+            };
+            return Ok(Some(LegOutcome::Replan {
+                position,
+                target,
+                reason,
+            }));
+        }
+        Ok(None)
     }
 
     fn say_in_general_chat(
@@ -849,5 +1002,229 @@ impl ActionRun {
             _ => {}
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn flat_navigation() -> ActionRun {
+        let root =
+            crate::run_log::create_run_directory(&std::env::temp_dir(), "eidolon-actors").unwrap();
+        std::fs::write(root.join("20_18.l2j"), vec![0; 256 * 256 * 3]).unwrap();
+        let mut navigator = Navigator::new(&root);
+        assert!(navigator.covers([152, 152, 0]).unwrap());
+        std::fs::remove_dir_all(&root).unwrap();
+        ActionRun {
+            session_id: 1,
+            own_id: 1,
+            own_name: String::new(),
+            generation: 1,
+            oldest_revision: 1,
+            next_seq: 6,
+            deadline: Instant::now() + ACTION_TIMEOUT,
+            route_position: None,
+            navigator: Some(navigator),
+        }
+    }
+
+    #[test]
+    fn actor_crossing_a_live_leg_forces_a_detour_only_while_present() {
+        let mut run = flat_navigation();
+        let origin = [152, 152, 0];
+        let target = ActorSummary {
+            id: 2,
+            kind: 2,
+            position: [552, 152, 0],
+            dead: false,
+        };
+        let blocker = ActorSummary {
+            id: 3,
+            position: [360, 152, 0],
+            ..target
+        };
+        let mut world = WorldSnapshot {
+            generation: 1,
+            revision: 1,
+            own: ActorSummary {
+                id: 1,
+                kind: 1,
+                position: origin,
+                ..target
+            },
+            own_name: String::new(),
+            target_id: target.id,
+            actors: vec![
+                target,
+                ActorSummary {
+                    id: 1,
+                    kind: 1,
+                    ..blocker
+                },
+                ActorSummary {
+                    id: 4,
+                    dead: true,
+                    ..blocker
+                },
+                ActorSummary {
+                    id: 5,
+                    kind: 3,
+                    ..blocker
+                },
+                ActorSummary {
+                    id: 6,
+                    position: [360, 152, 128],
+                    ..blocker
+                },
+            ],
+        };
+        run.update_actors(&world, target.id);
+        let direct = run
+            .plan_route(origin, target, 30, 1, &mut |_| Ok(()))
+            .unwrap();
+        assert_eq!(direct.len(), 1);
+        let position = [200, 152, 0];
+        for (kind, source) in [(1, PositionSource::Server), (2, PositionSource::Client)] {
+            world.actors.push(ActorSummary { kind, ..blocker });
+            run.update_actors(&world, target.id);
+            let leg = RouteLeg {
+                origin,
+                waypoint: direct[0],
+                next: None,
+                source,
+            };
+            let sample = LegSample {
+                position,
+                source: if source == PositionSource::Server {
+                    "PositionValidated"
+                } else {
+                    "ClientPositionReported"
+                },
+                destination: Some(leg.waypoint),
+                stalled: false,
+            };
+            assert!(matches!(
+                run.evaluate_position(&leg, target, target, 30, sample).unwrap(),
+                Some(LegOutcome::Replan { reason: ReplanReason::ActorBlocking, position: observed, .. }) if observed == position
+            ));
+            let detour = run
+                .plan_route(position, target, 30, 2, &mut |_| Ok(()))
+                .unwrap();
+            assert!(detour.len() > 1);
+            let mut start = position;
+            for end in detour {
+                // Независимая проверка минимальной дистанции на всём отрезке.
+                for step in 0..=1000 {
+                    let distance: f64 = (0..2)
+                        .map(|axis| {
+                            let offset = f64::from(start[axis] - blocker.position[axis]);
+                            let delta = f64::from(end[axis] - start[axis]);
+                            (offset + delta * f64::from(step) / 1000.0).powi(2)
+                        })
+                        .sum();
+                    assert!(distance >= 32.0 * 32.0 - 1e-8);
+                }
+                start = end;
+            }
+            assert!(distance_squared(start, target.position) <= 30 * 30);
+            world.actors.pop();
+            run.update_actors(&world, target.id);
+            assert_eq!(
+                run.plan_route(origin, target, 30, 3, &mut |_| Ok(()))
+                    .unwrap(),
+                direct
+            );
+        }
+    }
+
+    #[test]
+    fn surrounded_character_does_not_get_a_path_through_actors() {
+        let mut run = flat_navigation();
+        let navigator = run.navigator.as_mut().unwrap();
+        let start = [152, 152, 0];
+        let goal = [552, 152, 0];
+        let ring = [[192, 152, 0], [112, 152, 0], [152, 192, 0], [152, 112, 0]];
+        navigator.update_actors(ring.into_iter());
+        assert_eq!(
+            navigator.route(start, goal, 80).unwrap(),
+            Route::Unreachable
+        );
+        navigator.update_actors(ring.into_iter().skip(1));
+        assert!(matches!(
+            navigator.route(start, goal, 80).unwrap(),
+            Route::Found(_)
+        ));
+    }
+
+    #[test]
+    fn actor_clearance_allows_escape_but_prevents_cutting_the_turn() {
+        let mut run = flat_navigation();
+        let navigator = run.navigator.as_mut().unwrap();
+        let start = [152, 152, 0];
+        let end = [312, 152, 0];
+        navigator.update_actors([[232, 183, 0]].into_iter());
+        assert!(!navigator.can_walk(start, end).unwrap());
+        navigator.update_actors([[232, 184, 0]].into_iter());
+        assert!(navigator.can_walk(start, end).unwrap());
+        navigator.update_actors([[160, 152, 0]].into_iter());
+        assert!(!navigator.can_walk(start, end).unwrap());
+        assert!(navigator.can_walk(start, [88, 152, 0]).unwrap());
+    }
+
+    #[test]
+    fn stale_reports_and_returns_to_the_same_point_do_not_reset_progress() {
+        let leg = RouteLeg {
+            origin: [0; 3],
+            waypoint: [100, 0, 0],
+            next: None,
+            source: PositionSource::Client,
+        };
+        let start = Instant::now();
+        let mut progress = Progress::new(&leg, start);
+        assert!(progress.observe(1, [20, 0, 0], leg.waypoint, start));
+        let later = start + LEG_STALL;
+        assert!(!progress.observe(1, [20, 0, 0], leg.waypoint, later));
+        assert!(progress.observe(2, leg.origin, leg.waypoint, later));
+        assert!(progress.observe(3, [20, 0, 0], leg.waypoint, later));
+        assert_eq!(progress.last_progress, start);
+        assert!(progress.observe(4, [50, 0, 0], leg.waypoint, later));
+        assert_eq!(progress.last_progress, later);
+    }
+
+    #[test]
+    fn early_turn_requires_clearance_from_the_reported_position() {
+        let mut run = flat_navigation();
+        let navigator = run.navigator.as_mut().unwrap();
+        let position = [152, 152, 0];
+        let next = [320, 152, 0];
+        assert!(navigator.block_exit(position, next).unwrap());
+        let actor = ActorSummary {
+            id: 2,
+            kind: 2,
+            position: [400, 152, 0],
+            dead: false,
+        };
+        let leg = RouteLeg {
+            origin: [152, 64, 0],
+            waypoint: [152, 168, 0],
+            next: Some(next),
+            source: PositionSource::Client,
+        };
+        let sample = |position| LegSample {
+            position,
+            source: "ClientPositionReported",
+            destination: None,
+            stalled: false,
+        };
+        assert!(run
+            .evaluate_position(&leg, actor, actor, 30, sample(position))
+            .unwrap()
+            .is_none());
+        assert!(matches!(
+            run.evaluate_position(&leg, actor, actor, 30, sample([152, 170, 0]))
+                .unwrap(),
+            Some(LegOutcome::Turn(_))
+        ));
     }
 }

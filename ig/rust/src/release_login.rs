@@ -88,7 +88,7 @@ pub(crate) fn run(id: &OsStr, mode: &OsStr) -> Result<(), String> {
     let (backend, actions) = match mode.to_str() {
         Some("agent-default") => (
             Backend::AgentDefault,
-            Some(ActionPlan::Approach(APPROACH_RADIUS)),
+            Some(ActionPlan::ApproachOnMap(APPROACH_RADIUS)),
         ),
         Some("engine-packet") => (
             Backend::EnginePacket,

@@ -7,13 +7,12 @@
 //! допустимым переходам и сглаживается только прямыми, каждая точка которых
 //! проходит ту же проверку проходимости.
 
-use crate::world::Position;
+use crate::world::{distance_squared, Position};
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::collections::{BinaryHeap, HashSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 
 /// Начало системы координат геодаты. Совпадает с aCis: `World.WORLD_X_MIN`
 /// и `World.WORLD_Y_MIN` для диапазона тайлов 16..26 / 10..25.
@@ -39,6 +38,11 @@ const FLOOR_TOLERANCE: i32 = 128;
 /// поле содержит меньше узлов, поэтому тупик доказывается, а не обрывается
 /// по счётчику.
 const MAX_EXPANDED: usize = 400_000;
+// Длинный обход разбиваем на управляемые отрезки. Ограничиваем и число
+// проверок прямой при сглаживании извилистых путей.
+const MAX_SMOOTH_STEPS: usize = 64;
+// Снимок IG не содержит габаритов моделей. Оставляем две ячейки между центрами.
+const ACTOR_CLEARANCE: i32 = 2 * CELL_SIZE;
 /// Поля поиска вокруг старта и цели, в клетках. Сначала ищем рядом, затем
 /// шире: короткий обход находится быстро, а для недостижимой цели не нужно
 /// перебирать весь регион. Обход дальше последнего поля считается
@@ -64,19 +68,54 @@ pub(crate) enum Route {
 
 pub(crate) struct Navigator {
     directory: PathBuf,
-    regions: HashMap<(i32, i32), Option<Rc<Region>>>,
+    // Для локального маршрута нужны обычно один регион и максимум три соседних.
+    regions: Vec<((i32, i32), Option<Region>)>,
+    blocked: Vec<(Node, (i32, i32))>,
+    actors: Vec<Position>,
 }
 
 impl Navigator {
     pub(crate) fn new(directory: impl Into<PathBuf>) -> Self {
         Self {
             directory: directory.into(),
-            regions: HashMap::new(),
+            regions: Vec::new(),
+            blocked: Vec::new(),
+            actors: Vec::new(),
         }
     }
 
     pub(crate) fn directory(&self) -> &Path {
         &self.directory
+    }
+
+    pub(crate) fn update_actors(&mut self, positions: impl Iterator<Item = Position>) {
+        self.actors.clear();
+        self.actors.extend(positions);
+        // Один индекс на снимок вместо перебора всей сцены на каждом ребре A*.
+        self.actors.sort_unstable_by_key(|point| point[0]);
+    }
+
+    pub(crate) fn actors_clear(&self, from: Position, to: Position) -> bool {
+        if self.actors.is_empty() {
+            return true;
+        }
+        let min_x = from[0].min(to[0]).saturating_sub(ACTOR_CLEARANCE);
+        let max_x = from[0].max(to[0]).saturating_add(ACTOR_CLEARANCE);
+        let first = self.actors.partition_point(|point| point[0] < min_x);
+        for &actor in &self.actors[first..] {
+            if actor[0] > max_x {
+                break;
+            }
+            if actor[1] < from[1].min(to[1]).saturating_sub(ACTOR_CLEARANCE)
+                || actor[1] > from[1].max(to[1]).saturating_add(ACTOR_CLEARANCE)
+            {
+                continue;
+            }
+            if crosses_actor(from, to, actor) {
+                return false;
+            }
+        }
+        true
     }
 
     /// Ищет путь от `from` до любой точки в радиусе `radius` вокруг `to`.
@@ -86,6 +125,13 @@ impl Navigator {
         to: Position,
         radius: u32,
     ) -> Result<Route, String> {
+        let search_limit = (SEARCH_MARGINS[2] * CELL_SIZE) as u32;
+        if from[0].abs_diff(to[0]) > search_limit
+            || from[1].abs_diff(to[1]) > search_limit
+            || radius > search_limit
+        {
+            return Ok(Route::BudgetExceeded);
+        }
         // Отсутствие файла в области маршрута нельзя выдавать за тупик:
         // маршрут просто не проверен.
         if !self.covers_route(from, to, radius)? {
@@ -98,7 +144,7 @@ impl Navigator {
         };
         // Слой должен соответствовать высоте персонажа, иначе маршрут
         // начнётся с другого этажа.
-        if (start_surface.height - from[2]).abs() > FLOOR_TOLERANCE {
+        if start_surface.height.abs_diff(from[2]) > FLOOR_TOLERANCE as u32 {
             return Ok(Route::Unreachable);
         }
         let start = Node::new(geo_x(from[0]), geo_y(from[1]), start_surface);
@@ -108,16 +154,48 @@ impl Navigator {
             CellState::NoSurface => return Ok(Route::Unreachable),
         };
         let goal = Node::new(geo_x(to[0]), geo_y(to[1]), goal_surface);
-        let goal_cells = goal_cells(to, radius);
-        if goal_cells.is_empty() {
+        if goal.z.abs_diff(to[2]) > FLOOR_TOLERANCE as u32 {
             return Ok(Route::Unreachable);
+        }
+        // Прямой путь не требует очереди и таблицы посещённых клеток.
+        let radius_squared = u128::from(radius).pow(2);
+        if distance_squared(from, to) <= radius_squared
+            && self.clear_shortcut(from, start, to, goal)?
+        {
+            return Ok(Route::Found(Vec::new()));
+        }
+        let mut current = start;
+        let mut steps = line_steps(from, to);
+        loop {
+            let point = world_position(current);
+            if distance_squared(point, to) <= radius_squared
+                && self.actors_clear(from, point)
+                && self.clear_shortcut(from, start, point, current)?
+                && self.clear_shortcut(point, current, to, goal)?
+            {
+                return Ok(Route::Found(vec![point]));
+            }
+            let Some((dx, dy)) = steps.next() else {
+                break;
+            };
+            let mut missing = false;
+            let Some(next) = self.step(current, dx, dy, &mut missing)? else {
+                break;
+            };
+            current = next;
         }
         // Каждый следующий проход шире предыдущего; последний результат
         // относится к самому широкому полю. Предел раскрытий означает, что
         // путь не проверен до конца, и его нельзя выдавать за тупик.
         let mut outcome = Route::Unreachable;
         for margin in SEARCH_MARGINS {
-            match self.search(start, goal, &goal_cells, to[2], radius, margin)? {
+            if margin == SEARCH_MARGINS[1]
+                && outcome == Route::Unreachable
+                && self.sealed_goal(start, goal)?
+            {
+                return Ok(Route::Unreachable);
+            }
+            match self.search(start, goal, from, to, radius, margin)? {
                 Route::Found(waypoints) => return Ok(Route::Found(waypoints)),
                 Route::BudgetExceeded => return Ok(Route::BudgetExceeded),
                 other => outcome = other,
@@ -156,12 +234,52 @@ impl Navigator {
         Ok(true)
     }
 
+    /// Перед расширением поля проверяем, нет ли у цели небольшой замкнутой области.
+    /// Идём против разрешённых переходов, включая все возможные слои источника.
+    /// Любая диагональ уже требует двух ортогональных путей. Прерывание проверки
+    /// оставляет решение основному поиску.
+    fn sealed_goal(&mut self, start: Node, goal: Node) -> Result<bool, String> {
+        const LIMIT: usize = 2048;
+        let mut visited = HashSet::from([goal]);
+        let mut pending = vec![goal];
+        while let Some(node) = pending.pop() {
+            if node == start || visited.len() >= LIMIT {
+                return Ok(false);
+            }
+            for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                let x = node.geo_x - dx;
+                let y = node.geo_y - dy;
+                let mut ceiling = node.z + MAX_DROP + 1;
+                loop {
+                    let surface = match self.surface_below(x, y, ceiling)? {
+                        CellState::MissingRegion => return Ok(false),
+                        CellState::NoSurface => break,
+                        CellState::Surface(surface) => surface,
+                    };
+                    if surface.height >= ceiling || surface.height <= node.z - MAX_CLIMB {
+                        break;
+                    }
+                    ceiling = surface.height;
+                    let predecessor = Node::new(x, y, surface);
+                    let mut missing = false;
+                    if !visited.contains(&predecessor)
+                        && self.step(predecessor, dx, dy, &mut missing)? == Some(node)
+                        && visited.insert(predecessor)
+                    {
+                        pending.push(predecessor);
+                    }
+                }
+            }
+        }
+        Ok(true)
+    }
+
     fn search(
         &mut self,
         start: Node,
         goal: Node,
-        goal_cells: &HashSet<(i32, i32)>,
-        goal_z: i32,
+        origin: Position,
+        target: Position,
         radius: u32,
         margin: i32,
     ) -> Result<Route, String> {
@@ -171,30 +289,56 @@ impl Navigator {
         let max_x = start.geo_x.max(goal.geo_x) + margin;
         let min_y = (start.geo_y.min(goal.geo_y) - margin).max(0);
         let max_y = start.geo_y.max(goal.geo_y) + margin;
-        let radius_cells = radius.div_ceil(CELL_SIZE as u32) as i32;
-        let heuristic = |node: &Node| {
+        let width = (max_x - min_x + 1) as usize;
+        let height = (max_y - min_y + 1) as usize;
+        if width.saturating_mul(height) > MAX_EXPANDED {
+            return Ok(Route::BudgetExceeded);
+        }
+        let index =
+            |node: Node| (node.geo_y - min_y) as usize * width + (node.geo_x - min_x) as usize;
+        let radius_squared = u128::from(radius).pow(2);
+        // Стоимость радиуса на сетке 10/14 с запасом на смещение от центра клетки.
+        let allowance = (radius + 12).saturating_mul(11).div_ceil(CELL_SIZE as u32);
+        let heuristic = |node: Node| {
             let estimate = octile_distance(node.geo_x, node.geo_y, goal.geo_x, goal.geo_y);
-            // Оценка до ближайшей допустимой точки, а не до центра цели.
-            (estimate - radius_cells * 10).max(0) as u32
+            (estimate as u32).saturating_sub(allowance)
         };
 
+        // Плотный индекс по XY, для разных этажей одной клетки храним цепочку слоёв.
+        let mut heads = vec![NONE; width * height];
+        let mut visits = Vec::new();
         let mut frontier = BinaryHeap::new();
-        let mut costs = HashMap::new();
-        let mut parents = HashMap::new();
-        frontier.push(Reverse((heuristic(&start), 0u32, start)));
-        costs.insert(start, 0u32);
+        visits.push(Visit {
+            node: start,
+            cost: 0,
+            parent: NONE,
+            sibling: NONE,
+        });
+        heads[index(start)] = 0;
+        frontier.push(Reverse((heuristic(start), 0u32, 0u32)));
 
         let mut expanded = 0;
         let mut unknown_area = false;
-        while let Some(Reverse((_, cost, node))) = frontier.pop() {
-            if costs.get(&node).is_none_or(|known| cost > *known) {
+        while let Some(Reverse((_, cost, id))) = frontier.pop() {
+            let visit = &visits[id as usize];
+            if visit.cost != cost {
                 continue;
             }
-            if goal_cells.contains(&(node.geo_x, node.geo_y))
-                && (node.z - goal_z).abs() <= FLOOR_TOLERANCE
+            let node = visit.node;
+            let position = world_position(node);
+            if distance_squared(position, target) <= radius_squared
+                && (id != 0 || self.actors_clear(origin, position))
+                && self.clear_shortcut(position, node, target, goal)?
             {
-                let nodes = reconstruct(&parents, node);
-                return Ok(Route::Found(self.smooth(&nodes)?));
+                let mut nodes = Vec::new();
+                let mut cursor = id;
+                while cursor != NONE {
+                    let visit = &visits[cursor as usize];
+                    nodes.push(visit.node);
+                    cursor = visit.parent;
+                }
+                nodes.reverse();
+                return Ok(Route::Found(self.smooth(origin, &nodes)?));
             }
             expanded += 1;
             if expanded > MAX_EXPANDED {
@@ -211,13 +355,37 @@ impl Navigator {
                 let Some(next) = self.step(node, dx, dy, &mut unknown_area)? else {
                     continue;
                 };
-                let step_cost = if dx != 0 && dy != 0 { 14 } else { 10 };
-                let candidate = cost + step_cost;
-                if costs.get(&next).is_none_or(|known| candidate < *known) {
-                    costs.insert(next, candidate);
-                    parents.insert(next, node);
-                    frontier.push(Reverse((candidate + heuristic(&next), candidate, next)));
+                let departure = if id == 0 { origin } else { position };
+                if !self.actors_clear(departure, world_position(next)) {
+                    continue;
                 }
+                let step_cost = if dx != 0 && dy != 0 { 14 } else { 10 };
+                // Небольшой штраф за движение у стены сохраняет узкие проходы.
+                let wall_cost = (FLAG_ALL & !next.nswe).count_ones();
+                let candidate = cost + step_cost + wall_cost;
+                let head = &mut heads[index(next)];
+                let mut next_id = *head;
+                while next_id != NONE && visits[next_id as usize].node != next {
+                    next_id = visits[next_id as usize].sibling;
+                }
+                if next_id == NONE {
+                    next_id = visits.len() as u32;
+                    visits.push(Visit {
+                        node: next,
+                        cost: candidate,
+                        parent: id,
+                        sibling: *head,
+                    });
+                    *head = next_id;
+                } else {
+                    let known = &mut visits[next_id as usize];
+                    if candidate >= known.cost {
+                        continue;
+                    }
+                    known.cost = candidate;
+                    known.parent = id;
+                }
+                frontier.push(Reverse((candidate + heuristic(next), candidate, next_id)));
             }
         }
         // Если поиск упирался в область без файла, отсутствие пути не
@@ -238,6 +406,9 @@ impl Navigator {
         dy: i32,
         unknown_area: &mut bool,
     ) -> Result<Option<Node>, String> {
+        if self.blocked.contains(&(node, (dx, dy))) {
+            return Ok(None);
+        }
         if dx != 0 && dy != 0 {
             let (Some(horizontal), Some(vertical)) = (
                 self.step(node, dx, 0, unknown_area)?,
@@ -251,7 +422,7 @@ impl Navigator {
             ) else {
                 return Ok(None);
             };
-            if first.cell() != second.cell() || (first.z - second.z).abs() > MAX_CLIMB {
+            if first != second {
                 return Ok(None);
             }
             return Ok(Some(first));
@@ -286,41 +457,135 @@ impl Navigator {
         }
     }
 
-    /// Прямой проход между центрами двух ячеек (без стены и обрыва).
-    fn line_clear(&mut self, from: Node, to: Node) -> Result<bool, String> {
-        if from.cell() == to.cell() {
-            return Ok((from.z - to.z).abs() <= FLOOR_TOLERANCE);
-        }
-        let mut current = from;
-        let mut unknown_area = false;
-        for (dx, dy) in line_steps(from.cell(), to.cell()) {
-            let Some(next) = self.step(current, dx, dy, &mut unknown_area)? else {
+    fn clear_segment(
+        &mut self,
+        from: Position,
+        mut current: Node,
+        to: Position,
+        goal: Node,
+    ) -> Result<bool, String> {
+        let mut missing = false;
+        for (dx, dy) in line_steps(from, to) {
+            let Some(next) = self.step(current, dx, dy, &mut missing)? else {
                 return Ok(false);
             };
             current = next;
         }
-        Ok((current.z - to.z).abs() <= FLOOR_TOLERANCE)
+        Ok(current == goal)
     }
 
-    /// Оставляет только поворотные точки: между ними проход проверен целиком.
-    fn smooth(&mut self, nodes: &[Node]) -> Result<Vec<Position>, String> {
-        if nodes.is_empty() {
-            return Ok(Vec::new());
+    /// При сокращении пути проверяем запас в четверть клетки с обеих сторон.
+    /// У края начальной клетки уменьшаем запас, чтобы не подменить исходный слой.
+    fn clear_shortcut(
+        &mut self,
+        from: Position,
+        start: Node,
+        to: Position,
+        goal: Node,
+    ) -> Result<bool, String> {
+        if !self.clear_segment(from, start, to, goal)? {
+            return Ok(false);
         }
+        let axis = usize::from(from[0].abs_diff(to[0]) >= from[1].abs_diff(to[1]));
+        for sign in [-1, 1] {
+            let room = |coordinate: i32| {
+                let offset = coordinate.rem_euclid(CELL_SIZE);
+                if sign < 0 {
+                    offset
+                } else {
+                    CELL_SIZE - offset - 1
+                }
+            };
+            let margin = (CELL_SIZE / 4).min(room(from[axis])).min(room(to[axis]));
+            if margin == 0 {
+                continue;
+            }
+            let mut offset_start = from;
+            let mut offset_end = to;
+            offset_start[axis] += sign * margin;
+            offset_end[axis] += sign * margin;
+            if !self.clear_segment(offset_start, start, offset_end, goal)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn node_at(&mut self, position: Position) -> Result<Option<Node>, String> {
+        match self.surface_at(position, Level::Nearest)? {
+            CellState::Surface(surface)
+                if surface.height.abs_diff(position[2]) <= FLOOR_TOLERANCE as u32 =>
+            {
+                Ok(Some(Node::new(
+                    geo_x(position[0]),
+                    geo_y(position[1]),
+                    surface,
+                )))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// До центра цели персонаж не идёт. Для этого остатка важна только карта.
+    pub(crate) fn clear_to_target(&mut self, from: Position, to: Position) -> Result<bool, String> {
+        let (Some(start), Some(goal)) = (self.node_at(from)?, self.node_at(to)?) else {
+            return Ok(false);
+        };
+        self.clear_shortcut(from, start, to, goal)
+    }
+
+    /// Проверка из фактической позиции перед сменой направления.
+    pub(crate) fn can_walk(&mut self, from: Position, to: Position) -> Result<bool, String> {
+        Ok(self.actors_clear(from, to) && self.clear_to_target(from, to)?)
+    }
+
+    pub(crate) fn reset_obstacles(&mut self) {
+        self.blocked.clear();
+    }
+
+    /// Исключаем только наблюдавшийся выход с этого слоя до смены цели.
+    pub(crate) fn block_exit(&mut self, from: Position, to: Position) -> Result<bool, String> {
+        let (Some(node), Some(direction)) = (self.node_at(from)?, line_steps(from, to).next())
+        else {
+            return Ok(false);
+        };
+        if self.blocked.contains(&(node, direction)) {
+            return Ok(false);
+        }
+        self.blocked.push((node, direction));
+        Ok(true)
+    }
+
+    fn smooth(&mut self, origin: Position, nodes: &[Node]) -> Result<Vec<Position>, String> {
         let mut waypoints = Vec::new();
-        let mut anchor = nodes[0];
-        let mut index = 1;
-        while index < nodes.len() {
-            let mut farthest = index;
-            for candidate in (index..nodes.len()).rev() {
-                if self.line_clear(anchor, nodes[candidate])? {
+        let mut position = origin;
+        let mut anchor = 0;
+        while anchor + 1 < nodes.len() {
+            let mut farthest = anchor;
+            let last = (anchor + MAX_SMOOTH_STEPS).min(nodes.len() - 1);
+            for candidate in (anchor + 1..=last).rev() {
+                let point = world_position(nodes[candidate]);
+                if self.actors_clear(position, point)
+                    && self.clear_shortcut(position, nodes[anchor], point, nodes[candidate])?
+                {
                     farthest = candidate;
                     break;
                 }
             }
-            waypoints.push(world_position(nodes[farthest]));
-            anchor = nodes[farthest];
-            index = farthest + 1;
+            // Из смещённой точки старта даже соседняя диагональ может пересечь стену.
+            // Сначала выходим в центр своей клетки, откуда проверен шаг A*.
+            if farthest == anchor
+                && (position == world_position(nodes[anchor])
+                    || !self.actors_clear(position, world_position(nodes[anchor])))
+            {
+                return Err("ERR-IG-035: не подтверждён переход между точками пути".into());
+            }
+            anchor = farthest;
+            position = world_position(nodes[anchor]);
+            waypoints.push(position);
+        }
+        if nodes.len() == 1 && origin != world_position(nodes[0]) {
+            waypoints.push(world_position(nodes[0]));
         }
         Ok(waypoints)
     }
@@ -348,7 +613,7 @@ impl Navigator {
             .map_or(CellState::NoSurface, CellState::Surface))
     }
 
-    fn region(&mut self, geo_x: i32, geo_y: i32) -> Result<Option<Rc<Region>>, String> {
+    fn region(&mut self, geo_x: i32, geo_y: i32) -> Result<Option<&Region>, String> {
         if geo_x < 0 || geo_y < 0 {
             return Ok(None);
         }
@@ -357,15 +622,15 @@ impl Navigator {
         self.region_file(region_x, region_y)
     }
 
-    fn region_file(&mut self, region_x: i32, region_y: i32) -> Result<Option<Rc<Region>>, String> {
+    fn region_file(&mut self, region_x: i32, region_y: i32) -> Result<Option<&Region>, String> {
         let key = (region_x, region_y);
-        if let Some(cached) = self.regions.get(&key) {
-            return Ok(cached.clone());
+        if let Some(index) = self.regions.iter().position(|(id, _)| *id == key) {
+            return Ok(self.regions[index].1.as_ref());
         }
         let name = format!("{region_x}_{region_y}.l2j");
         let path = self.directory.join(&name);
         let region = match fs::read(&path) {
-            Ok(bytes) => Some(Rc::new(parse_region(&bytes, &name)?)),
+            Ok(bytes) => Some(parse_region(bytes, &name)?),
             Err(error) if error.kind() == ErrorKind::NotFound => None,
             Err(error) => {
                 return Err(format!(
@@ -374,9 +639,30 @@ impl Navigator {
                 ))
             }
         };
-        self.regions.insert(key, region.clone());
-        Ok(region)
+        self.regions.push((key, region));
+        Ok(self.regions.last().and_then(|(_, region)| region.as_ref()))
     }
+}
+
+/// Проверяем ближайшую к центру объекта точку отрезка, включая его концы.
+/// Если объект уже вплотную, разрешаем только движение без дальнейшего сближения.
+fn crosses_actor(from: Position, to: Position, actor: Position) -> bool {
+    let delta = |axis: usize| f64::from(to[axis]) - f64::from(from[axis]);
+    let offset = |axis: usize| f64::from(actor[axis]) - f64::from(from[axis]);
+    let length_squared: f64 = (0..3).map(|axis| delta(axis).powi(2)).sum();
+    let projection: f64 = (0..3).map(|axis| delta(axis) * offset(axis)).sum();
+    if projection <= 0.0 && length_squared > 0.0 {
+        return false;
+    }
+    let fraction = if length_squared == 0.0 {
+        0.0
+    } else {
+        (projection / length_squared).min(1.0)
+    };
+    let nearest_squared: f64 = (0..3)
+        .map(|axis| (offset(axis) - fraction * delta(axis)).powi(2))
+        .sum();
+    nearest_squared < f64::from(ACTOR_CLEARANCE).powi(2)
 }
 
 #[derive(Clone, Copy)]
@@ -425,10 +711,6 @@ impl Node {
             nswe: surface.nswe,
         }
     }
-
-    fn cell(self) -> (i32, i32) {
-        (self.geo_x, self.geo_y)
-    }
 }
 
 const DIRECTIONS: [(i32, i32); 8] = [
@@ -443,6 +725,7 @@ const DIRECTIONS: [(i32, i32); 8] = [
 ];
 
 struct Region {
+    bytes: Vec<u8>,
     blocks: Vec<Block>,
 }
 
@@ -454,42 +737,48 @@ impl Region {
             + (local_y / BLOCK_CELLS as i32) as usize];
         let cell = (local_x % BLOCK_CELLS as i32) as usize * BLOCK_CELLS
             + (local_y % BLOCK_CELLS as i32) as usize;
-        block.surface(cell, z, level)
-    }
-}
-
-enum Block {
-    Flat(Surface),
-    Single(Box<[Surface; 64]>),
-    Layered(Box<[Vec<Surface>; 64]>),
-}
-
-impl Block {
-    fn surface(&self, cell: usize, z: i32, level: Level) -> Option<Surface> {
-        match self {
-            Self::Flat(surface) => Some(*surface),
-            Self::Single(cells) => Some(cells[cell]),
-            Self::Layered(cells) => match level {
-                Level::Nearest => cells[cell]
-                    .iter()
-                    .copied()
-                    .min_by_key(|surface| (surface.height - z).abs()),
-                Level::Below => cells[cell]
-                    .iter()
-                    .copied()
-                    .find(|surface| surface.height < z),
-            },
+        match block {
+            Block::Flat(surface) => Some(*surface),
+            Block::Single(offset) => Some(self.cell_at(offset + cell * 2)),
+            Block::Layered(offsets) => {
+                let offset = offsets[cell] as usize;
+                let count = usize::from(self.bytes[offset]);
+                let surfaces = (0..count).map(|i| self.cell_at(offset + 1 + i * 2));
+                match level {
+                    Level::Nearest => {
+                        surfaces.min_by_key(|s| (s.height.abs_diff(z), Reverse(s.height)))
+                    }
+                    Level::Below => surfaces.filter(|s| s.height < z).max_by_key(|s| s.height),
+                }
+            }
         }
     }
+
+    fn cell_at(&self, offset: usize) -> Surface {
+        decode_cell(i16::from_le_bytes([
+            self.bytes[offset],
+            self.bytes[offset + 1],
+        ]))
+    }
 }
 
-fn parse_region(bytes: &[u8], name: &str) -> Result<Region, String> {
-    let mut cursor = Cursor { bytes, offset: 0 };
+// Держим исходные байты и индекс. Все смещения проверяются один раз при загрузке.
+enum Block {
+    Flat(Surface),
+    Single(usize),
+    Layered(Box<[u32; 64]>),
+}
+
+fn parse_region(bytes: Vec<u8>, name: &str) -> Result<Region, String> {
+    let mut cursor = Cursor {
+        bytes: &bytes,
+        offset: 0,
+    };
     let mut blocks = Vec::with_capacity(REGION_BLOCKS);
     for _ in 0..REGION_BLOCKS {
         blocks.push(cursor.block(name)?);
     }
-    Ok(Region { blocks })
+    Ok(Region { bytes, blocks })
 }
 
 struct Cursor<'a> {
@@ -502,28 +791,22 @@ impl Cursor<'_> {
         match self.byte(name)? {
             0 => Ok(Block::Flat(Surface::flat(i32::from(self.short(name)?)))),
             1 => {
-                let mut cells = Box::new([Surface::flat(0); 64]);
-                for cell in cells.iter_mut() {
-                    *cell = decode_cell(self.short(name)?);
-                }
-                Ok(Block::Single(cells))
+                let start = self.offset;
+                self.skip(128, name)?;
+                Ok(Block::Single(start))
             }
             2 => {
-                let mut cells =
-                    Box::new(std::array::from_fn::<Vec<Surface>, 64, _>(|_| Vec::new()));
-                for layers in cells.iter_mut() {
+                let mut offsets = Box::new([0; 64]);
+                for offset in offsets.iter_mut() {
+                    // Максимум 65 536 блоков по 64 ячейки с 255 слоями помещается в u32.
+                    *offset = self.offset as u32;
                     let count = self.byte(name)?;
                     if count == 0 {
                         return Err(corrupt(name, self.offset, "пустой счётчик слоёв"));
                     }
-                    for _ in 0..count {
-                        layers.push(decode_cell(self.short(name)?));
-                    }
-                    // Загрузчик aCis ожидает слои сверху вниз; порядок
-                    // приводим сами, чтобы не зависеть от генератора.
-                    layers.sort_by_key(|surface| std::cmp::Reverse(surface.height));
+                    self.skip(usize::from(count) * 2, name)?;
                 }
-                Ok(Block::Layered(cells))
+                Ok(Block::Layered(offsets))
             }
             kind => Err(corrupt(
                 name,
@@ -531,6 +814,14 @@ impl Cursor<'_> {
                 &format!("неизвестный тип блока {kind}"),
             )),
         }
+    }
+
+    fn skip(&mut self, length: usize, name: &str) -> Result<(), String> {
+        if length > self.bytes.len() - self.offset {
+            return Err(corrupt(name, self.offset, "файл обрывается"));
+        }
+        self.offset += length;
+        Ok(())
     }
 
     fn byte(&mut self, name: &str) -> Result<u8, String> {
@@ -567,11 +858,11 @@ fn corrupt(name: &str, offset: usize, reason: &str) -> String {
 }
 
 fn geo_x(world: i32) -> i32 {
-    (world - WORLD_X_MIN) >> 4
+    (world >> 4) - (WORLD_X_MIN >> 4)
 }
 
 fn geo_y(world: i32) -> i32 {
-    (world - WORLD_Y_MIN) >> 4
+    (world >> 4) - (WORLD_Y_MIN >> 4)
 }
 
 fn world_x(geo: i32) -> i32 {
@@ -586,23 +877,13 @@ fn world_position(node: Node) -> Position {
     [world_x(node.geo_x), world_y(node.geo_y), node.z]
 }
 
-/// Ячейки, центр которых попадает в радиус вокруг цели.
-fn goal_cells(to: Position, radius: u32) -> HashSet<(i32, i32)> {
-    let radius = radius as i32;
-    let center_x = geo_x(to[0]);
-    let center_y = geo_y(to[1]);
-    let reach = radius / CELL_SIZE + 1;
-    let mut cells = HashSet::new();
-    for geo_x in center_x - reach..=center_x + reach {
-        for geo_y in center_y - reach..=center_y + reach {
-            let dx = i64::from(world_x(geo_x) - to[0]);
-            let dy = i64::from(world_y(geo_y) - to[1]);
-            if dx * dx + dy * dy <= i64::from(radius) * i64::from(radius) {
-                cells.insert((geo_x, geo_y));
-            }
-        }
-    }
-    cells
+const NONE: u32 = u32::MAX;
+
+struct Visit {
+    node: Node,
+    cost: u32,
+    parent: u32,
+    sibling: u32,
 }
 
 /// Стоимость прямого пути в единицах шага: 10 за клетку по оси и 14 за
@@ -614,34 +895,43 @@ fn octile_distance(from_x: i32, from_y: i32, to_x: i32, to_y: i32) -> i32 {
     10 * long + 4 * short
 }
 
-/// Шаги между соседними ячейками вдоль прямого отрезка.
-fn line_steps(from: (i32, i32), to: (i32, i32)) -> Vec<(i32, i32)> {
-    let delta_x = to.0 - from.0;
-    let delta_y = to.1 - from.1;
-    let steps = delta_x.abs().max(delta_y.abs());
-    if steps == 0 {
-        return Vec::new();
-    }
-    let mut result = Vec::with_capacity(steps.max(0) as usize);
-    let (mut x, mut y) = from;
-    for index in 1..=steps {
-        let next_x = from.0 + (2 * delta_x * index + delta_x.signum() * steps) / (2 * steps);
-        let next_y = from.1 + (2 * delta_y * index + delta_y.signum() * steps) / (2 * steps);
-        result.push((next_x - x, next_y - y));
-        x = next_x;
-        y = next_y;
-    }
-    result
-}
-
-fn reconstruct(parents: &HashMap<Node, Node>, mut node: Node) -> Vec<Node> {
-    let mut nodes = vec![node];
-    while let Some(parent) = parents.get(&node) {
-        node = *parent;
-        nodes.push(node);
-    }
-    nodes.reverse();
-    nodes
+/// Пересечения границ клеток в порядке движения. Сравнение без деления
+/// сохраняет точное попадание в угол, где нужны оба ортогональных прохода.
+fn line_steps(from: Position, to: Position) -> impl Iterator<Item = (i32, i32)> {
+    let mut x = geo_x(from[0]);
+    let mut y = geo_y(from[1]);
+    let end_x = geo_x(to[0]);
+    let end_y = geo_y(to[1]);
+    let dx = (end_x - x).signum();
+    let dy = (end_y - y).signum();
+    let width = i64::from(to[0].abs_diff(from[0]));
+    let height = i64::from(to[1].abs_diff(from[1]));
+    let boundary = |value: i32, direction: i32| {
+        let offset = value.rem_euclid(CELL_SIZE);
+        i64::from(if direction > 0 {
+            CELL_SIZE - offset
+        } else {
+            offset
+        })
+    };
+    let mut cross_x = boundary(from[0], dx) * height;
+    let mut cross_y = boundary(from[1], dy) * width;
+    std::iter::from_fn(move || {
+        if x == end_x && y == end_y {
+            return None;
+        }
+        let step_x = x != end_x && (y == end_y || cross_x <= cross_y);
+        let step_y = y != end_y && (x == end_x || cross_y <= cross_x);
+        if step_x {
+            x += dx;
+            cross_x += i64::from(CELL_SIZE) * height;
+        }
+        if step_y {
+            y += dy;
+            cross_y += i64::from(CELL_SIZE) * width;
+        }
+        Some((if step_x { dx } else { 0 }, if step_y { dy } else { 0 }))
+    })
 }
 
 #[path = "navigation_tests.rs"]

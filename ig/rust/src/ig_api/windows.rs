@@ -1,7 +1,6 @@
 use super::{live_actions, live_state, protocol, ActionPlan};
 use crate::run_log::RunLog;
 use std::fs::{File, OpenOptions};
-use std::path::PathBuf;
 use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -91,6 +90,11 @@ pub(super) fn login(
                 live_actions::ACTION_TIMEOUT,
                 "approach=confirmed",
             ),
+            ActionPlan::ApproachOnMap(_) => (
+                "Eidolon проверяет подход к ближайшей цели по геодате.",
+                live_actions::ACTION_TIMEOUT + live_actions::NAVIGATION_TIMEOUT,
+                "approach=confirmed",
+            ),
             ActionPlan::RouteAndChat { settle, .. } => (
                 "Eidolon проверяет маршрут к трём целям и сообщение в общем чате.",
                 live_actions::route_timeout(settle),
@@ -100,29 +104,39 @@ pub(super) fn login(
             ActionPlan::Capture => unreachable!("режим записи обработан до игрового сценария"),
         };
         println!("{description}");
-        // Геодата лежит рядом с программой: оператор не вводит пути вручную.
-        let geodata = match actions {
-            ActionPlan::RouteAndChat { .. } => Some(geodata_directory()?),
+        let release = match actions {
+            ActionPlan::ApproachOnMap(_) | ActionPlan::RouteAndChat { .. } => {
+                let executable = std::env::current_exe().map_err(|error| {
+                    format!("ERR-IG-034: не удалось определить путь программы: {error}")
+                })?;
+                let directory = executable
+                    .parent()
+                    .ok_or("ERR-IG-034: не найден каталог программы")?;
+                Some(directory.to_owned())
+            }
             _ => None,
         };
         let (result_sender, result_receiver) = mpsc::channel();
         thread::Builder::new()
             .spawn(move || {
                 let result = match actions {
-                    ActionPlan::Approach(radius) => live_actions::approach_nearest(
-                        &mut stream,
-                        &session,
-                        snapshot,
-                        radius,
-                        |event| log.record(event),
-                    ),
+                    ActionPlan::Approach(radius) | ActionPlan::ApproachOnMap(radius) => {
+                        live_actions::approach_nearest(
+                            &mut stream,
+                            &session,
+                            snapshot,
+                            radius,
+                            release,
+                            |event| log.record(event),
+                        )
+                    }
                     ActionPlan::RouteAndChat { radius, settle } => live_actions::route_then_chat(
                         &mut stream,
                         &session,
                         snapshot,
                         radius,
                         settle,
-                        geodata,
+                        release,
                         |event| log.record(event),
                     ),
                     ActionPlan::Capture => {
@@ -138,17 +152,6 @@ pub(super) fn login(
         return Ok(format!("{summary} {outcome}"));
     }
     Ok(summary)
-}
-
-/// Каталог локальной геодаты рядом с программой. Отдельный путь нужен,
-/// чтобы оператор не вводил технические параметры вручную.
-fn geodata_directory() -> Result<PathBuf, String> {
-    let executable = std::env::current_exe()
-        .map_err(|error| format!("ERR-IG-034: не удалось определить путь программы: {error}"))?;
-    let release = executable
-        .parent()
-        .ok_or("ERR-IG-034: не найден каталог программы")?;
-    Ok(release.join("geodata"))
 }
 
 fn connect_and_handshake(

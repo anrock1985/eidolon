@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="532" viewBox="0 0 1080 532" role="img" aria-labelledby="title desc">
+  <title id="title">Обход стены и проверка поворота на тестовой карте</title>
+  <desc id="desc">Слева три точки пути от старта до радиуса цели. Справа увеличенный край стены. Из позиции с Y равным 120 диагональ задевает угол. Из позиции с Y равным 128 можно двигаться к точке 2.</desc>
+  <defs>
+    <pattern id="grid" width="30.4" height="30.4" x="64" y="161" patternUnits="userSpaceOnUse">
+      <path d="M30.4 0H0V30.4" fill="none" stroke="#d4e0ea" stroke-width="1.5"/>
+    </pattern>
+    <clipPath id="frame"><rect x="22" y="81" width="483" height="390" rx="8"/></clipPath>
+    <style>
+      text { font-family: Arial, sans-serif; font-size: 18px; fill: #18334c }
+      .head { font-size: 23px; font-weight: bold }
+      .hint { font-size: 16px; fill: #405d75 }
+      .number { font-weight: bold; fill: white; text-anchor: middle; font-size: 16px }
+      .ok { fill: #006c59; font-weight: bold }
+      .stop { fill: #ab3829; font-weight: bold }
+    </style>
+  </defs>
+  <rect width="1080" height="532" fill="white"/>
+  <path d="M526 20V512" stroke="#cfdae2"/>
+  <text class="head" x="22" y="32">Путь к одной цели</text>
+  <text class="hint" x="22" y="60">Вид сверху. Одна клетка — 16 единиц.</text>
+  <g clip-path="url(#frame)">
+    <rect x="22" y="81" width="483" height="390" fill="#f3f7fa"/>
+    <circle cx="444" cy="161" r="152" fill="#d9f3ea" stroke="#18816f" stroke-dasharray="6 5" stroke-width="2"/>
+    <rect x="22" y="81" width="483" height="390" fill="url(#grid)"/>
+    <path d="M64 161H444" stroke="#ae4a37" stroke-dasharray="8 5" stroke-width="2.5"/>
+    <path d="M185.6 81V404.2" stroke="#263f59" stroke-width="9"/>
+    <path d="M64 161L170.4 419.4H200.8L352.8 267.4" fill="none" stroke="#1260b1" stroke-width="5"/>
+    <path d="M108 250L112 275L96 255M269 341L288 332L280 352" fill="#1260b1"/>
+    <circle cx="64" cy="161" r="8" fill="#18334c" stroke="white" stroke-width="2"/>
+    <circle cx="444" cy="161" r="11" fill="white" stroke="#006c59" stroke-width="3"/>
+    <circle cx="444" cy="161" r="5" fill="#006c59"/>
+    <g fill="#1260b1">
+      <circle cx="170.4" cy="419.4" r="13"/><circle cx="200.8" cy="419.4" r="13"/><circle cx="352.8" cy="267.4" r="13"/>
+    </g>
+    <text class="number" x="170.4" y="425">1</text><text class="number" x="200.8" y="425">2</text><text class="number" x="352.8" y="273">3</text>
+    <text x="43" y="137" font-weight="bold">Старт</text>
+    <text x="421" y="137" class="ok">Цель</text>
+    <text x="206" y="119" class="stop">Путь</text><text x="206" y="141" class="stop">закрыт</text>
+    <text x="202" y="305">Стена</text><text x="344" y="217" class="ok">Радиус 80</text>
+    <rect x="142" y="374" width="89" height="72" rx="9" stroke="#56758d" stroke-width="2" fill="none" stroke-dasharray="4 4"/>
+    <text x="246" y="434" class="hint">Поворот крупнее →</text>
+  </g>
+  <text class="hint" x="22" y="506">Точка 3 уже внутри радиуса. До центра идти не нужно.</text>
+  <text class="head" x="550" y="32">Когда можно повернуть</text>
+  <text class="hint" x="550" y="60">Проверяем путь к точке 2 из двух разных позиций.</text>
+  <rect x="549" y="81" width="509" height="390" rx="8" fill="#f3f7fa"/>
+  <path d="M588 81V471M940 81V471M549 94H1058M549 270H1058M549 446H1058" stroke="#d2dee7" fill="none" stroke-width="1.5"/>
+  <path d="M764 81V270" stroke="#263f59" stroke-width="12"/>
+  <text x="785" y="125">Край стены</text>
+  <path d="M676 112V358H852" fill="none" stroke="#87acd1" stroke-width="4" stroke-dasharray="6 5"/>
+  <path d="M676 182L852 358" stroke="#b84232" stroke-width="3" stroke-dasharray="9 6"/>
+  <path d="M754 260L774 280M774 260L754 280" stroke="#b84232" stroke-width="5"/>
+  <path d="M676 270L852 358" stroke="#007965" stroke-width="4"/>
+  <path d="M792 320L813 339L784 336" fill="#007965"/>
+  <circle cx="676" cy="182" r="8" fill="#b84232"/>
+  <circle cx="676" cy="270" r="8" fill="#007965"/>
+  <text x="564" y="188" class="stop">Y = 120</text>
+  <text x="564" y="276" class="ok">Y = 128</text>
+  <text x="786" y="239" class="stop">Диагональ задевает угол</text>
+  <circle cx="676" cy="358" r="15" fill="#1260b1"/><circle cx="852" cy="358" r="15" fill="#1260b1"/>
+  <text x="676" y="364" class="number">1</text><text x="852" y="364" class="number">2</text>
+  <text x="565" y="364">Y = 136</text>
+  <text x="705" y="412" class="ok">Можно повернуть раньше</text>
+  <text class="hint" x="550" y="506">В обеих позициях до точки 1 меньше 24 единиц.</text>
+</svg>
