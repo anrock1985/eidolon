@@ -19,6 +19,8 @@ mod door_sync;
 
 #[path = "city.rs"]
 pub(super) mod city;
+#[path = "trail.rs"]
+mod trail;
 
 pub(super) const ACTION_TIMEOUT: Duration = Duration::from_secs(15);
 #[cfg(windows)]
@@ -867,8 +869,67 @@ impl MovementObservation {
     }
 }
 
+const TRAPPED: &str = "ERR-IG-036: нет подтверждённого выхода из локальной ловушки";
+
+#[derive(Default)]
+struct LocalMotion {
+    last_leg: Option<(Position, Position)>,
+    anchor: Option<Position>,
+    span: [u32; 2],
+    failures: u8,
+    tried: Vec<Position>,
+}
+
+impl LocalMotion {
+    fn advancing(&mut self, from: Position, to: Position, waypoint: Position) -> bool {
+        if !trail::advanced(from, to, waypoint) {
+            return false;
+        }
+        let reversed = self.last_leg.is_some_and(|(start, end)| {
+            distance_squared(start, to) <= 32 * 32
+                && distance_squared(end, from) <= 32 * 32
+                && distance_squared(start, from) > 32 * 32
+        });
+        self.last_leg = Some((from, to));
+        !reversed
+    }
+
+    // Смена цели сама по себе не означает выход из тесного места.
+    fn observe(&mut self, position: Position) {
+        let Some(anchor) = self.anchor else {
+            return;
+        };
+        if distance_squared(anchor, position) > 128 * 128 {
+            *self = Self::default();
+            return;
+        }
+        for axis in 0..2 {
+            self.span[axis] = self.span[axis].max(position[axis].abs_diff(anchor[axis]));
+        }
+    }
+
+    fn failure(&mut self, position: Position, waypoint: Position) -> Option<usize> {
+        self.observe(position);
+        self.anchor.get_or_insert(position);
+        self.failures += 1;
+        if self.failures < 4 {
+            return None;
+        }
+        self.failures = 0;
+        let [x, y] = self.span;
+        if x == y {
+            return Some(usize::from(
+                position[1].abs_diff(waypoint[1]) > position[0].abs_diff(waypoint[0]),
+            ));
+        }
+        Some(usize::from(y > x))
+    }
+}
+
 #[derive(Default)]
 struct Steering {
+    trail: trail::Trail,
+    local_motion: LocalMotion,
     travel: Option<f64>,
     searches: u32,
     search_us: u128,
@@ -891,6 +952,7 @@ impl Steering {
         &mut self,
         record: &mut impl FnMut(&str) -> Result<(), String>,
     ) -> Result<(), String> {
+        record(&self.trail.stats())?;
         let mut line = format!(
             "event=ig_action_latency world_resyncs={}",
             self.world_resyncs
@@ -1645,6 +1707,15 @@ impl ActionRun {
         }
         let mut position = origin;
         let mut target = candidate.actor;
+        if let Some(nav) = self.navigator.as_mut() {
+            self.steering.trail.observe(
+                nav,
+                origin,
+                source == PositionSource::Client,
+                false,
+                record,
+            )?;
+        }
         let mut preview = candidate.preview;
         let mut sides = ApproachSides::default();
         let mut contact_attempted = false;
@@ -1710,10 +1781,13 @@ impl ActionRun {
                                 .is_none_or(|timer| timer.expired(Instant::now()).is_none())
                         {
                             if let Some(back) = self.retreat(stream, position, first, record)? {
-                                self.navigator
-                                    .as_mut()
-                                    .unwrap()
-                                    .avoid_after_retreat(position);
+                                record(
+                                    &self
+                                        .navigator
+                                        .as_mut()
+                                        .unwrap()
+                                        .avoid_after_retreat(position),
+                                )?;
                                 position = back;
                                 retreated = true;
                                 trail = vec![back];
@@ -1753,6 +1827,10 @@ impl ActionRun {
                 ))?;
             }
             for (index, &waypoint) in waypoints.iter().enumerate() {
+                let waypoint = match self.navigator.as_mut() {
+                    Some(nav) => nav.observed_waypoint(position, waypoint)?,
+                    None => waypoint,
+                };
                 if let Some(nav) = self.navigator.as_mut() {
                     let precise =
                         nav.begin_leg(position, waypoint, waypoints.get(index + 1).copied())?;
@@ -1913,6 +1991,54 @@ impl ActionRun {
                             target = updated;
                             continue 'plan;
                         }
+                        if reason == ReplanReason::HeightCorrection
+                            && self
+                                .steering
+                                .local_motion
+                                .advancing(position, observed, waypoint)
+                        {
+                            self.steering.trail.progress += 1;
+                            record(&format!("event=route_height_progress origin={position:?} position={observed:?} waypoint={waypoint:?}"))?;
+                            // Пройденную часть пути не помечаем препятствием. Следующий
+                            // отрезок всё ещё обязан пройти обычную проверку проходимости.
+                            position = observed;
+                            target = updated;
+                            failed_pivot = None;
+                            continue 'plan;
+                        }
+                        if matches!(
+                            reason,
+                            ReplanReason::ServerCorrection
+                                | ReplanReason::NoProgress
+                                | ReplanReason::HeightCorrection
+                        ) && self
+                            .navigator
+                            .as_ref()
+                            .is_some_and(|nav| nav.passage_to(waypoint).is_none())
+                        {
+                            if let Some(axis) =
+                                self.steering.local_motion.failure(observed, waypoint)
+                            {
+                                position =
+                                    self.leave_trap(stream, observed, axis, updated, record)?;
+                                if updated.id == 0
+                                    && radius == crate::navigation::SECTOR_RADIUS
+                                    && distance_squared(position, updated.position)
+                                        <= u128::from(radius).pow(2)
+                                    && self.clear_to_target(position, updated.position)?
+                                {
+                                    record(&format!(
+                                        "event=city_sector_after_escape position={position:?}"
+                                    ))?;
+                                    return Ok(0);
+                                }
+                                trail = vec![position];
+                                target = updated;
+                                failed_pivot = None;
+                                corrections = CorrectionHistory::default();
+                                continue 'plan;
+                            }
+                        }
                         if let ReplanReason::BlockedArea(center) = reason {
                             if corrections.recovered {
                                 record("event=route_obstacle_exhausted")?;
@@ -1929,11 +2055,12 @@ impl ActionRun {
                             }
                             // Прежний запрет мог оказаться за спиной. Проверяем отход
                             // уже относительно уточнённого препятствия перед Pawn.
-                            let gap = self
+                            let (gap, event) = self
                                 .navigator
                                 .as_mut()
                                 .unwrap()
                                 .avoid_obstruction(center, retreated);
+                            record(&event)?;
                             let back = self.retreat(stream, observed, waypoint, record)?;
                             record(&format!(
                                 "event=route_obstacle center={center:?} radius={gap} ttl_s=30 retreat={}",
@@ -2052,10 +2179,13 @@ impl ActionRun {
                             if let Some(actual) =
                                 self.retreat(stream, observed, waypoint, record)?
                             {
-                                self.navigator
-                                    .as_mut()
-                                    .unwrap()
-                                    .avoid_after_retreat(observed);
+                                record(
+                                    &self
+                                        .navigator
+                                        .as_mut()
+                                        .unwrap()
+                                        .avoid_after_retreat(observed),
+                                )?;
                                 position = actual;
                                 target = updated;
                                 trail = vec![actual];
@@ -2120,7 +2250,20 @@ impl ActionRun {
                             };
                         } else if let Some(navigator) = &mut self.navigator {
                             if blocked_exit && retreated {
-                                navigator.avoid_after_retreat(observed);
+                                let repeated_sector = target.id == 0
+                                    && radius == crate::navigation::SECTOR_RADIUS
+                                    && navigator.repeated_stall(observed, target.position);
+                                record(&navigator.avoid_after_retreat(observed))?;
+                                if repeated_sector {
+                                    // Не тратим бюджет узкого прохода на необязательный район.
+                                    // Отход возможен только по проверенному отрезку со свежей позиции.
+                                    let back = self.retreat(stream, observed, waypoint, record)?;
+                                    record(&format!(
+                                        "event=city_sector_obstructed reason=local_loop position={observed:?} retreat={}",
+                                        back.is_some()
+                                    ))?;
+                                    return Err("ERR-IG-035: повторная остановка в том же месте на пути к району".into());
+                                }
                                 record(&format!(
                                     "event=route_avoid_after_retry position={observed:?}"
                                 ))?;
@@ -2152,6 +2295,67 @@ impl ActionRun {
             "ERR-IG-036: маршрут к цели {} не пройден, попыток {attempt}, пересчётов участка {used} из {limit}",
             target.id
         ))
+    }
+
+    fn leave_trap(
+        &mut self,
+        stream: &mut (impl Read + Write),
+        origin: Position,
+        axis: usize,
+        target: ActorSummary,
+        record: &mut impl FnMut(&str) -> Result<(), String>,
+    ) -> Result<Position, String> {
+        let attempts = self.steering.local_motion.tried.len();
+        record(&format!(
+            "event=route_trap_detected origin={origin:?} axis={axis} attempts={attempts}"
+        ))?;
+        if attempts >= 2 {
+            record("event=route_escape_failed reason=limit")?;
+            return self.backtrack(stream, origin, record);
+        }
+        self.refresh_doors(stream, &mut Evidence::Idle, origin, record)?;
+        let nav = self.navigator.as_mut().unwrap();
+        // На время отхода даже выбранная цель остаётся физическим препятствием.
+        let occupied = (target.id != 0).then_some(target.position);
+        let motion = &self.steering.local_motion;
+        let mut candidate = nav.lateral_exit(origin, axis, &motion.tried, occupied)?;
+        // Если Pawn совсем не сдвинулся, направление неудачной команды
+        // не определяет ось прохода. Проверяем вторую ось до отправки команды.
+        if candidate.is_none() && motion.span == [0, 0] {
+            candidate = nav.lateral_exit(origin, 1 - axis, &motion.tried, occupied)?;
+        }
+        let Some(exit) = candidate else {
+            record("event=route_escape_failed reason=no_safe_exit")?;
+            return self.backtrack(stream, origin, record);
+        };
+        self.steering.local_motion.tried.push(exit);
+        record(&format!(
+            "event=route_escape_attempt origin={origin:?} exit={exit:?} target_id={}",
+            target.id
+        ))?;
+        let actual = match self.walk_back(stream, origin, exit, 12, record) {
+            Ok(actual) => actual,
+            Err(error) => {
+                record("event=route_escape_failed reason=unconfirmed")?;
+                return Err(error);
+            }
+        };
+        let nav = self.navigator.as_mut().unwrap();
+        if actual[..2] == origin[..2]
+            || actual[2].abs_diff(origin[2]) > 32
+            || !nav.can_walk(actual, exit)?
+        {
+            record("event=route_escape_failed reason=wrong_floor")?;
+            return Err(TRAPPED.into());
+        }
+        record(&nav.avoid_after_retreat(origin))?;
+        self.route_position = Some(actual);
+        self.client_origin = true;
+        self.steering.recoveries += 1;
+        record(&format!(
+            "event=route_escape_confirmed origin={origin:?} position={actual:?}"
+        ))?;
+        Ok(actual)
     }
 
     fn recover_threshold(
@@ -2237,6 +2441,11 @@ impl ActionRun {
         // Отступление выполняется вне цикла проверки плановых отрезков.
         self.check_crossing(origin, back);
         self.refresh_doors(stream, &mut Evidence::Idle, origin, record)?;
+        if self.steering.trail.returning
+            && !self.navigator.as_mut().unwrap().can_walk(origin, back)?
+        {
+            return Err(TRAPPED.into());
+        }
         let retreat = RouteLeg {
             origin,
             waypoint: back,
@@ -2455,24 +2664,21 @@ impl ActionRun {
                     last_poll = Some(Instant::now());
                 }
             }
-            // Опорная точка сектора не является объектом мира. Нулевой ID
+            // Опорная точка сектора или отхода не является объектом мира. Нулевой ID
             // не передаётся в игровых командах выбора и взаимодействия.
             let mut lost = false;
-            let actor = if let Some(city) = &self.city {
-                if target.id == 0 {
-                    target
-                } else {
-                    match current_target(&snapshot, target.id) {
-                        Ok(actor)
-                            if actor.kind == target.kind
-                                && city.bounds.contains(actor.position) =>
-                        {
-                            actor
-                        }
-                        _ => {
-                            lost = true;
-                            target
-                        }
+            let actor = if target.id == 0 {
+                target
+            } else if let Some(city) = &self.city {
+                match current_target(&snapshot, target.id) {
+                    Ok(actor)
+                        if actor.kind == target.kind && city.bounds.contains(actor.position) =>
+                    {
+                        actor
+                    }
+                    _ => {
+                        lost = true;
+                        target
                     }
                 }
             } else {
@@ -2529,6 +2735,16 @@ impl ActionRun {
                         "event=route_observation_resumed target_id={} wait_ms={} position={position:?}",
                         target.id, now.duration_since(started).as_millis()
                     ))?;
+                }
+                self.steering.local_motion.observe(position);
+                if let Some(nav) = self.navigator.as_mut() {
+                    self.steering.trail.observe(
+                        nav,
+                        position,
+                        matches!(source, CLIENT_REPORT | CLIENT_AND_DESTINATION),
+                        crossing.is_some(),
+                        record,
+                    )?;
                 }
                 if let Some(city) = &mut self.city {
                     if !city.bounds.contains(position) {
@@ -2884,7 +3100,7 @@ impl ActionRun {
         if moved && self.navigator.is_none() {
             return Err("ERR-IG-022: цель переместилась во время подхода".into());
         }
-        let reached = if self.dialog_only() {
+        let reached = if actor.id != 0 && self.dialog_only() {
             actor.kind == 2
                 && !actor.attackable
                 && leg.next.is_none()
@@ -2935,15 +3151,25 @@ impl ActionRun {
         // расхождение координат само по себе не отменяет маршрут.
         // На коротком повороте сервер может вернуть центр стартовой клетки.
         // Используем свежий отчёт сейчас, следующего после остановки может не быть.
+        let short_sector_retry = remaining > 16 * 16
+            && remaining <= LEG_TOLERANCE_SQUARED
+            && position == leg.origin
+            && source == CLIENT_REPORT
+            && target.id == 0
+            && radius == crate::navigation::SECTOR_RADIUS
+            && self
+                .navigator
+                .as_ref()
+                .is_some_and(|nav| nav.repeated_stall(position, target.position));
         let clipped_turn = self.city.is_some()
             && remaining <= 48 * 48
+            && (remaining > LEG_TOLERANCE_SQUARED || short_sector_retry)
             && leg.next.is_some()
             && position == leg.origin
             && destination.is_some_and(|point| {
                 point != leg.waypoint
                     && distance_squared(point, position) <= 16 * 16
                     && distance_squared(point, leg.waypoint) >= 16 * 16
-                    && remaining > LEG_TOLERANCE_SQUARED
             });
         let at_correction = clipped_turn
             || destination.is_some_and(|point| {
@@ -3257,6 +3483,12 @@ impl ActionRun {
             break snapshot;
         };
         if recovering {
+            // Во время пропуска могли смениться положение или этаж.
+            self.steering.trail.disconnect();
+            self.steering.local_motion = LocalMotion::default();
+            if let Some(nav) = self.navigator.as_mut() {
+                nav.clear_observations();
+            }
             self.sync_doors(stream, evidence, &mut |_| Ok(()))?;
             self.steering.world_resyncs += 1;
             if let Some(city) = &mut self.city {
@@ -3483,6 +3715,11 @@ impl ActionRun {
             (7, Evidence::Movement(observation)) => {
                 let actor = u32::from_le_bytes(take(&mut payload)?);
                 if actor == self.own_id && observation.accept(revision) {
+                    return Err("ERR-IG-022: персонаж переместился телепортом".into());
+                }
+            }
+            (7, _) if revision > self.oldest_revision => {
+                if u32::from_le_bytes(take(&mut payload)?) == self.own_id {
                     return Err("ERR-IG-022: персонаж переместился телепортом".into());
                 }
             }
@@ -5055,6 +5292,23 @@ mod tests {
     }
 
     #[test]
+    fn column_loop_survives_target_changes_until_real_progress() {
+        let mut motion = LocalMotion::default();
+        let a = [-84808, 151918, -3129];
+        let b = [-84808, 151969, -3129];
+        for position in [a, b, a] {
+            assert_eq!(motion.failure(position, [-84792, 151928, -3208]), None);
+        }
+        assert_eq!(motion.failure(b, [-84808, 151896, -3184]), Some(1));
+        motion.tried.push([-84856, 151969, -3129]);
+        motion.observe(a);
+        assert_eq!(motion.tried.len(), 1);
+        motion.observe([-84952, 151969, -3129]);
+        assert!(motion.tried.is_empty());
+        assert!(motion.anchor.is_none());
+    }
+
+    #[test]
     fn repeated_correction_at_sacks_requires_fresh_stationary_reports() {
         let leg = RouteLeg {
             origin: [-84151, 154221, -3178],
@@ -5094,9 +5348,9 @@ mod tests {
         let center = [152, 280, 0];
         let start = [232, 152, 0];
         let goal = [232, 440, 0];
-        assert_eq!(nav.avoid_obstruction(center, false), 64);
+        assert_eq!(nav.avoid_obstruction(center, false).0, 64);
         assert!(nav.can_walk(start, goal).unwrap());
-        assert_eq!(nav.avoid_obstruction(center, true), 96);
+        assert_eq!(nav.avoid_obstruction(center, true).0, 96);
         assert!(!nav.can_walk(start, goal).unwrap());
         assert!(nav.can_walk([152, 260, 0], [152, 152, 0]).unwrap());
         let Route::Found(path) = nav.route(start, goal, 30).unwrap() else {

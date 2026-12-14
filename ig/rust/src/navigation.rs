@@ -121,7 +121,18 @@ impl CityBounds {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+struct Obstruction {
+    center: Position,
+    radius: i32,
+    until: Instant,
+}
+
+const MAX_OBSTRUCTIONS: usize = 8;
+
 pub(crate) struct Navigator {
+    // Уточняем только высоту команды. Ключи A*, NSWE и связность этажей неизменны.
+    observations: HashMap<Node, (i32, Instant)>,
     corridors: corridors::Analysis,
     passages: passages::Cache,
     directory: PathBuf,
@@ -147,10 +158,9 @@ pub(crate) struct Navigator {
     sector_backups: std::collections::BTreeMap<Position, Position>,
     actors: Vec<Position>,
     approach_guard: Option<(Position, i32)>,
-    retreat_obstacle: Option<(Position, i32)>,
-    obstacle_until: Option<Instant>,
-    // Только резерв той же обзорной точки наследует оставшееся время запрета.
-    sector_obstacle: Option<(Position, Position, i32, Instant)>,
+    obstructions: Vec<Obstruction>,
+    // Только резерв той же обзорной точки наследует оставшееся время запретов.
+    sector_obstacles: HashMap<Position, Vec<Obstruction>>,
     bounds: Option<CityBounds>,
     // Ключи задают область возврата, значения — запас до края в шагах сетки.
     returnable: Option<HashMap<Node, u8>>,
@@ -159,6 +169,7 @@ pub(crate) struct Navigator {
 impl Navigator {
     pub(crate) fn new(directory: impl Into<PathBuf>) -> Self {
         Self {
+            observations: HashMap::new(),
             corridors: Default::default(),
             passages: passages::Cache::default(),
             directory: directory.into(),
@@ -182,9 +193,8 @@ impl Navigator {
             sector_backups: Default::default(),
             actors: Vec::new(),
             approach_guard: None,
-            retreat_obstacle: None,
-            obstacle_until: None,
-            sector_obstacle: None,
+            obstructions: Vec::new(),
+            sector_obstacles: HashMap::new(),
             bounds: None,
             returnable: None,
         }
@@ -223,9 +233,8 @@ impl Navigator {
         self.passages = passages::Cache::default();
         self.routes = Default::default();
         self.ignore_history = false;
-        self.retreat_obstacle = None;
-        self.obstacle_until = None;
-        self.sector_obstacle = None;
+        self.obstructions.clear();
+        self.sector_obstacles.clear();
         self.blocked.clear();
         self.previous_failures.clear();
         // Перестройка районов после события двери не отменяет наблюдения о рельефе.
@@ -396,21 +405,22 @@ impl Navigator {
     #[cfg(any(windows, test))]
     pub(crate) fn take_sector_backup(&mut self, primary: Position) -> Option<Position> {
         let backup = self.sector_backups.remove(&primary)?;
-        if let (Some((center, gap)), Some(until)) = (self.retreat_obstacle, self.obstacle_until) {
-            self.sector_obstacle = Some((backup, center, gap, until));
+        let now = Instant::now();
+        self.sector_obstacles.retain(|_, areas| {
+            areas.retain(|area| now < area.until);
+            !areas.is_empty()
+        });
+        if !self.obstructions.is_empty() {
+            self.sector_obstacles
+                .insert(backup, self.obstructions.clone());
         }
         Some(backup)
     }
 
     pub(crate) fn begin_sector(&mut self, point: Position) {
-        if let Some((backup, center, gap, until)) = self.sector_obstacle {
-            if Instant::now() >= until {
-                self.sector_obstacle = None;
-            } else if backup == point {
-                self.sector_obstacle = None;
-                self.retreat_obstacle = Some((center, gap));
-                self.obstacle_until = Some(until);
-            }
+        if let Some(areas) = self.sector_obstacles.remove(&point) {
+            self.obstructions = areas;
+            self.expire_obstruction();
         }
     }
 
@@ -774,8 +784,9 @@ impl Navigator {
             return false;
         }
         if self
-            .retreat_obstacle
-            .is_some_and(|(point, gap)| crosses_actor(from, to, point, gap))
+            .obstructions
+            .iter()
+            .any(|area| crosses_actor(from, to, area.center, area.radius))
         {
             return false;
         }
@@ -1482,6 +1493,239 @@ impl Navigator {
         Ok(self.actors_clear(from, to) && self.clear_to_target(from, to)?)
     }
 
+    pub(crate) fn trail_floor(&mut self, point: Position) -> Result<Option<(i32, bool)>, String> {
+        let Some(node) = self.node_at(point)? else {
+            return Ok(None);
+        };
+        let open = node.nswe == FLAG_ALL
+            && node.z.abs_diff(point[2]) <= 32
+            && self
+                .returnable
+                .as_ref()
+                .is_none_or(|map| map.get(&node).is_some_and(|gap| *gap >= 3));
+        Ok(Some((node.z, open)))
+    }
+
+    pub(crate) fn forget_floor(&mut self, point: Position) -> Result<(), String> {
+        if !self.observations.is_empty() {
+            if let Some(node) = self.node_at(point)? {
+                self.observations.remove(&node);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn clear_observations(&mut self) {
+        self.observations.clear();
+    }
+
+    pub(crate) fn observe_floor(
+        &mut self,
+        from: Position,
+        point: Position,
+    ) -> Result<bool, String> {
+        let Some(node) = self.node_at(point)? else {
+            return Ok(false);
+        };
+        self.observations.remove(&node);
+        let offset = point[2] - node.z;
+        if !(49..=96).contains(&offset.abs())
+            || from[2].abs_diff(point[2]) > 16
+            || !(16 * 16..=192 * 192).contains(&distance_squared(from, point))
+        {
+            return Ok(false);
+        }
+        let Some(start) = self.node_at(from)? else {
+            return Ok(false);
+        };
+        if start == node
+            || start.z.abs_diff(node.z) > 16
+            || !self.can_walk(from, point)?
+            || !self.can_walk(point, from)?
+        {
+            return Ok(false);
+        }
+        if self.observations.len() >= 63 {
+            self.observations
+                .retain(|_, (_, time)| time.elapsed() < Duration::from_secs(120));
+            while self.observations.len() >= 63 {
+                let key = *self
+                    .observations
+                    .iter()
+                    .min_by_key(|(_, (_, time))| *time)
+                    .unwrap()
+                    .0;
+                self.observations.remove(&key);
+            }
+        }
+        let now = Instant::now();
+        self.observations.insert(start, (from[2], now));
+        self.observations.insert(node, (point[2], now));
+        Ok(true)
+    }
+
+    pub(crate) fn observed_waypoint(
+        &mut self,
+        from: Position,
+        mut point: Position,
+    ) -> Result<Position, String> {
+        if self.observations.is_empty() || self.passage_to(point).is_some() {
+            return Ok(point);
+        }
+        if let Some(node) = self.node_at(point)? {
+            if let Some(&(height, time)) = self.observations.get(&node) {
+                let adjusted = [point[0], point[1], height];
+                if time.elapsed() < Duration::from_secs(120)
+                    && height.abs_diff(from[2]) <= 32
+                    && self.node_at(adjusted)? == Some(node)
+                    && self.can_walk(from, adjusted)?
+                {
+                    point = adjusted;
+                }
+            }
+        }
+        Ok(point)
+    }
+
+    // Короткая проба по ровному соседнему участку допустима только при
+    // подтверждённом расхождении. Запреты переходов и дверей сохраняются.
+    fn offset_exit(
+        &mut self,
+        origin: Position,
+        start: Node,
+        axis: usize,
+        tried: &[Position],
+        target: Option<Position>,
+    ) -> Result<Option<Position>, String> {
+        if self.observed_waypoint(origin, world_position(start))?[2].abs_diff(origin[2]) > 16 {
+            return Ok(None);
+        }
+        let mut best = None;
+        for (dx, dy) in DIRECTIONS {
+            let mut last = start;
+            for cells in 1i32..=6 {
+                let Some(next) = self.step(last, dx, dy, &mut false)? else {
+                    break;
+                };
+                let point = [world_x(next.geo_x), world_y(next.geo_y), origin[2]];
+                if next.z.abs_diff(start.z) > 16
+                    || self.node_at(point)? != Some(next)
+                    || self.step(next, -dx, -dy, &mut false)? != Some(last)
+                    || !self.can_walk(origin, point)?
+                    || !self.can_walk(point, origin)?
+                    || target
+                        .is_some_and(|actor| crosses_actor(origin, point, actor, ACTOR_CLEARANCE))
+                    || self.passage_to(point).is_some()
+                    || distance_squared(origin, point) > 128 * 128
+                {
+                    break;
+                }
+                last = next;
+                if cells < 2
+                    || next.nswe != FLAG_ALL
+                    || !self.supports_side_exit(next, dx, dy)?
+                    || tried
+                        .iter()
+                        .any(|old| distance_squared(*old, point) < 32 * 32)
+                {
+                    continue;
+                }
+                let score = ([dx, dy][axis] != 0, cells.abs_diff(3), point);
+                best = Some(best.map_or(score, |prior| std::cmp::min(prior, score)));
+            }
+        }
+        Ok(best.map(|(_, _, point)| point))
+    }
+
+    // Локальный поиск не запускает A* к дальней цели. Сначала проверяем
+    // поперечные направления, затем остальные лучи с теми же ограничениями.
+    pub(crate) fn lateral_exit(
+        &mut self,
+        origin: Position,
+        axis: usize,
+        tried: &[Position],
+        target: Option<Position>,
+    ) -> Result<Option<Position>, String> {
+        let Some(start) = self.node_at(origin)? else {
+            return Ok(None);
+        };
+        let mut best = None;
+        for (dx, dy) in DIRECTIONS {
+            let sideways = [dx, dy][axis] == 0;
+            let mut previous = start;
+            let mut checked_from = origin;
+            for cells in 1..=8 {
+                let x = start.geo_x + dx * cells;
+                let y = start.geo_y + dy * cells;
+                let point = [world_x(x), world_y(y), origin[2]];
+                if self.bounds.is_some_and(|bounds| !bounds.contains(point))
+                    || !self.actors_clear(origin, point)
+                    || target
+                        .is_some_and(|actor| crosses_actor(origin, point, actor, ACTOR_CLEARANCE))
+                {
+                    break;
+                }
+                let Some(floor) = self.node_at(point)? else {
+                    break;
+                };
+                if floor.z.abs_diff(origin[2]) > 32 {
+                    break;
+                }
+                if self.step(previous, dx, dy, &mut false)? != Some(floor) {
+                    // На краю просадки исходная клетка может принадлежать нижнему
+                    // слою. Допускаем только первое ребро на ровную площадку,
+                    // с открытым обратным переходом и опорами по обеим сторонам.
+                    if cells != 1
+                        || !sideways
+                        || !(MAX_CLIMB + 1..=MAX_DROP).contains(&origin[2].saturating_sub(start.z))
+                        || self.exit_blocked(start, (dx, dy))
+                        || floor.nswe != FLAG_ALL
+                        || self.terrain_step(floor, -dx, -dy, &mut false)? != Some(start)
+                        || !self.supports_side_exit(floor, dx, dy)?
+                    {
+                        break;
+                    }
+                    checked_from = point;
+                }
+                previous = floor;
+                if !matches!(cells, 1 | 2 | 3 | 4 | 6 | 8)
+                    || distance_squared(origin, point) > 128 * 128
+                    || !self.can_walk(checked_from, point)?
+                    || self.passage_to(point).is_some()
+                    || tried
+                        .iter()
+                        .any(|old| distance_squared(*old, point) < 32 * 32)
+                {
+                    continue;
+                }
+                let score = (
+                    !sideways,
+                    cells == 1,
+                    (FLAG_ALL & !floor.nswe).count_ones(),
+                    cells.abs_diff(3),
+                    point,
+                );
+                best = Some(best.map_or(score, |old| std::cmp::min(old, score)));
+            }
+        }
+        if best.is_none() && (49..=96).contains(&start.z.abs_diff(origin[2])) {
+            return self.offset_exit(origin, start, axis, tried, target);
+        }
+        Ok(best.map(|(_, _, _, _, point)| point))
+    }
+
+    fn supports_side_exit(&mut self, floor: Node, dx: i32, dy: i32) -> Result<bool, String> {
+        for (x, y) in [(dx, dy), (-dy, dx), (dy, -dx)] {
+            if !self
+                .step(floor, x, y, &mut false)?
+                .is_some_and(|next| next.z.abs_diff(floor.z) <= 16)
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     // Проверяем отклонение начала отрезка на целую клетку в обе стороны.
     // В отличие от clear_shortcut, край исходной клетки не уменьшает запас.
     fn turn_clearance(&mut self, from: Position, to: Position) -> Result<bool, String> {
@@ -1657,34 +1901,80 @@ impl Navigator {
         Ok(fallback)
     }
 
-    // После отхода обход соседней клеткой может привести к той же стене.
-    // Держим запрет только до смены цели и разрешаем удаляться от места отказа.
-    pub(crate) fn avoid_after_retreat(&mut self, position: Position) {
-        let gap = self
-            .retreat_obstacle
-            .filter(|(old, _)| distance_squared(*old, position) <= 64 * 64)
-            .map_or(ACTOR_CLEARANCE, |(_, gap)| gap.max(64));
-        self.retreat_obstacle = Some((position, gap));
-        self.obstacle_until = Some(Instant::now() + Duration::from_secs(30));
+    pub(crate) fn avoid_after_retreat(&mut self, position: Position) -> String {
+        let (_, event) = self.remember_obstruction(position, ACTOR_CLEARANCE);
+        event
     }
 
-    pub(crate) fn avoid_obstruction(&mut self, center: Position, after_retreat: bool) -> i32 {
-        let gap = if after_retreat { 96 } else { 64 };
-        self.retreat_obstacle = Some((center, gap));
-        self.obstacle_until = Some(Instant::now() + Duration::from_secs(30));
-        gap
+    pub(crate) fn avoid_obstruction(
+        &mut self,
+        center: Position,
+        after_retreat: bool,
+    ) -> (i32, String) {
+        self.remember_obstruction(center, if after_retreat { 96 } else { 64 })
     }
 
-    // Не читаем часы для каждого ребра A*. Стоимость и доступность
-    // переходов остаются постоянными в пределах одного поиска.
-    fn expire_obstruction(&mut self) {
-        if self
-            .obstacle_until
-            .is_some_and(|until| Instant::now() >= until)
+    fn remember_obstruction(&mut self, center: Position, radius: i32) -> (i32, String) {
+        self.expire_obstruction();
+        let mut area = Obstruction {
+            center,
+            radius,
+            until: Instant::now() + Duration::from_secs(30),
+        };
+        // Не сдвигаем центр вслед за Pawn при повторных ударах об один край.
+        let mut action = if let Some(index) = self
+            .obstructions
+            .iter()
+            .rposition(|old| distance_squared(old.center, center) <= 32 * 32)
         {
-            self.retreat_obstacle = None;
-            self.obstacle_until = None;
+            let old = self.obstructions.remove(index);
+            if old.radius >= radius {
+                area.center = old.center;
+            }
+            area.radius = old.radius.max(radius).max(64);
+            "merge"
+        } else {
+            "add"
+        };
+        // Внутренний круг с более ранним сроком уже покрыт новым. Его центр
+        // мог бы запретить выход из большого круга по проверенному пути назад.
+        let count = self.obstructions.len();
+        self.obstructions.retain(|old| {
+            old.radius > area.radius
+                || distance_squared(old.center, area.center)
+                    > (area.radius - old.radius).unsigned_abs().pow(2) as u128
+        });
+        if self.obstructions.len() < count {
+            action = "merge";
+        } else if count == MAX_OBSTRUCTIONS {
+            self.obstructions.remove(0);
+            action = "replace_oldest";
         }
+        self.obstructions.push(area);
+        let event = format!(
+            "event=route_obstacle_memory action={action} center={:?} radius={} count={} ttl_s=30",
+            area.center,
+            area.radius,
+            self.obstructions.len()
+        );
+        (area.radius, event)
+    }
+
+    pub(crate) fn repeated_stall(&self, position: Position, goal: Position) -> bool {
+        let now = Instant::now();
+        self.obstructions.iter().any(|area| {
+            now < area.until
+                && area.center[2].abs_diff(position[2]) <= 48
+                && distance_squared(area.center, position) <= 96 * 96
+                && (distance_squared(position, goal) as f64).sqrt() + 32.0
+                    > (distance_squared(area.center, goal) as f64).sqrt()
+        })
+    }
+
+    // Часы читаем на границе поиска, а не для каждого ребра A*.
+    fn expire_obstruction(&mut self) {
+        let now = Instant::now();
+        self.obstructions.retain(|area| now < area.until);
     }
 
     pub(crate) fn reset_obstacles(&mut self) {
@@ -1697,8 +1987,7 @@ impl Navigator {
         self.recent_stalls.expire();
         self.difficult_areas.expire();
         self.repeated_failures.expire();
-        self.retreat_obstacle = None;
-        self.obstacle_until = None;
+        self.obstructions.clear();
         self.approach_guard = None;
         // Только два независимых подхода с подтверждённым отказом закрепляют
         // временный запрет направленного перехода между целями.
@@ -2175,6 +2464,27 @@ fn line_steps(from: Position, to: Position) -> impl Iterator<Item = (i32, i32)> 
 #[cfg(test)]
 #[path = "hierarchy.rs"]
 mod hierarchy;
+
+#[test]
+fn temporary_areas_expire_independently_and_release_the_only_exit() {
+    let mut nav = Navigator::new("");
+    let first = [0, 0, 0];
+    let second = [256, 0, 0];
+    nav.avoid_after_retreat(first);
+    nav.avoid_after_retreat(second);
+    assert!(nav.avoid_after_retreat([16, 0, 0]).contains("action=merge"));
+    assert_eq!(nav.obstructions.len(), 2);
+    assert_eq!(nav.obstructions[1].radius, 64);
+    nav.obstructions[1].until = Instant::now();
+    nav.expire_obstruction();
+    assert!(nav.actors_clear([-80, 0, 0], [80, 0, 0]));
+    assert!(!nav.actors_clear([176, 0, 0], [336, 0, 0]));
+    for index in 1..=8 {
+        nav.avoid_after_retreat([256, index * 128, 0]);
+    }
+    assert_eq!(nav.obstructions.len(), 8);
+    assert!(nav.actors_clear([176, 0, 0], [336, 0, 0]));
+}
 
 #[path = "navigation_tests.rs"]
 #[cfg(test)]

@@ -144,7 +144,7 @@ impl Navigator {
             .is_some_and(|bounds| !bounds.contains(from) || !bounds.contains(to))
             || distance_squared(from, to) <= limit
             || !self.blocked.is_empty()
-            || self.retreat_obstacle.is_some()
+            || !self.obstructions.is_empty()
         {
             return Ok(None);
         }

@@ -629,19 +629,19 @@ impl Navigator {
             && from[2].abs_diff(to[2]) <= 64
             && matches!(&ordinary, Route::Found(points) if points.iter().any(|point| point[2] < floor))
         {
-            let previous = self.retreat_obstacle;
-            if let Some((point, _)) = previous {
-                self.avoid_after_retreat(point);
+            let previous = self.obstructions.clone();
+            if let Some(area) = self.obstructions.last_mut() {
+                area.radius = area.radius.max(64);
             }
             self.preferred_floor = Some(floor);
             let upper = self.route(from, to, radius);
             self.preferred_floor = None;
-            let widened = self.retreat_obstacle;
-            self.retreat_obstacle = previous;
+            let recovering_from_stall = !previous.is_empty();
+            let widened = std::mem::replace(&mut self.obstructions, previous);
             if let Route::Found(points) = upper? {
                 // После коррекции у спуска лучше вернуться на улицу до того,
                 // как Pawn окажется на слое без обратного ребра.
-                let recovering = previous.is_some()
+                let recovering = recovering_from_stall
                     || !self.blocked.is_empty()
                     || self
                         .node_at(from)?
@@ -652,9 +652,10 @@ impl Navigator {
                         && route_cost(from, &points) <= 6000.0)
                 {
                     record(&format!(
-                        "event=route_floor_preferred min_z={floor} avoided={widened:?}"
+                        "event=route_floor_preferred min_z={floor} avoided={:?}",
+                        widened.last().map(|area| (area.center, area.radius))
                     ))?;
-                    self.retreat_obstacle = widened;
+                    self.obstructions = widened;
                     ordinary = Route::Found(points);
                 }
             }
@@ -832,6 +833,14 @@ impl Navigator {
     ) -> Result<Route, String> {
         self.doors.blocked.set(None);
         let start = std::time::Instant::now();
+        let count = self.obstructions.len();
+        self.expire_obstruction();
+        if count > self.obstructions.len() {
+            record(&format!(
+                "event=route_obstacle_expired count={}",
+                count - self.obstructions.len()
+            ))?;
+        }
         let route = self.plan_with_history(from, to, radius, record)?;
         if let Some(id) = self.doors.blocked.get() {
             record(&format!("event=door_crossing_blocked door_id={id}"))?;
