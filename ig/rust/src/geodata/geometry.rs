@@ -1,6 +1,6 @@
 //! Растеризация одного региона в координатах клиента. Внутренний индекс
 //! x*2048+y совпадает с порядком осей блоков L2J.
-use super::Result;
+use super::{parallel, Result};
 
 pub(super) type Point = [f64; 3];
 pub(super) type Triangle = [Point; 3];
@@ -14,7 +14,6 @@ pub(super) struct Terrain {
     pub origin: Point,
     pub scale: Point,
     pub samples: Vec<u16>,
-    pub visible: Vec<u32>,
 }
 
 fn center(cell: usize) -> f64 {
@@ -29,14 +28,6 @@ impl Terrain {
         let v = coordinate(y, 1);
         let a = u as usize;
         let b = v as usize;
-        let idx = b * 256 + a;
-        if self
-            .visible
-            .get(idx / 32)
-            .is_some_and(|bits| bits & (1 << (idx % 32)) == 0)
-        {
-            return VOID;
-        }
         let line = |row: usize| {
             let z = self.samples[row * 256 + a] as f64;
             z + (self.samples[row * 256 + (a + 1).min(255)] as f64 - z) * u.fract()
@@ -176,13 +167,13 @@ impl Grid {
         Ok(())
     }
 
-    fn columns(&self, terrain: &Terrain) -> Result<Columns> {
+    fn columns(&self, terrain: &Terrain, cells: std::ops::Range<usize>) -> Result<Columns> {
         let mut columns = Columns {
-            offsets: Vec::with_capacity(CELLS + 1),
-            values: Vec::with_capacity(CELLS),
+            offsets: Vec::with_capacity(cells.len() + 1),
+            values: Vec::with_capacity(cells.len()),
         };
         let mut candidates = Vec::new();
-        for cell in 0..CELLS {
+        for cell in cells {
             columns.offsets.push(columns.values.len() as u32);
             let base = terrain.at(cell / SIDE, cell % SIDE);
             let mut cursor = self.floors[cell];
@@ -274,14 +265,41 @@ impl Grid {
         }
     }
 
-    pub fn render(self, terrain: &Terrain) -> Result<Vec<u8>> {
-        let mut columns = self.columns(terrain)?;
+    pub fn render(mut self, terrain: &Terrain, width: usize) -> Result<Vec<u8>> {
+        let mut parts = parallel::ranges(CELLS, width, |range| self.columns(terrain, range))?;
+        let mut columns = if parts.len() == 1 {
+            parts.pop().unwrap()
+        } else {
+            let count = parts.iter().map(|p| p.values.len()).sum();
+            let mut offsets = Vec::with_capacity(CELLS + 1);
+            let mut values = Vec::with_capacity(count);
+            for mut part in parts {
+                let base = values.len() as u32;
+                part.offsets.pop();
+                offsets.extend(part.offsets.into_iter().map(|i| i + base));
+                values.append(&mut part.values);
+            }
+            offsets.push(values.len() as u32);
+            Columns { offsets, values }
+        };
+        // Отсечение изолированных площадок учитывает связь через границы полос.
         if !self.hits.is_empty() {
+            self.hits = Vec::new();
             columns.prune(terrain, &self.floors);
         }
-        let mut output = Vec::with_capacity(CELLS * 2);
+        self.floors = Vec::new();
+        let mut strips = parallel::ranges(256, width, |range| Ok(self.blocks(&columns, range)))?;
+        if strips.len() == 1 {
+            Ok(strips.pop().unwrap())
+        } else {
+            Ok(strips.concat())
+        }
+    }
+
+    fn blocks(&self, columns: &Columns, rows: std::ops::Range<usize>) -> Vec<u8> {
+        let mut output = Vec::with_capacity(rows.len() * 8 * SIDE * 2);
         let mut block = Vec::with_capacity(256);
-        for bx in 0..256 {
+        for bx in rows {
             for by in 0..256 {
                 let start = bx * 8 * SIDE + by * 8;
                 let index = |i: usize| start + i / 8 * SIDE + i % 8;
@@ -296,7 +314,7 @@ impl Grid {
                         block.push(heights.len() as u8);
                     }
                     for &z in heights {
-                        let mask = self.mask(&columns, cell, z);
+                        let mask = self.mask(columns, cell, z);
                         flat &= mask == 15 && z >> 3 == first >> 3;
                         let word = ((z.clamp(-16384, 16376) << 1) & !15) | i16::from(mask);
                         block.extend_from_slice(&word.to_le_bytes());
@@ -311,7 +329,7 @@ impl Grid {
                 }
             }
         }
-        Ok(output)
+        output
     }
 }
 struct Columns {

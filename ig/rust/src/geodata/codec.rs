@@ -12,10 +12,11 @@ pub(super) fn split(bytes: &[u8]) -> Result<Vec<Vec<u8>>> {
     let mut tiles = vec![Vec::new(); 64];
     let mut offset = 0;
     for x in 0..256 {
+        let mut start = offset;
         for y in 0..256 {
-            let start = offset;
+            let tag = offset;
             offset += 1;
-            match bytes.get(start) {
+            match bytes.get(tag) {
                 Some(0) => offset += 2,
                 Some(1) => offset += 128,
                 Some(2) => {
@@ -29,11 +30,15 @@ pub(super) fn split(bytes: &[u8]) -> Result<Vec<Vec<u8>>> {
                 }
                 _ => return Err(BAD.into()),
             }
-            let tile = &mut tiles[(x / 32) * 8 + y / 32];
-            if tile.len() > MAX_FRAME {
-                return Err(BAD.into());
+            // 32 соседних блока одной строки попадают в один фрагмент.
+            if y % 32 == 31 {
+                let tile = &mut tiles[(x / 32) * 8 + y / 32];
+                if tile.len() + offset - start > MAX_FRAME {
+                    return Err(BAD.into());
+                }
+                tile.extend_from_slice(bytes.get(start..offset).ok_or(BAD)?);
+                start = offset;
             }
-            tile.extend_from_slice(bytes.get(start..offset).ok_or(BAD)?);
         }
     }
     if offset != bytes.len() {

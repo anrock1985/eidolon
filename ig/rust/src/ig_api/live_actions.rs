@@ -9,6 +9,9 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[path = "traffic.rs"]
+mod traffic;
+
 #[path = "door_sync.rs"]
 mod door_sync;
 
@@ -248,6 +251,14 @@ fn obstacles(world: &WorldSnapshot, target_id: u32) -> impl Iterator<Item = Posi
 }
 
 impl Candidate {
+    fn check_preview_doors(&mut self, nav: Option<&Navigator>, position: Position) {
+        if let (Some(nav), Some(points)) = (nav, &self.preview) {
+            if nav.blocking_door(position, points).is_some() {
+                self.preview = None;
+            }
+        }
+    }
+
     fn confirm(&mut self, before: &WorldSnapshot, after: &WorldSnapshot) -> Result<(), String> {
         let current = current_target(after, self.actor.id)?;
         // Сам выбор меняет ревизию. Сверяем входы расчёта, а не номер снимка.
@@ -262,6 +273,7 @@ impl Candidate {
     }
 }
 
+#[derive(Clone, Copy)]
 struct RouteLeg {
     origin: Position,
     waypoint: Position,
@@ -278,33 +290,39 @@ struct LegSample {
 }
 
 impl RouteLeg {
-    // На прямой можно использовать предыдущий отчёт клиента (около 1,2 с
-    // между отчётами у Pawn). На крутом повороте оставляем меньше времени.
-    fn turn_distance(&self, speed: f64) -> u32 {
-        let Some(next) = self.next else {
-            return LEG_TOLERANCE;
-        };
+    fn alignment(&self) -> Option<f64> {
+        let next = self.next?;
         let dx = f64::from(self.waypoint[0]) - f64::from(self.origin[0]);
         let dy = f64::from(self.waypoint[1]) - f64::from(self.origin[1]);
         let nx = f64::from(next[0]) - f64::from(self.waypoint[0]);
         let ny = f64::from(next[1]) - f64::from(self.waypoint[1]);
         let lengths = dx.hypot(dy) * nx.hypot(ny);
-        if lengths == 0.0 {
+        (lengths > 0.0).then(|| ((dx * nx + dy * ny) / lengths).clamp(-1.0, 1.0))
+    }
+
+    // На прямой можно использовать предыдущий отчёт клиента (около 1,2 с
+    // между отчётами у Pawn). На крутом повороте оставляем меньше времени.
+    fn turn_distance(&self, speed: f64) -> u32 {
+        let Some(cosine) = self.alignment() else {
             return LEG_TOLERANCE;
-        }
-        let alignment = ((dx * nx + dy * ny) / lengths).clamp(0.0, 1.0);
-        let lead = speed * (0.25 + alignment * alignment);
+        };
+        let alignment = cosine.max(0.0);
+        // У прямого угла оставляем полсекунды на следующий отчёт.
+        // Радиус лишь разрешает проверку среза, проходимость обязательна.
+        let lead = speed * (0.5 + alignment * alignment);
         (lead as u32).clamp(LEG_TOLERANCE, MAX_TURN_DISTANCE)
     }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ReplanReason {
+    SectorEdge,
     TargetMoved,
     ActorBlocking,
     TurnClearance,
     ApproachSide,
     LegTimeout,
+    HeightCorrection,
     ServerCorrection,
     NoProgress,
     PassageRejected,
@@ -316,20 +334,23 @@ impl ReplanReason {
             Self::ActorBlocking => 5,
             Self::TurnClearance
             | Self::ApproachSide
+            | Self::HeightCorrection
             | Self::ServerCorrection
             | Self::NoProgress => 6,
             Self::PassageRejected => 10,
-            Self::TargetMoved | Self::LegTimeout => MAX_REPLANS,
+            Self::TargetMoved | Self::LegTimeout | Self::SectorEdge => MAX_REPLANS,
         }
     }
 
     fn label(self) -> &'static str {
         match self {
+            Self::SectorEdge => "sector_edge",
             Self::TargetMoved => "target_moved",
             Self::ActorBlocking => "actor_blocking",
             Self::TurnClearance => "turn_clearance",
             Self::ApproachSide => "approach_side",
             Self::LegTimeout => "leg_timeout",
+            Self::HeightCorrection => "height_correction",
             Self::ServerCorrection => "server_correction",
             Self::NoProgress => "no_progress",
             Self::PassageRejected => "passage_rejected",
@@ -392,15 +413,30 @@ impl Progress {
 
     fn poll_interval(&self, leg: &RouteLeg, now: Instant) -> Duration {
         let age = now.duration_since(self.last_progress);
-        let remaining = (self.best_distance as f64).sqrt();
+        // Даже если команда продолжается за поворот, ускоряем опрос у самого
+        // поворота. Прогноз не подменяет следующий отчёт о позиции.
+        let remaining =
+            (distance_squared(self.last_report.unwrap_or(leg.origin), leg.waypoint) as f64).sqrt();
         let speed = self.speed();
-        let threshold = f64::from(leg.turn_distance(speed)).max(64.0);
+        let threshold = f64::from(leg.turn_distance(speed)).max(96.0);
         // Прогноз меняет только частоту опроса. Для команды нужна свежая позиция.
         if age < LEG_STALL && remaining <= threshold + speed * (age.as_secs_f64() + 0.25) {
             Duration::from_millis(20)
         } else {
             POLL_INTERVAL
         }
+    }
+
+    fn observed_turn_distance(&self, leg: &RouteLeg, interval: Duration, ack_ms: u128) -> u32 {
+        let speed = self.speed();
+        let base = leg.turn_distance(speed);
+        if leg.next.is_none() || speed <= 0.0 || interval >= LEG_STALL {
+            return base;
+        }
+        // Редкие отчёты оставляют меньше шансов поймать следующий поворот.
+        // Не экстраполируем координаты и не переносим паузу связи в прогноз.
+        let extra = (interval.as_secs_f64() - 0.5).max(0.0) + ack_ms.min(100) as f64 / 1000.0;
+        (base + (speed * extra.min(0.35)) as u32).min(MAX_TURN_DISTANCE)
     }
 
     fn resume_after_delay(&mut self, now: Instant) -> bool {
@@ -677,7 +713,51 @@ impl MovementObservation {
     }
 }
 
+#[derive(Default)]
+struct Steering {
+    travel: Option<f64>,
+    turns: u32,
+    extended: u32,
+    early: u32,
+    reports: u32,
+    interval_ms: u64,
+}
+
+impl Steering {
+    fn observe(&mut self, speed: f64, interval: Duration, ack_ms: u128) {
+        if interval >= LEG_STALL {
+            self.travel = None;
+            return;
+        }
+        if interval < Duration::from_millis(100) || speed <= 0.0 {
+            return;
+        }
+        self.interval_ms += interval.as_millis() as u64;
+        self.reports += 1;
+        // Прогноз определяет только длину команды. Источник координат
+        // следующего отрезка всегда остаётся фактическим.
+        let horizon = interval.as_secs_f64() + ack_ms.min(100) as f64 / 1000.0;
+        let travel = (speed * horizon).clamp(48.0, 192.0);
+        self.travel = Some(self.travel.map_or(travel, |old| old * 0.5 + travel * 0.5));
+    }
+
+    fn reserve(&self, leg: &RouteLeg) -> u32 {
+        let Some(cosine) = leg.alignment() else {
+            return 0;
+        };
+        if cosine < 0.0 {
+            return 0;
+        }
+        let next = leg.next.unwrap();
+        let length = (distance_squared(leg.waypoint, next) as f64).sqrt();
+        let reserve = self.travel.unwrap_or(96.0) * (0.4 + cosine * 0.6);
+        reserve.max(32.0).min(length * 0.5) as u32
+    }
+}
+
 struct ActionRun {
+    steering: Steering,
+    traffic: Option<traffic::Traffic>,
     door_api: Option<door_sync::DoorSync>,
     session_id: u32,
     own_id: u32,
@@ -705,10 +785,12 @@ impl ActionRun {
             .as_ref()
             .map(|directory| load_navigation(directory, initial.own.position, record))
             .transpose()?;
+        let mut traffic = None;
         let mut door_api = None;
         if let (Some(nav), Some((run, api)), Some(root)) =
             (&mut navigator, initial.run_dir, release)
         {
+            traffic = Some(traffic::Traffic::new(&run, session.id, session.pid));
             nav.doors = crate::doors::Doors::load(
                 &crate::geodata::directory(&root)?,
                 &run,
@@ -725,6 +807,8 @@ impl ActionRun {
             }
         }
         Ok(Self {
+            steering: Steering::default(),
+            traffic,
             door_api,
             session_id: session.id,
             own_id: initial.own.id,
@@ -760,11 +844,10 @@ impl ActionRun {
             return Ok(false);
         }
         let nav = self.navigator.as_mut().unwrap();
-        nav.invalidate_doors(position)?;
         if let Some(city) = &mut self.city {
             city.restore_access(nav, record)?;
         }
-        record("event=route_invalidated_door")?;
+        record(&format!("event=route_doors_updated position={position:?}"))?;
         Ok(true)
     }
 
@@ -926,7 +1009,10 @@ impl ActionRun {
                 self.route_position.unwrap_or(snapshot.own.position),
                 &mut record,
             )? {
-                candidate.preview = None;
+                candidate.check_preview_doors(
+                    self.navigator.as_ref(),
+                    self.route_position.unwrap_or(snapshot.own.position),
+                );
             }
             if let Evidence::Selection {
                 dialog: Some(revision),
@@ -1215,6 +1301,28 @@ impl ActionRun {
         // После уточнения финиша последний изгиб иногда уже можно пройти
         // напрямую. Ограничиваем длину обычной диагональю в 64 клетки.
         if let Some(navigator) = self.navigator.as_mut() {
+            if !navigator.has_passages() {
+                for index in (0..waypoints.len().saturating_sub(1)).rev() {
+                    let origin = if index == 0 {
+                        position
+                    } else {
+                        waypoints[index - 1]
+                    };
+                    let end = waypoints[index + 1];
+                    let corner = RouteLeg {
+                        origin,
+                        waypoint: waypoints[index],
+                        next: Some(end),
+                        source: PositionSource::Client,
+                    };
+                    if corner.alignment().is_some_and(|cosine| cosine >= 0.99)
+                        && navigator.can_straighten(origin, end)?
+                    {
+                        waypoints.remove(index);
+                        record("event=route_straightened")?;
+                    }
+                }
+            }
             if let [.., from, _, end] = waypoints.as_slice() {
                 if !navigator.has_passages()
                     && distance_squared(*from, *end) <= 2 * 1024 * 1024
@@ -1268,17 +1376,21 @@ impl ActionRun {
             MAX_REPLANS
         };
         let mut tried = Vec::new();
+        let mut last_turn: Option<Instant> = None;
         let mut trail = vec![origin];
         let mut attempt = 0;
         'plan: while attempt <= budget {
             attempt += 1;
             // Повторное объединение последних отрезков могло бы срезать обход через NPC.
-            let waypoints = match alternate.take() {
+            let mut waypoints = match alternate.take() {
                 Some(points) => points,
                 None => {
                     self.plan_route(position, target, radius, attempt, preview.take(), record)?
                 }
             };
+            if let Some(nav) = self.navigator.as_mut() {
+                nav.align_corridors(position, &mut waypoints, record)?;
+            }
             if self
                 .navigator
                 .as_ref()
@@ -1321,10 +1433,23 @@ impl ActionRun {
                 ))?;
             }
             for (index, &waypoint) in waypoints.iter().enumerate() {
-                if self.refresh_doors(stream, &mut Evidence::Idle, position, record)? {
+                let changed = self.refresh_doors(stream, &mut Evidence::Idle, position, record)?;
+                if let Some(door) = self.navigator.as_ref().and_then(|nav| {
+                    if changed {
+                        nav.blocking_door(position, &waypoints[index..])
+                    } else {
+                        nav.blocking_door(position, &waypoints[index..=index])
+                    }
+                }) {
+                    record(&format!(
+                        "event=route_invalidated_door door_id={door} index={index}"
+                    ))?;
                     tried.clear();
                     preview = None;
                     continue 'plan;
+                }
+                if changed {
+                    record("event=route_kept_door")?;
                 }
                 if let Some(timer) = &target_budget {
                     // После истечения бюджета не начинаем новый отрезок.
@@ -1346,6 +1471,12 @@ impl ActionRun {
                     next: waypoints.get(index + 1).copied(),
                     source,
                 };
+                if let Some(turn) = last_turn.take() {
+                    record(&format!(
+                        "event=route_turn_gap elapsed_us={} door_update={changed}",
+                        turn.elapsed().as_micros()
+                    ))?;
+                }
                 let outcome = self.walk_leg(stream, &leg, target, radius, record)?;
                 if let Some(timer) = &mut target_budget {
                     match &outcome {
@@ -1366,10 +1497,12 @@ impl ActionRun {
                 }
                 match outcome {
                     LegOutcome::Turn(turn) => {
+                        last_turn = Some(Instant::now());
                         if let Some(nav) = self.navigator.as_mut() {
                             if nav.passage_to(waypoint).is_some() {
                                 trail.clear();
                             } else {
+                                nav.observe_corridor(waypoint, turn, true, record)?;
                                 nav.confirm_segment(position, turn, record)?;
                             }
                             trail.push(turn);
@@ -1415,6 +1548,7 @@ impl ActionRun {
                         self.route_position = Some(arrived);
                         if let Some(nav) = self.navigator.as_mut() {
                             if nav.passage_to(waypoint).is_none() && nav.dialog_goal.is_none() {
+                                nav.observe_corridor(waypoint, arrived, true, record)?;
                                 nav.confirm_segment(position, arrived, record)?;
                                 trail.push(arrived);
                                 nav.remember_route(trail);
@@ -1433,7 +1567,23 @@ impl ActionRun {
                             reason,
                             ReplanReason::ServerCorrection | ReplanReason::NoProgress
                         );
+                        if (blocked_exit || reason == ReplanReason::HeightCorrection)
+                            && self
+                                .navigator
+                                .as_mut()
+                                .map(|nav| nav.record_stall(observed))
+                                .transpose()?
+                                .unwrap_or(false)
+                        {
+                            record(&format!(
+                                "event=route_area_penalty position={observed:?} reason={}",
+                                reason.label()
+                            ))?;
+                        }
                         if blocked_exit {
+                            if let Some(nav) = &mut self.navigator {
+                                nav.observe_corridor(waypoint, observed, false, record)?;
+                            }
                             record(&format!(
                                 "event=route_stalled target_id={} attempt={attempt} position={observed:?} reason={}",
                                 target.id, reason.label()
@@ -1710,7 +1860,44 @@ impl ActionRun {
                 target.id, leg.origin, link.end
             ))?;
         }
+        let planned = *leg;
+        let mut movement = planned;
+        let reserve = self.steering.reserve(&planned);
+        if let (Some(nav), Some(next)) = (&mut self.navigator, planned.next) {
+            let actor = (target.id != 0).then_some(target.position);
+            if let Some(end) =
+                nav.turn_extension(planned.origin, planned.waypoint, next, actor, reserve)?
+            {
+                movement.waypoint = end;
+                record(&format!("event=route_lookahead pivot={:?} destination={end:?} next={next:?} reserve={reserve}", planned.waypoint))?;
+            } else {
+                let reason = if nav.corridor_point(planned.waypoint) {
+                    "corridor"
+                } else if crossing.is_some() || nav.passage_to(next).is_some() {
+                    "passage"
+                } else if reserve < 32 {
+                    "short_or_reverse"
+                } else {
+                    "clearance"
+                };
+                record(&format!(
+                    "event=route_lookahead_limited pivot={:?} reason={reason}",
+                    planned.waypoint
+                ))?;
+            }
+        }
+        // Подтверждение отправки, коррекция и тайм-аут относятся к реальному
+        // назначению команды. Начало окна поворота остаётся привязано к плану.
+        let leg = &movement;
+        let extension = (distance_squared(planned.waypoint, leg.waypoint) as f64).sqrt() as u32;
+        let command = self.next_seq;
+        let issued = Instant::now();
         let mut evidence = self.start_leg(stream, leg, target.id, record)?;
+        let ack_ms = issued.elapsed().as_millis();
+        let mut sent = false;
+        let mut destination_seen = false;
+        let mut report_seen = false;
+        let mut last_poll = None;
         let started = Instant::now();
         let mut progress = Progress::new(leg, started);
         let mut previous: Option<(Position, MovementObservation)> = None;
@@ -1719,10 +1906,46 @@ impl ActionRun {
         let mut tracking_logged = false;
         let timeout = leg_timeout(leg.origin, leg.waypoint);
         loop {
+            let poll = Instant::now();
             let snapshot = self.snapshot(stream, &mut evidence)?;
+            let query_ms = poll.elapsed().as_millis();
             let Evidence::Movement(observation) = evidence else {
                 return Err(INVALID_FRAME.into());
             };
+            let elapsed_ms = issued.elapsed().as_millis();
+            if let Some(client) = observation.client {
+                if let Some(tick) = client.observed_tick.filter(|_| !sent) {
+                    let send_ms = client
+                        .requested_tick
+                        .and_then(|start| tick.checked_sub(start));
+                    record(&format!("event=route_dispatch command={command} ack_ms={ack_ms} sent_tick={tick} send_ms={send_ms:?} since_command_ms={elapsed_ms}"))?;
+                    sent = true;
+                }
+                if let Some((tick, _)) = client.report.filter(|_| !report_seen) {
+                    let report_ms = client
+                        .observed_tick
+                        .and_then(|start| tick.checked_sub(start));
+                    record(&format!("event=route_first_position command={command} report_ms={report_ms:?} since_command_ms={elapsed_ms}"))?;
+                    report_seen = true;
+                }
+            }
+            if !destination_seen
+                && (observation.destination.is_some() || observation.actual.is_some())
+            {
+                record(&format!("event=route_server_observed command={command} since_command_ms={elapsed_ms} query_ms={query_ms} destination={:?}", observation.destination))?;
+                destination_seen = true;
+            }
+            if query_ms >= 250 {
+                record(&format!(
+                    "event=route_slow_snapshot command={command} query_ms={query_ms}"
+                ))?;
+            }
+            if let Some(traffic) = self.traffic.as_mut() {
+                if last_poll.is_none_or(|last: Instant| last.elapsed() >= POLL_INTERVAL) {
+                    traffic.poll(record)?;
+                    last_poll = Some(Instant::now());
+                }
+            }
             // Опорная точка сектора не является объектом мира. Нулевой ID
             // не передаётся в игровых командах выбора и взаимодействия.
             let mut lost = false;
@@ -1812,7 +2035,11 @@ impl ActionRun {
                         return Err(city::TARGET_LOST.into());
                     }
                 }
+                let interval = now.duration_since(progress.last_report_at);
                 progress.observe(position, leg.waypoint, now);
+                self.steering.observe(progress.speed(), interval, ack_ms);
+                let turn_limit = progress.observed_turn_distance(&planned, interval, ack_ms);
+                let remaining = (distance_squared(position, planned.waypoint) as f64).sqrt();
                 self.update_actors(&snapshot, target.id);
                 // Пауза между опросами не доказывает остановку. Два разных
                 // отчёта клиента позволяют измерить её независимо от компенсации паузы.
@@ -1832,7 +2059,11 @@ impl ActionRun {
                     source,
                     destination: observation.destination,
                     stalled: stationary || now.duration_since(progress.last_progress) >= LEG_STALL,
-                    turn_distance: leg.turn_distance(progress.speed()),
+                    turn_distance: if remaining <= f64::from(turn_limit) {
+                        turn_limit + extension
+                    } else {
+                        turn_limit
+                    },
                 };
                 let outcome = if let Some(link) = crossing {
                     if observation.passage_conflict()
@@ -1871,6 +2102,16 @@ impl ActionRun {
                 } else {
                     self.evaluate_position(leg, target, actor, radius, report)?
                 };
+                if outcome.is_none() && planned.next.is_some() && position != leg.origin {
+                    let reason = if remaining > f64::from(turn_limit) {
+                        "before_window"
+                    } else if crossing.is_some() {
+                        "passage"
+                    } else {
+                        "clearance"
+                    };
+                    record(&format!("event=route_turn_wait command={command} reason={reason} remaining={remaining:.1} limit={turn_limit} interval_ms={}", interval.as_millis()))?;
+                }
                 if !tracking_logged
                     && actor.kind == 2
                     && actor.position != target.position
@@ -1886,11 +2127,16 @@ impl ActionRun {
                     self.client_origin = matches!(source, CLIENT_REPORT | CLIENT_AND_DESTINATION);
                     if matches!(outcome, LegOutcome::Turn(_) | LegOutcome::Arrived(..)) {
                         if matches!(outcome, LegOutcome::Turn(_)) {
+                            let command_remaining =
+                                (distance_squared(position, leg.waypoint) as f64).sqrt();
+                            let stats = &mut self.steering;
+                            stats.turns += 1;
+                            stats.extended += u32::from(extension > 0);
+                            stats.early += u32::from(command_remaining > f64::from(LEG_TOLERANCE));
                             record(&format!(
-                                "event=route_turn remaining={:.1} limit={} speed={:.1}",
-                                (distance_squared(position, leg.waypoint) as f64).sqrt(),
-                                leg.turn_distance(progress.speed()),
-                                progress.speed()
+                                "event=route_turn remaining={remaining:.1} limit={turn_limit} speed={:.1} command_remaining={command_remaining:.1} extension={extension} turns={} extended={} early={} mean_report_ms={}",
+                                progress.speed(), stats.turns, stats.extended, stats.early,
+                                stats.interval_ms / u64::from(stats.reports.max(1)),
                             ))?;
                         }
                         record(&format!("event=route_leg_confirmed target_id={} position={position:?} source={source}", target.id))?;
@@ -1928,7 +2174,7 @@ impl ActionRun {
                 delay_logged = true;
             }
             let interval = if leg.next.is_some() && self.navigator.is_some() {
-                progress.poll_interval(leg, now)
+                progress.poll_interval(&planned, now)
             } else {
                 POLL_INTERVAL
             };
@@ -2154,6 +2400,21 @@ impl ActionRun {
             }
             // Сервер может оставить Pawn у края конечной клетки за пределами
             // радиуса. Повтор команды к центру этой клетки не даёт нового отчёта.
+            // У района финишный отчёт может быть за границей радиуса.
+            // На уже достигнутой точке следующего отчёта может не быть.
+            if target.id == 0
+                && radius == crate::navigation::SECTOR_RADIUS
+                && leg.next.is_none()
+                && !reached
+                && position != leg.origin
+                && (at_destination || near_waypoint || stopped)
+            {
+                return Ok(Some(LegOutcome::Replan {
+                    position,
+                    target: actor,
+                    reason: ReplanReason::SectorEdge,
+                }));
+            }
             if leg.next.is_none()
                 && target.id != 0
                 && !reached
@@ -2170,6 +2431,57 @@ impl ActionRun {
                 }));
             }
             if let Some(next) = leg.next.filter(|_| position != leg.origin) {
+                // Сервер сохранил XY, но выбрал другую высоту. После остановки
+                // нового отчёта может не быть. Решаем по свежей позиции сейчас.
+                if at_destination
+                    && destination.is_some_and(|point| {
+                        point[..2] == leg.waypoint[..2]
+                            && point[2].abs_diff(leg.waypoint[2]) > LEG_TOLERANCE
+                    })
+                {
+                    if position[2].abs_diff(next[2]) <= 48
+                        && navigator.same_cell(position, leg.waypoint)?
+                        && navigator.can_turn(position, leg.waypoint, next)?
+                    {
+                        return Ok(Some(LegOutcome::Turn(position)));
+                    }
+                    return Ok(Some(LegOutcome::Replan {
+                        position,
+                        target: actor,
+                        reason: ReplanReason::HeightCorrection,
+                    }));
+                }
+                if navigator.corridor_point(leg.waypoint) {
+                    if near_turn && navigator.can_walk(position, next)? {
+                        return Ok(Some(LegOutcome::Turn(position)));
+                    }
+                    if stopped
+                        || at_destination
+                        || (near_turn && navigator.same_cell(position, leg.waypoint)?)
+                    {
+                        return Ok(Some(LegOutcome::Replan {
+                            position,
+                            target: actor,
+                            reason: if !navigator.actors_clear(position, next) {
+                                ReplanReason::ActorBlocking
+                            } else if corrected {
+                                ReplanReason::ServerCorrection
+                            } else if stopped && !near_turn {
+                                ReplanReason::NoProgress
+                            } else {
+                                ReplanReason::TurnClearance
+                            },
+                        }));
+                    }
+                    if !navigator.actors_clear(position, leg.waypoint) {
+                        return Ok(Some(LegOutcome::Replan {
+                            position,
+                            target: actor,
+                            reason: ReplanReason::ActorBlocking,
+                        }));
+                    }
+                    return Ok(None);
+                }
                 if near_turn && navigator.can_turn(position, leg.waypoint, next)? {
                     return Ok(Some(LegOutcome::Turn(position)));
                 }
@@ -2211,11 +2523,19 @@ impl ActionRun {
             }
             // У ворот клиент может закончить движение чуть раньше центра клетки.
             // Проверяем фактический выход, пока ещё есть свежая позиция.
-            let blocked_after_turn = near_turn
-                && leg.next.is_some_and(|next| {
-                    !navigator.actors_clear(position, next)
-                        || !navigator.actors_clear(leg.waypoint, next)
-                });
+            let blocked_after_turn = leg.next.is_some_and(|next| {
+                if near_turn {
+                    return !navigator.actors_clear(position, next)
+                        || !navigator.actors_clear(leg.waypoint, next);
+                }
+                // Пока Pawn идёт к повороту, проверяем и следующий отрезок.
+                // Занятый только ранний срез не отменяет обычный маршрут.
+                position != leg.origin
+                    && remaining <= u128::from(turn_distance.max(64)).pow(2)
+                    && navigator.passage_to(next).is_none()
+                    && !navigator.actors_clear(leg.waypoint, next)
+                    && !navigator.actors_clear(position, next)
+            });
             if blocked_after_turn || !navigator.actors_clear(position, leg.waypoint) {
                 return Ok(Some(LegOutcome::Replan {
                     position,
@@ -2690,6 +3010,8 @@ mod tests {
         assert!(navigator.covers([152, 152, 0]).unwrap());
         std::fs::remove_dir_all(&root).unwrap();
         ActionRun {
+            steering: Steering::default(),
+            traffic: None,
             door_api: None,
             session_id: 1,
             own_id: 1,
@@ -2705,6 +3027,113 @@ mod tests {
             city: None,
             navigator: Some(navigator),
         }
+    }
+
+    #[test]
+    fn lookahead_of_0_2_59_respects_actors_and_turn_geometry() {
+        let mut run = flat_navigation();
+        let origin = [152, 152, 0];
+        let pivot = [360, 152, 0];
+        let next = [560, 300, 0];
+        let mut leg = RouteLeg {
+            origin,
+            waypoint: pivot,
+            next: Some(next),
+            source: PositionSource::Client,
+        };
+        let nav = run.navigator.as_mut().unwrap();
+        let reserve = run.steering.reserve(&leg);
+        assert!(reserve >= 64);
+        let end = nav
+            .turn_extension(origin, pivot, next, None, reserve)
+            .unwrap()
+            .unwrap();
+        assert!(end[0] > pivot[0]);
+        assert!(nav.can_walk(origin, end).unwrap());
+        assert!(nav.can_merge(end, next).unwrap());
+        let occupied = [400, 152, 0];
+        assert!(nav
+            .turn_extension(origin, pivot, next, Some(occupied), reserve)
+            .unwrap()
+            .is_none());
+        nav.update_actors(std::iter::once(occupied));
+        assert!(nav
+            .turn_extension(origin, pivot, next, None, reserve)
+            .unwrap()
+            .is_none());
+        leg.next = Some(origin);
+        assert_eq!(run.steering.reserve(&leg), 0);
+        leg.next = None;
+        assert_eq!(run.steering.reserve(&leg), 0);
+    }
+
+    #[test]
+    fn sector_edge_of_0_2_59_does_not_wait_for_another_report() {
+        let mut run = flat_navigation();
+        let leg = RouteLeg {
+            origin: [152, 152, -17],
+            waypoint: [295, 335, 0],
+            next: None,
+            source: PositionSource::Client,
+        };
+        let sector = ActorSummary {
+            id: 0,
+            kind: 0,
+            position: [487, 335, 0],
+            dead: false,
+            attackable: false,
+        };
+        let report = LegSample {
+            position: [292, 330, -17],
+            source: CLIENT_REPORT,
+            destination: Some([295, 335, -8]),
+            stalled: false,
+            turn_distance: LEG_TOLERANCE,
+        };
+        assert!(matches!(
+            run.evaluate_position(
+                &leg,
+                sector,
+                sector,
+                crate::navigation::SECTOR_RADIUS,
+                report
+            )
+            .unwrap(),
+            Some(LegOutcome::Replan { .. })
+        ));
+    }
+
+    #[test]
+    fn corrected_height_requires_a_safe_next_layer() {
+        let mut run = flat_navigation();
+        let mut leg = RouteLeg {
+            origin: [120, 152, 0],
+            waypoint: [152, 152, -56],
+            next: Some([216, 152, -128]),
+            source: PositionSource::Client,
+        };
+        let actor = test_scene(leg.origin, &[[520, 152, 0]]).actors[0];
+        let report = || LegSample {
+            position: [146, 153, -1],
+            source: CLIENT_REPORT,
+            destination: Some([152, 152, 0]),
+            stalled: false,
+            turn_distance: LEG_TOLERANCE,
+        };
+        assert!(matches!(
+            run.evaluate_position(&leg, actor, actor, 80, report())
+                .unwrap(),
+            Some(LegOutcome::Replan {
+                reason: ReplanReason::HeightCorrection,
+                ..
+            })
+        ));
+        leg.next = Some([216, 152, 0]);
+        assert!(matches!(
+            run.evaluate_position(&leg, actor, actor, 80, report())
+                .unwrap(),
+            Some(LegOutcome::Turn(_))
+        ));
     }
 
     #[test]
@@ -3626,6 +4055,61 @@ mod tests {
             .unwrap()
             .can_walk(position, detour[0])
             .unwrap());
+    }
+
+    #[test]
+    fn actor_on_next_leg_of_0_2_58_triggers_an_early_detour() {
+        let mut run = flat_navigation();
+        let leg = RouteLeg {
+            origin: [152, 152, 0],
+            waypoint: [312, 152, 0],
+            next: Some([312, 408, 0]),
+            source: PositionSource::Client,
+        };
+        let position = [256, 152, 0];
+        let target = test_scene(position, &[[312, 504, 0]]).actors[0];
+        run.navigator
+            .as_mut()
+            .unwrap()
+            .update_actors(std::iter::once([312, 360, 0]));
+        let report = LegSample {
+            position,
+            source: CLIENT_REPORT,
+            destination: Some(leg.waypoint),
+            stalled: false,
+            turn_distance: 72,
+        };
+        assert!(matches!(
+            run.evaluate_position(&leg, target, target, 80, report)
+                .unwrap(),
+            Some(LegOutcome::Replan {
+                reason: ReplanReason::ActorBlocking,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn turn_of_0_2_58_uses_the_last_report_before_the_corner() {
+        let leg = RouteLeg {
+            origin: [-84775, 151681, -3129],
+            waypoint: [-84792, 151496, -3112],
+            next: Some([-84600, 151272, -3112]),
+            source: PositionSource::Client,
+        };
+        let position = [-84782, 151606, -3129];
+        let remaining = distance_squared(position, leg.waypoint);
+        let start = Instant::now();
+        let mut progress = Progress::new(&leg, start);
+        let interval = Duration::from_millis(804);
+        progress.observe(position, leg.waypoint, start + interval);
+        let limit = progress.observed_turn_distance(&leg, interval, 14);
+        assert!(u128::from(limit).pow(2) >= remaining);
+        assert!(u128::from(leg.turn_distance(progress.speed())).pow(2) < remaining);
+        assert_eq!(
+            progress.observed_turn_distance(&leg, LEG_STALL, 14),
+            leg.turn_distance(progress.speed())
+        );
     }
 
     #[test]

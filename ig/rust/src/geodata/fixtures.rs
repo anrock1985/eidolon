@@ -123,7 +123,8 @@ fn client_to_shared_database() {
     let mut wall = vec![0; 42];
     wall.push(1);
     wall.extend([0; 10]);
-    wall.extend([1, 0, 0, 0]);
+    // Секция объявляет две грани, индексный буфер содержит один треугольник.
+    wall.extend([2, 0, 1, 0]);
     wall.extend([0; 25]);
     wall.push(3);
     for point in [
@@ -139,7 +140,7 @@ fn client_to_shared_database() {
     wall.extend([0; 15]);
     wall.extend([3, 0, 0, 1, 0, 2, 0]);
     let model = root.join("StaticMeshes/Building.usx");
-    package(&["None", "StaticMesh", "Wall"], wall, &model, 121);
+    package(&["None", "StaticMesh", "wall"], wall, &model, 121);
     let target = root.join("shared").join(NAME);
     let started = Instant::now();
     build(&root, &target, "", |msg| {
@@ -166,6 +167,44 @@ fn client_to_shared_database() {
         nav.database = Some(db);
         assert!(nav.covers([8, 8, -3112]).unwrap());
     }
+    // У второй карты нет пакета высот. Отказ от публикации сохраняет
+    // прежний файл, подтверждение при retry сохраняет сведения о пропуске.
+    fs::copy(root.join("Maps/20_18.unr"), root.join("Maps/20_19.unr")).unwrap();
+    let original = fs::read(&target).unwrap();
+    assert!(build_with_confirmation(
+        &root,
+        &target,
+        "",
+        |_| Ok(()),
+        |count, missing| {
+            assert_eq!((count, missing), (1, "20_19"));
+            Ok(false)
+        }
+    )
+    .is_err());
+    assert_eq!(fs::read(&target).unwrap(), original);
+    build_with_confirmation(&root, &target, "retry", |_| Ok(()), |_, _| Ok(true)).unwrap();
+    assert!(target.with_extension("partial").exists());
+    let partial_map = open(&target).unwrap();
+    assert_eq!(
+        partial_map
+            .query_row("SELECT regions FROM omissions", [], |row| row
+                .get::<_, String>(0))
+            .unwrap(),
+        "20_19"
+    );
+    assert!(read(&partial_map, 20, 19).unwrap().is_none());
+    drop(partial_map);
+    // Пакет присутствует, но испорчен. Подтверждение недоступно.
+    fs::write(root.join("Textures/T_20_19.utx"), [0, 1]).unwrap();
+    assert!(build_with_confirmation(
+        &root,
+        &target,
+        "retry",
+        |_| Ok(()),
+        |_, _| panic!("Повреждённую карту нельзя исключить")
+    )
+    .is_err());
     fs::write(model, [0, 1]).unwrap();
     assert!(build(&root, &target, "", |_| Ok(())).is_err());
     assert_eq!(validate(&open(&target).unwrap()).unwrap(), 1);
@@ -174,25 +213,34 @@ fn client_to_shared_database() {
 
 #[test]
 fn mesh_floor_and_wall_affect_distinct_levels() {
-    let mut grid = geometry::Grid::new();
-    grid.add(
-        [[0., 0., -2900.], [1024., 0., -2900.], [0., 1024., -2900.]],
-        false,
-    )
-    .unwrap();
-    grid.add(
-        [[16., 0., -3150.], [16., 128., -3150.], [16., 0., -3000.]],
-        false,
-    )
-    .unwrap();
-    let data = grid
-        .render(&geometry::Terrain {
-            origin: [16384., 16384., -3155.35],
-            scale: [128., 128., 64.],
-            samples: vec![32768; 65536],
-            visible: Vec::new(),
-        })
+    let render = |width| {
+        let start = Instant::now();
+        let mut grid = geometry::Grid::new();
+        grid.add(
+            [[0., 0., -2900.], [1024., 0., -2900.], [0., 1024., -2900.]],
+            false,
+        )
         .unwrap();
+        grid.add(
+            [[16., 0., -3150.], [16., 128., -3150.], [16., 0., -3000.]],
+            false,
+        )
+        .unwrap();
+        let data = grid
+            .render(
+                &geometry::Terrain {
+                    origin: [16384., 16384., -3155.35],
+                    scale: [128., 128., 64.],
+                    samples: vec![32768; 65536],
+                },
+                width,
+            )
+            .unwrap();
+        eprintln!("render threads={width} elapsed={:?}", start.elapsed());
+        data
+    };
+    let data = render(1);
+    assert!(data == render(7));
     assert_eq!(&data[..2], &[2, 2]);
     assert_eq!(data[2] & 1, 1);
     assert_eq!(data[4] & 1, 0);

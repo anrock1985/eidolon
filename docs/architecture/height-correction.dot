@@ -1,0 +1,18 @@
+digraph Height {
+    graph [bgcolor="#ffffff" ranksep=0.32 nodesep=0.32 pad=0.2 splines=polyline]
+    node [shape=box style="filled,rounded" margin="0.18,0.12" fontname="Arial" fontsize=14 fontcolor="#15314B" color="#4372A9" fillcolor="#E9F2FF" penwidth=1.2]
+    edge [fontname="Arial" fontsize=12 fontcolor="#344F67" color="#597187" penwidth=1.25 arrowsize=0.72]
+    sent [label="Промежуточная точка\nПлан Z = −3184"]
+    reply [label="Сервер сохранил X и Y\nНазначил Z = −3128"]
+    sample [label="Есть свежая позиция после движения\nв пределах 24 от назначения сервера?"]
+    check [label="Слой совпал, до следующей точки\nперепад не больше 48 и поворот свободен?"]
+    wait [label="Ждать в пределах срока\nБез свежей позиции не двигаться" color="#B97223" fillcolor="#FFF1DA"]
+    turn [label="Продолжить путь\nс фактической позиции" color="#18826E" fillcolor="#E3F6F0"]
+    redo [label="Пересчитать путь\nпо свежей позиции" color="#B97223" fillcolor="#FFF1DA"]
+    sent -> reply [label="Команда принята"]
+    reply -> sample [label="Поправка по высоте больше 24"]
+    sample -> wait [label="Нет"]
+    sample -> check [label="Да, в примере Z = −3129"]
+    check -> turn [label="Да"]
+    check -> redo [label="Нет, как в примере"]
+}

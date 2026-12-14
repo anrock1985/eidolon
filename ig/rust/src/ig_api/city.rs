@@ -75,7 +75,10 @@ pub(super) struct Survey {
     passing_sectors: usize,
     step: usize,
     motion: Motion,
+    refresh_area: bool,
+    reports: std::collections::VecDeque<(Position, Instant)>,
     deferred: Option<Position>,
+    selection: Option<String>,
 }
 
 // Сохраняем направление между целями. Иначе потеряем разворот в момент
@@ -158,6 +161,28 @@ impl Motion {
 }
 
 impl Survey {
+    fn threshold_return(
+        &self,
+        position: Position,
+        nav: &mut Navigator,
+    ) -> Result<Option<Position>, String> {
+        let Some(&(last, time)) = self.reports.back() else {
+            return Ok(None);
+        };
+        if last != position || time.elapsed() > super::LEG_STALL {
+            return Ok(None);
+        }
+        for &(point, seen) in self.reports.iter().rev().skip(1) {
+            if seen.elapsed() > Duration::from_secs(8) || position[2].abs_diff(point[2]) > 16 {
+                break;
+            }
+            if nav.can_retrace_threshold(position, point)? {
+                return Ok(Some(point));
+            }
+        }
+        Ok(None)
+    }
+
     pub(super) fn retreat_point(
         &self,
         origin: Position,
@@ -181,6 +206,7 @@ impl Survey {
     ) -> Result<(), String> {
         // Открыться мог другой вход в ту же комнату. Доступность проверит новый поиск.
         if let Some(door) = nav.doors.reopened {
+            self.refresh_area = true;
             for (id, previous) in self.inaccessible.drain() {
                 self.attempts.remove(&id);
                 record(&format!("event=target_access_restored id={id} door_id={door} previous_blocker={previous} recheck=required"))?;
@@ -203,7 +229,10 @@ impl Survey {
             passing_sectors: 0,
             step: 0,
             motion: Motion::default(),
+            refresh_area: false,
+            reports: std::collections::VecDeque::with_capacity(12),
             deferred: None,
+            selection: None,
         }
     }
 
@@ -214,6 +243,10 @@ impl Survey {
         waypoint: Position,
         record: &mut impl FnMut(&str) -> Result<(), String>,
     ) -> Result<(), String> {
+        if self.reports.len() == 12 {
+            self.reports.pop_front();
+        }
+        self.reports.push_back((position, Instant::now()));
         if let Some((previous_step, from, pivot)) = self.motion.observe(self.step, position) {
             record(&format!(
                 "event=city_reversal previous_step={previous_step} target_id={} goal={:?} waypoint={waypoint:?} from={from:?} pivot={pivot:?} position={position:?}",
@@ -293,10 +326,41 @@ impl Survey {
                 self.sectors.is_empty()
                     || distance_squared(position, actor.position) <= MAPPED_DISTANCE.pow(2)
             })
-            .map(|actor| (*actor, actor.position, actor.id));
+            .map(|actor| (*actor, actor.position, actor.id))
+            .collect::<Vec<_>>();
+        self.selection = None;
+        self.deferred = None;
+        if candidates.len() > 1 {
+            let started = Instant::now();
+            let goals: Vec<_> = candidates
+                .iter()
+                .map(|&(_, point, id)| (id, point))
+                .collect();
+            let choice = navigator.local_choice(position, &goals)?;
+            let nearest = goals
+                .iter()
+                .min_by_key(|&&(id, point)| (distance_squared(position, point), id))
+                .unwrap()
+                .0;
+            let stats = navigator.analysis_stats();
+            let elapsed = started.elapsed().as_micros();
+            if let Some(choice) = choice {
+                let id = choice.id;
+                let actor = candidates.iter().find(|entry| entry.2 == id).unwrap().0;
+                self.selection = Some(format!(
+                    "event=city_choice id={id} nearest={nearest} cost={} crossings={} expanded={} elapsed_us={elapsed} {stats}",
+                    choice.cost, choice.crossings, choice.expanded
+                ));
+                *self.attempts.entry(id).or_default() += 1;
+                return Ok(Some(actor));
+            }
+            self.selection = Some(format!(
+                "event=city_choice_fallback nearest={nearest} elapsed_us={elapsed} {stats}"
+            ));
+        }
         if let Some((actor, deferred)) =
             self.motion
-                .choose(position, VISIT_RADIUS, candidates, navigator)?
+                .choose(position, VISIT_RADIUS, candidates.into_iter(), navigator)?
         {
             self.deferred = deferred;
             *self.attempts.entry(actor.id).or_default() += 1;
@@ -374,7 +438,7 @@ fn walk_to(
         selected = snapshot.target_id;
         origin = run.route_position.unwrap_or(snapshot.own.position);
         if run.refresh_doors(stream, &mut evidence, origin, record)? {
-            candidate.preview = None;
+            candidate.check_preview_doors(run.navigator.as_ref(), origin);
         }
         if !GLUDIN.contains(origin) {
             return Err("ERR-IG-034: персонаж покинул границы города".into());
@@ -563,7 +627,7 @@ pub(in crate::ig_api) fn tour(
     release: Option<PathBuf>,
     mut record: impl FnMut(&str) -> Result<(), String>,
 ) -> Result<&'static str, String> {
-    let start = initial.own.position;
+    let mut start = initial.own.position;
     let mut survey = Survey::new(GLUDIN, Vec::new());
     survey.observe(&initial);
     let mut run = ActionRun::new(session, initial, release, &mut record)?;
@@ -572,7 +636,33 @@ pub(in crate::ig_api) fn tour(
         .navigator
         .as_mut()
         .ok_or("ERR-IG-034: для обхода города нужна геодата")?;
-    survey.sectors = navigator.city_sectors(start, GLUDIN)?;
+    if GLUDIN.contains(start) && !navigator.has_start_layer(start)? {
+        let world = run.snapshot(stream, &mut Evidence::Idle)?;
+        start = world.own.position;
+        run.refresh_doors(stream, &mut Evidence::Idle, start, &mut record)?;
+        run.update_actors(&world, 0);
+        let navigator = run.navigator.as_mut().unwrap();
+        if !navigator.has_start_layer(start)? {
+            record(&format!(
+                "event=city_start_layer_missing position={start:?}"
+            ))?;
+            let back = navigator
+                .threshold_start(start, GLUDIN)?
+                .ok_or("ERR-IG-034: нет стартового слоя города и безопасного выхода с порога")?;
+            record(&format!(
+                "event=city_start_probe origin={start:?} destination={back:?}"
+            ))?;
+            run.city = Some(survey);
+            start = run.walk_back(stream, start, back, 16, &mut record)?;
+            survey = run.city.take().unwrap();
+            record(&format!("event=city_start_confirmed position={start:?}"))?;
+        }
+    }
+    survey.sectors = run
+        .navigator
+        .as_mut()
+        .unwrap()
+        .city_sectors(start, GLUDIN)?;
     run.city = Some(survey);
     let outside = leave_initial_room(&mut run, stream, start, &mut record)?;
     let total = run.city.as_ref().unwrap().sectors.len();
@@ -585,6 +675,7 @@ pub(in crate::ig_api) fn tour(
     ))?;
     let mut idle = false;
     let mut stalled_at = None;
+    let mut last_recovery = None;
     loop {
         run.deadline = Instant::now() + ACTION_TIMEOUT;
         let world = run.snapshot(stream, &mut Evidence::Idle)?;
@@ -596,6 +687,35 @@ pub(in crate::ig_api) fn tour(
         let survey = run.city.as_mut().unwrap();
         let navigator = run.navigator.as_mut().unwrap();
         navigator.reset_obstacles();
+        // При потере стартового слоя Unreachable ничего не говорит о цели.
+        // До восстановления не извлекаем из очереди ни район, ни персонажа.
+        if run.route_position.is_some() && !navigator.has_start_layer(position)? {
+            record(&format!("event=city_origin_lost position={position:?}"))?;
+            navigator.update_actors(super::obstacles(&world, 0));
+            if last_recovery.is_none_or(|old| distance_squared(old, position) > 96 * 96) {
+                if let Some(back) = survey.threshold_return(position, navigator)? {
+                    record(&format!(
+                        "event=city_threshold_return origin={position:?} back={back:?}"
+                    ))?;
+                    last_recovery = Some(position);
+                    let actual = run.walk_back(stream, position, back, 16, &mut record)?;
+                    if run.navigator.as_mut().unwrap().has_start_layer(actual)? {
+                        record(&format!("event=city_origin_restored position={actual:?}"))?;
+                        continue;
+                    }
+                }
+            }
+            return Err(format!("ERR-IG-036: у порога нет подтверждённого стартового слоя в {position:?}, обход остановлен"));
+        }
+        if survey.refresh_area && navigator.on_city_floor(position)? {
+            let started = Instant::now();
+            navigator.invalidate_doors(position)?;
+            survey.refresh_area = false;
+            record(&format!(
+                "event=city_area_refreshed elapsed_us={}",
+                started.elapsed().as_micros()
+            ))?;
+        }
         let Some(target) = survey.next(&world, position, navigator)? else {
             if idle {
                 break;
@@ -620,6 +740,9 @@ pub(in crate::ig_api) fn tour(
             "nearby_actor"
         };
         let mut record = |event: &str| record(&format!("{event} city_step={step}"));
+        if let Some(selection) = survey.selection.take() {
+            record(&selection)?;
+        }
         if let Some(nearest) = survey.deferred {
             record(&format!("event=city_direction_kept origin={position:?} nearest={nearest:?} chosen={point:?}"))?;
         }
@@ -872,6 +995,82 @@ mod tests {
         assert!(events[0].contains("city_reversal previous_step=1 target_id=2"));
         assert!(events[0].contains("pivot=[100, 100, 0]"));
         assert!(events[1].contains("city_reversal previous_step=3"));
+    }
+
+    #[test]
+    fn local_search_limit_preserves_the_fallback_and_the_other_candidate() {
+        let mut nav = super::super::tests::flat_navigation().navigator.unwrap();
+        let position = [2040, 2040, 0];
+        let bounds = CityBounds {
+            center: [2040, 2040],
+            radius: 1600,
+        };
+        let sectors = nav.city_sectors(position, bounds).unwrap();
+        let mut survey = Survey::new(bounds, sectors);
+        let mut world = scene();
+        world.actors = vec![
+            ActorSummary {
+                position: [3160, 2040, 0],
+                ..actor(2, 2, 0)
+            },
+            ActorSummary {
+                position: [2040, 3192, 0],
+                ..actor(3, 2, 0)
+            },
+        ];
+        assert_eq!(
+            survey.next(&world, position, &mut nav).unwrap().unwrap().id,
+            2
+        );
+        assert!(survey
+            .selection
+            .as_ref()
+            .unwrap()
+            .contains("city_choice_fallback"));
+        assert!(!survey.attempts.contains_key(&3));
+        survey.visited.insert(2);
+        assert_eq!(
+            survey.next(&world, position, &mut nav).unwrap().unwrap().id,
+            3
+        );
+    }
+
+    #[test]
+    fn city_choice_reuses_static_edges_but_rechecks_obstacles_and_visits() {
+        let mut nav = super::super::tests::flat_navigation().navigator.unwrap();
+        let position = [552, 552, 0];
+        let bounds = CityBounds {
+            center: [552, 552],
+            radius: 480,
+        };
+        let sectors = nav.city_sectors(position, bounds).unwrap();
+        let mut survey = Survey::new(bounds, sectors);
+        let mut world = scene();
+        world.actors = vec![
+            ActorSummary {
+                position: [648, 552, 0],
+                ..actor(2, 2, 0)
+            },
+            ActorSummary {
+                position: [552, 664, 0],
+                ..actor(3, 1, 0)
+            },
+        ];
+        let initial = nav.analysis_stats();
+        let first = survey.next(&world, position, &mut nav).unwrap().unwrap();
+        assert_eq!(first.id, 2);
+        assert_ne!(nav.analysis_stats(), initial);
+        assert!(!survey.attempts.contains_key(&3));
+        survey.attempts.clear();
+        nav.block_exit(position, [648, 552, 0]).unwrap();
+        let second = survey.next(&world, position, &mut nav).unwrap().unwrap();
+        assert_eq!(second.id, 3);
+        survey.visited.insert(3);
+        nav.reset_obstacles();
+        assert_eq!(
+            survey.next(&world, position, &mut nav).unwrap().unwrap().id,
+            2
+        );
     }
 
     #[test]
@@ -1288,6 +1487,52 @@ mod tests {
         replay_clan_hall(false, true);
         replay_clan_hall(true, true);
         replay_clan_hall(false, false);
+    }
+
+    #[test]
+    fn turn_reserve_of_0_2_59_sends_the_next_leg_from_the_report() {
+        let mut run = super::super::tests::flat_navigation();
+        let bounds = CityBounds {
+            center: [300, 300],
+            radius: 1024,
+        };
+        run.city = Some(Survey::new(bounds, Vec::new()));
+        let start = [152, 152, 0];
+        let corner = [360, 152, 0];
+        let extended = [392, 152, 0];
+        let reported = [352, 152, 0];
+        let finish = [360, 560, 0];
+        let mut replies = Vec::new();
+        hall_movement(&mut replies, 6, start, extended, 10, &[(900, reported)]);
+        hall_movement(&mut replies, 8, reported, finish, 920, &[(2700, finish)]);
+        let mut stream = Snapshots(Cursor::new(replies), Vec::new());
+        let sector = ActorSummary {
+            position: finish,
+            ..actor(0, 0, 0)
+        };
+        run.navigate(
+            &mut stream,
+            start,
+            Candidate {
+                actor: sector,
+                preview: Some(vec![corner, finish]),
+            },
+            SECTOR_RADIUS,
+            PositionSource::Client,
+            &mut |_| Ok(()),
+        )
+        .unwrap();
+        let segment = |a: Position, b: Position| {
+            a.into_iter()
+                .chain(b)
+                .flat_map(i32::to_le_bytes)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(stream.1.len(), 2);
+        assert!(stream.1[0].ends_with(&segment(start, extended)));
+        assert!(stream.1[1].ends_with(&segment(reported, finish)));
+        assert_eq!(run.steering.early, 1);
+        assert_eq!(run.route_position, Some(finish));
     }
 
     fn hall_snapshot(start: Position, seq: u32) -> Vec<u8> {

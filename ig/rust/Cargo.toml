@@ -1,6 +1,6 @@
 [package]
 name = "lineage2-ig"
-version = "0.2.55"
+version = "0.2.61"
 edition = "2021"
 
 [features]
@@ -17,4 +17,5 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Console",
     "Win32_System_JobObjects",
     "Win32_System_Threading",
+    "Win32_System_SystemInformation",
 ] }

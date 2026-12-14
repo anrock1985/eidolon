@@ -1,0 +1,25 @@
+digraph Geodata {
+    graph [bgcolor="#ffffff" ranksep=0.48 nodesep=0.65 pad=0.2 splines=polyline]
+    node [shape=box style="filled,rounded" margin="0.18,0.12" fontname="Arial" fontsize=14 fontcolor="#15314B" color="#4372A9" fillcolor="#E9F2FF" penwidth=1.2]
+    edge [fontname="Arial" fontsize=12 fontcolor="#344F67" color="#597187" penwidth=1.25 arrowsize=0.72]
+    client [label="Клиент Interlude\nКарты, модели, текстуры"]
+    l2j [label="Готовая геодата\nФайлы XX_YY.l2j"]
+    layers [label="Построить слои высот\nи направления выхода"]
+    encode [label="Разделить регион на 64 фрагмента\nи сжать каждый отдельно"]
+    writer [label="Записать временную базу\nПроверить структуру и контрольный регион"]
+    draft [label="Черновик для retry" color="#B97223" fillcolor="#FFF1DA"]
+    db [label="Рабочая база геодаты" color="#18826E" fillcolor="#E3F6F0"]
+    doors [label="Справочник дверей\nиз комплекта Eidolon"]
+    nav [label="Навигатор" color="#18826E" fillcolor="#E3F6F0"]
+    client -> layers [label="Геометрия"]
+    layers -> encode [label="Регион L2J"]
+    l2j -> encode [label="Готовые слои"]
+    {rank=same; layers; l2j}
+    encode -> writer [label="Сжатые данные и CRC32"]
+    writer -> draft [label="Есть пропуски\nили ошибки"]
+    writer -> db [label="Полный результат"]
+    draft -> db [label="Только пропуски\nЕсть согласие\nи готовые карты"]
+    {rank=same; db; doors}
+    db -> nav [label="Фрагменты"]
+    doors -> nav [label="Границы объектов"]
+}

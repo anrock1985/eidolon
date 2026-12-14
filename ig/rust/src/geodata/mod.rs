@@ -5,6 +5,7 @@ mod codec;
 mod fixtures;
 mod geometry;
 mod package;
+mod parallel;
 #[cfg(test)]
 mod tests;
 
@@ -21,6 +22,8 @@ type Region = (u8, u8);
 const NAME: &str = "interlude.geodata.db";
 const FORMAT: i64 = 2;
 const APP: i64 = 0x45494744;
+// Уровень 6 выбран по времени и размеру на корпусе L2J. Схема и декодер прежние.
+const COMPRESSION_LEVEL: i32 = 6;
 const MAX_REGION: usize = 64 * 1024 * 1024;
 fn error(e: impl std::fmt::Display) -> String {
     e.to_string()
@@ -72,6 +75,12 @@ pub(crate) fn menu(release: &Path, log: &RunLog) -> Result<()> {
         let db = open(&target)?;
         let count = validate(&db)?;
         show(log, &format!("Готовая база, регионов: {count}\n"))?;
+        if db.table_exists(None, "omissions").map_err(error)? {
+            let omitted: String = db
+                .query_row("SELECT regions FROM omissions", [], |row| row.get(0))
+                .map_err(error)?;
+            show(log, &format!("В базе отсутствуют регионы: {omitted}\n"))?;
+        }
     } else {
         let source = PathBuf::from(ask(
             log,
@@ -83,17 +92,32 @@ pub(crate) fn menu(release: &Path, log: &RunLog) -> Result<()> {
 
         let regions = ask(
             log,
-            "Регионы через пробел (пример 17_22), Enter — все. Выбор заменяет весь набор: ",
+            "Регионы через пробел (пример 17_22), Enter — все, retry — продолжить неполный набор. Выбор заменяет весь набор: ",
         )?;
         let start = Instant::now();
-        build(&source, &target, &regions, |msg| {
-            show(log, &format!("{msg}\n"))
-        })?;
+        let mut waiting = std::time::Duration::ZERO;
+        build_with_confirmation(
+            &source,
+            &target,
+            &regions,
+            |msg| show(log, &format!("{msg}\n")),
+            |count, missing| {
+                let pause = Instant::now();
+                let prompt = format!(
+                    "Нет ресурсов для регионов {missing}. Опубликовать {count} готовых регионов \
+                     и заменить базу в {}? Введите 1, чтобы заменить, или Enter, чтобы оставить черновик: ",
+                    folder.display()
+                );
+                let answer = ask(log, &prompt)?;
+                waiting = pause.elapsed();
+                Ok(answer == "1")
+            },
+        )?;
         show(
             log,
             &format!(
                 "event=geodata_encoded seconds={:.2} bytes={}\n",
-                start.elapsed().as_secs_f64(),
+                start.elapsed().saturating_sub(waiting).as_secs_f64(),
                 fs::metadata(&target).map_err(error)?.len()
             ),
         )?;
@@ -125,6 +149,20 @@ fn open(path: &Path) -> Result<Connection> {
         return Err(format!("Несовместимая база {}", path.display()));
     }
     Ok(db)
+}
+
+fn verify_and_sync(db: Connection, path: &Path, completed: usize) -> Result<()> {
+    if completed > 0 && validate(&db)? != completed {
+        return Err("Несовпадение числа регионов".into());
+    }
+    db.close().map_err(|(_, e)| error(e))?;
+    fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .map_err(error)?
+        .sync_all()
+        .map_err(error)?;
+    Ok(())
 }
 
 fn validate(db: &Connection) -> Result<usize> {
@@ -239,16 +277,39 @@ pub(crate) fn read_tile(db: &Connection, id: i64) -> Result<Vec<Vec<u8>>> {
     Ok(rows)
 }
 
+type RegionResult<T> = std::result::Result<T, RegionError>;
+
+#[derive(Debug)]
+enum RegionError {
+    Missing(String),
+    Failed(String),
+}
+impl From<String> for RegionError {
+    fn from(message: String) -> Self {
+        Self::Failed(message)
+    }
+}
+impl From<&str> for RegionError {
+    fn from(message: &str) -> Self {
+        Self::Failed(message.to_owned())
+    }
+}
+
 struct Encoded {
     size: usize,
     crc: u32,
     tiles: Vec<(bool, u32, Vec<u8>)>,
     detail: String,
 }
-fn encode(path: &Path, id: Region, client: bool) -> Result<Encoded> {
+fn encode(
+    path: &Path,
+    id: Region,
+    client: bool,
+    width: impl Fn() -> usize,
+) -> RegionResult<Encoded> {
     let started = Instant::now();
     let (bytes, detail) = if client {
-        client::generate(path, id)?
+        client::generate(path, id, &width)?
     } else {
         if fs::metadata(path).map_err(error)?.len() > MAX_REGION as u64 {
             return Err("Слишком большой регион".into());
@@ -259,29 +320,37 @@ fn encode(path: &Path, id: Region, client: bool) -> Result<Encoded> {
         return Err("Слишком большой регион".into());
     }
     let generated = started.elapsed();
-    let mut compressor = zstd::bulk::Compressor::new(12).map_err(error)?;
-    let mut predictor = codec::Predictor::default();
-    let mut tiles = Vec::with_capacity(64);
-    for raw in codec::split(&bytes)? {
-        // Малые фрагменты не окупят второй проход. Остальные сравниваем по реальному размеру.
-        let simple = predictor.encode(&raw, false)?;
-        let mut frame = compressor.compress(&simple).map_err(error)?;
-        let mut layered = false;
-        if frame.len() > 1024 && simple[..1024].contains(&2) {
-            let alternative = compressor
-                .compress(&predictor.encode(&raw, true)?)
-                .map_err(error)?;
-            if alternative.len() + 1024 <= frame.len() {
-                frame = alternative;
-                layered = true;
+    let fragments = codec::split(&bytes)?;
+    let size = bytes.len();
+    let crc = crc32fast::hash(&bytes);
+    drop(bytes);
+    let groups = parallel::ranges(fragments.len(), width(), |range| {
+        let mut compressor = zstd::bulk::Compressor::new(COMPRESSION_LEVEL).map_err(error)?;
+        let mut predictor = codec::Predictor::default();
+        let mut tiles = Vec::with_capacity(range.len());
+        for raw in &fragments[range] {
+            // Малые фрагменты не окупят второй проход. Остальные сравниваем по реальному размеру.
+            let simple = predictor.encode(raw, false)?;
+            let mut frame = compressor.compress(&simple).map_err(error)?;
+            let mut layered = false;
+            if frame.len() > 1024 && simple[..1024].contains(&2) {
+                let alternative = compressor
+                    .compress(&predictor.encode(raw, true)?)
+                    .map_err(error)?;
+                if alternative.len() + 1024 <= frame.len() {
+                    frame = alternative;
+                    layered = true;
+                }
             }
+            frame.shrink_to_fit();
+            tiles.push((layered, crc32fast::hash(raw), frame));
         }
-        tiles.push((layered, crc32fast::hash(&raw), frame));
-    }
+        Ok(tiles)
+    })?;
     Ok(Encoded {
-        size: bytes.len(),
-        crc: crc32fast::hash(&bytes),
-        tiles,
+        size,
+        crc,
+        tiles: groups.into_iter().flatten().collect(),
         detail: format!(
             "{detail} input_ms={} encode_ms={}",
             generated.as_millis(),
@@ -326,14 +395,93 @@ fn sources(source: &Path) -> Result<(bool, Vec<(Region, PathBuf)>)> {
     Ok((client, jobs))
 }
 
+// Черновик нельзя подключить как карту даже после переименования.
+const PARTIAL_APP: i64 = 0x45494750;
+
+fn source_stamp(path: &Path) -> Result<String> {
+    let info = fs::metadata(path).map_err(error)?;
+    let modified = info
+        .modified()
+        .map_err(error)?
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(error)?;
+    Ok(format!("{}:{}", info.len(), modified.as_nanos()))
+}
+
+fn resume(db: &Connection, source: &str, jobs: &mut Vec<(Region, PathBuf)>) -> Result<usize> {
+    let app: i64 = db
+        .query_row("PRAGMA application_id", [], |row| row.get(0))
+        .map_err(error)?;
+    if app != PARTIAL_APP {
+        return Err("Неизвестный формат черновика геодаты".into());
+    }
+    let previous: String = db
+        .query_row("SELECT source FROM batch", [], |row| row.get(0))
+        .map_err(error)?;
+    if previous != source {
+        return Err("Другой источник или версия кодировщика. Запустите генерацию заново".into());
+    }
+    let mut pending = std::collections::BTreeMap::new();
+    let mut rows = db.prepare("SELECT id,stamp FROM inputs").map_err(error)?;
+    for item in rows
+        .query_map([], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, Option<String>>(1)?))
+        })
+        .map_err(error)?
+    {
+        let (id, stamp) = item.map_err(error)?;
+        pending.insert(id, stamp);
+    }
+    let total = pending.len();
+    let mut retry = Vec::new();
+    for (region, path) in jobs.drain(..) {
+        let Some(stamp) = pending.remove(&key(region)) else {
+            continue;
+        };
+        if let Some(stamp) = stamp {
+            if source_stamp(&path)? != stamp {
+                return Err(format!(
+                    "Изменён готовый регион {}. Нужна новая генерация",
+                    path.display()
+                ));
+            }
+            read(db, region.0.into(), region.1.into())?
+                .ok_or("В черновике нет готового региона")?;
+        } else {
+            retry.push((region, path));
+        }
+    }
+    if !pending.is_empty() || retry.is_empty() {
+        return Err("Проверьте состав регионов в источнике и черновике".into());
+    }
+    *jobs = retry;
+    Ok(total)
+}
+
+#[cfg(test)]
 fn build(
     source: &Path,
     target: &Path,
     selection: &str,
+    progress: impl FnMut(&str) -> Result<()>,
+) -> Result<()> {
+    build_with_confirmation(source, target, selection, progress, |_, _| Ok(false))
+}
+
+fn build_with_confirmation(
+    source: &Path,
+    target: &Path,
+    selection: &str,
     mut progress: impl FnMut(&str) -> Result<()>,
+    confirm: impl FnOnce(usize, &str) -> Result<bool>,
 ) -> Result<()> {
     let (client, mut jobs) = sources(source)?;
-    if !selection.trim().is_empty() {
+    let partial = target.with_extension("partial");
+    let retry = selection.trim().eq_ignore_ascii_case("retry");
+    if jobs.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+        return Err("В источнике несколько файлов одного региона".into());
+    }
+    if !retry && !selection.trim().is_empty() {
         let mut requested = std::collections::BTreeSet::new();
         for token in selection.split_whitespace() {
             let (x, y) = token
@@ -349,55 +497,125 @@ fn build(
             return Err(format!("Регион {x}_{y} отсутствует в источнике"));
         }
     }
-    let threads = std::thread::available_parallelism()
-        .map_or(1, usize::from)
-        .min(if client { 3 } else { 6 })
-        .min(jobs.len());
-    progress(&format!(
-        "Источник {}, регионов {}, потоков {threads}",
-        source.display(),
-        jobs.len()
-    ))?;
+    let identity = format!(
+        "mesh2:{}:{client}:{}",
+        env!("CARGO_PKG_VERSION"),
+        source.canonicalize().map_err(error)?.display()
+    );
     let parent = target.parent().ok_or("Нет папки")?;
     fs::create_dir_all(parent).map_err(error)?;
     let temp = target.with_extension(format!("{}.tmp", std::process::id()));
     fs::File::create_new(&temp).map_err(error)?;
     let result = (|| {
+        if retry {
+            fs::copy(&partial, &temp)
+                .map_err(|e| format!("Черновик {}: {e}", partial.display()))?;
+        }
         let mut db = Connection::open(&temp).map_err(error)?;
-        db.execute_batch(
-            "PRAGMA page_size=1024; PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF;
-        CREATE TABLE regions(id INTEGER PRIMARY KEY,size INTEGER NOT NULL,crc INTEGER NOT NULL);
-        CREATE TABLE tiles(id INTEGER PRIMARY KEY,layered INTEGER NOT NULL,crc INTEGER NOT NULL,payload BLOB NOT NULL);",
-        )
-        .map_err(error)?;
-        db.pragma_update(None, "application_id", APP)
+        let total = if retry {
+            resume(&db, &identity, &mut jobs)?
+        } else {
+            db.execute_batch(
+                "PRAGMA page_size=1024;
+                 PRAGMA journal_mode=OFF;
+                 PRAGMA synchronous=OFF;
+                 CREATE TABLE batch(source TEXT NOT NULL);
+                 CREATE TABLE inputs(id INTEGER PRIMARY KEY,stamp TEXT);
+                 CREATE TABLE regions(id INTEGER PRIMARY KEY,size INTEGER NOT NULL,crc INTEGER NOT NULL);
+                 CREATE TABLE tiles(id INTEGER PRIMARY KEY,layered INTEGER NOT NULL,
+                                    crc INTEGER NOT NULL,payload BLOB NOT NULL);",
+            )
+            .map_err(error)?;
+            db.execute("INSERT INTO batch VALUES (?1)", [&identity])
+                .map_err(error)?;
+            for (region, _) in &jobs {
+                db.execute("INSERT INTO inputs(id) VALUES (?1)", [key(*region)])
+                    .map_err(error)?;
+            }
+            jobs.len()
+        };
+        let budget = parallel::Budget::new(client, jobs.len());
+        // Крупные пакеты лучше начать до того, как очередь почти опустела.
+        jobs.sort_by_cached_key(|(_, path)| {
+            std::cmp::Reverse(fs::metadata(path).map_or(0, |m| m.len()))
+        });
+        let threads = budget.regions;
+        progress(&format!(
+            "event=geodata_workers threads={} parallel_regions={threads} available_mib={:?} zstd_level={COMPRESSION_LEVEL}",
+            budget.threads, budget.memory
+        ))?;
+        progress(&format!(
+            "Источник {}, регионов {}, потоков {}, сохранено {}",
+            source.display(),
+            jobs.len(),
+            budget.threads,
+            total - jobs.len()
+        ))?;
+        let mut failed = Vec::new();
+        let mut missing = Vec::new();
+        db.pragma_update(None, "application_id", PARTIAL_APP)
             .map_err(error)?;
         db.pragma_update(None, "user_version", FORMAT)
             .map_err(error)?;
         let tx = db.transaction().map_err(error)?;
         let queue = Mutex::new(jobs.iter());
         std::thread::scope(|scope| -> Result<()> {
-            let (send, recv) = mpsc::sync_channel(threads);
-            for _ in 0..threads {
+            let (send, recv) = mpsc::sync_channel(threads.min(4));
+            let budget = &budget;
+            for slot in 0..threads {
                 let sender = send.clone();
                 let pending = &queue;
-                scope.spawn(move || loop {
-                    let Some(&(id, ref path)) = pending.lock().unwrap().next() else {
-                        break;
-                    };
-                    let region =
-                        encode(path, id, client).map_err(|e| format!("{}: {e}", path.display()));
-                    if sender.send((id, region)).is_err() {
-                        break;
-                    }
-                });
+                std::thread::Builder::new()
+                    .spawn_scoped(scope, move || loop {
+                        let Some(&(id, ref path)) = pending.lock().unwrap().next() else {
+                            break;
+                        };
+                        let region = source_stamp(path)
+                            .map_err(RegionError::Failed)
+                            .and_then(|stamp| {
+                                encode(path, id, client, || budget.width(slot))
+                                    .map(|region| (stamp, region))
+                            })
+                            .map_err(|err| match err {
+                                RegionError::Failed(msg) => {
+                                    RegionError::Failed(format!("{}: {msg}", path.display()))
+                                }
+                                other => other,
+                            });
+                        budget.finish_region();
+                        if sender.send((id, region)).is_err() {
+                            break;
+                        }
+                    })
+                    .map_err(error)?;
             }
             drop(send);
             let mut insert = tx
                 .prepare("INSERT INTO tiles VALUES (?1,?2,?3,?4)")
                 .map_err(error)?;
             for (index, (id, result)) in recv.into_iter().enumerate() {
-                let region = result?;
+                let (stamp, region) = match result {
+                    Ok(done) => done,
+                    Err(RegionError::Missing(reason)) => {
+                        let name = format!("{}_{}", id.0, id.1);
+                        progress(&format!(
+                            "event=region_missing region={name} reason={reason}"
+                        ))?;
+                        missing.push(name);
+                        continue;
+                    }
+                    Err(RegionError::Failed(err)) => {
+                        let name = format!("{}_{}", id.0, id.1);
+                        progress(&format!("event=region_failed region={name} error={err}"))?;
+                        failed.push(name);
+                        continue;
+                    }
+                };
+                tx.execute(
+                    "UPDATE inputs SET stamp=?1 WHERE id=?2",
+                    params![stamp, key(id)],
+                )
+                .map_err(error)?;
                 tx.execute(
                     "INSERT INTO regions VALUES (?1,?2,?3)",
                     params![key(id), region.size, region.crc],
@@ -421,17 +639,62 @@ fn build(
             Ok(())
         })?;
         tx.commit().map_err(error)?;
-        if validate(&db)? != jobs.len() {
-            return Err("Несовпадение числа регионов".into());
+        let completed = total - failed.len() - missing.len();
+        failed.sort();
+        missing.sort();
+        let omitted = missing.join(" ");
+        progress(&format!(
+            "event=geodata_summary total={total} completed={completed} failed={} regions=[{}] missing={} missing_regions=[{omitted}]",
+            failed.len(), failed.join(" "), missing.len()
+        ))?;
+        let incomplete = !failed.is_empty() || !missing.is_empty();
+        if !incomplete {
+            db.execute_batch("DROP TABLE inputs; DROP TABLE batch;")
+                .map_err(error)?;
+            db.pragma_update(None, "application_id", APP)
+                .map_err(error)?;
         }
-        db.close().map_err(|(_, e)| error(e))?;
-        fs::OpenOptions::new()
-            .write(true)
-            .open(&temp)
-            .map_err(error)?
-            .sync_all()
+        verify_and_sync(db, &temp, completed)?;
+        if incomplete {
+            fs::rename(&temp, &partial).map_err(error)?;
+            if completed == 0 || !failed.is_empty() || !confirm(completed, &omitted)? {
+                return Err(format!(
+                    "Готово {completed}/{total}. Рабочая база не изменена. Черновик {}. \
+                     Исправьте ошибки и введите retry вместо регионов",
+                    partial.display()
+                ));
+            }
+            // Оставляем черновик для retry после получения отсутствующих пакетов.
+            fs::File::create_new(&temp).map_err(error)?;
+            fs::copy(&partial, &temp).map_err(error)?;
+            let db = Connection::open(&temp).map_err(error)?;
+            db.execute_batch(
+                "DROP TABLE inputs;
+                 DROP TABLE batch;
+                 CREATE TABLE omissions(regions TEXT NOT NULL);",
+            )
             .map_err(error)?;
-        fs::rename(&temp, target).map_err(error)
+            db.execute("INSERT INTO omissions VALUES (?1)", [&omitted])
+                .map_err(error)?;
+            db.pragma_update(None, "application_id", APP)
+                .map_err(error)?;
+            verify_and_sync(db, &temp, completed)?;
+        }
+        fs::rename(&temp, target).map_err(error)?;
+        if incomplete {
+            return progress(&format!(
+                "event=geodata_published_partial completed={completed} missing_regions=[{omitted}]"
+            ));
+        }
+        if let Err(e) = fs::remove_file(&partial) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                progress(&format!(
+                    "Не удалось удалить черновик {}: {e}",
+                    partial.display()
+                ))?;
+            }
+        }
+        Ok(())
     })();
     if result.is_err() {
         let _ = fs::remove_file(temp);

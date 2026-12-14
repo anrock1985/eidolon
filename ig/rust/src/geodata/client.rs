@@ -2,11 +2,11 @@
 //! один раз на группу акторов региона. Карты и текстуры только для чтения.
 use super::geometry::{subtract, Grid, Point, Terrain, Triangle, CALIBRATION};
 use super::package::{Export, Package, Props, Reader};
-use super::{Region, Result};
+use super::{Region, RegionError, RegionResult, Result};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-fn terrain(root: &Path, map: &Package, id: Region, origin: Point) -> Result<Terrain> {
+fn terrain(root: &Path, map: &Package, id: Region, origin: Point) -> RegionResult<Terrain> {
     let region = format!("{}_{}", id.0, id.1);
     let mut selected = None;
     for e in map
@@ -30,13 +30,8 @@ fn terrain(root: &Path, map: &Package, id: Region, origin: Point) -> Result<Terr
         return Err("Неизвестный шаг сетки рельефа".into());
     }
     let location = subtract(props.point("Location", [0.; 3])?, origin);
-    let mut visible = Vec::new();
-    if let Some(mut bitmap) = props.get("QuadVisibilityBitmap") {
-        let n = bitmap.count(65536)?;
-        for _ in 0..n {
-            visible.push(bitmap.int()? as u32);
-        }
-    }
+    // QuadVisibilityBitmap скрывает рельеф при отрисовке. Под зданиями
+    // сохраняем его как отдельный слой, как в контрольных картах L2J.
     let name = if reference == 0 {
         &region
     } else {
@@ -51,13 +46,17 @@ fn terrain(root: &Path, map: &Package, id: Region, origin: Point) -> Result<Terr
     }
     paths.push(root.join(format!("Textures/T_{region}.utx")));
     paths.dedup();
-    for path in paths {
+    let mut found_package = false;
+    for path in &paths {
         if !path.try_exists().map_err(super::error)? {
             continue;
         }
-        let package = Package::load(&path)?;
+        found_package = true;
+        let package = Package::load(path)?;
         for e in &package.exports {
-            if package.object(e.class) != "Texture" || package.name(e.name) != name {
+            if package.object(e.class) != "Texture"
+                || !package.name(e.name).eq_ignore_ascii_case(name)
+            {
                 continue;
             }
             let (p, _) = package.props(e)?;
@@ -92,11 +91,16 @@ fn terrain(root: &Path, map: &Package, id: Region, origin: Point) -> Result<Terr
                 origin: location,
                 scale,
                 samples,
-                visible,
             });
         }
     }
-    Err(format!("Нет карты высот {name} в Textures"))
+    if !found_package {
+        return Err(RegionError::Missing(format!(
+            "Нет пакета высот {}",
+            paths[0].display()
+        )));
+    }
+    Err(format!("Нет карты высот {name} в найденном пакете Textures").into())
 }
 
 struct Placement {
@@ -168,8 +172,10 @@ fn mesh(package: &Package, e: &Export, actors: &[Placement], grid: &mut Grid) ->
         data.take(4)?;
         let offset = data.word()? as usize;
         data.take(4)?;
+        // Число граней до обработки может превышать число треугольников
+        // в индексном буфере. Длина секции задаётся последним полем.
+        data.word()?;
         let size = data.word()? as usize * 3;
-        data.take(2)?;
         if enabled.get(i) != Some(&false) {
             sections.push(offset..offset + size);
         }
@@ -219,16 +225,28 @@ fn mesh(package: &Package, e: &Export, actors: &[Placement], grid: &mut Grid) ->
     Ok(())
 }
 
-fn model(map: &Package, e: &Export, origin: Point, grid: &mut Grid) -> Result<()> {
-    let (_, mut r) = map.props(e)?;
+struct Bsp {
+    points: Vec<Point>,
+    faces: Vec<(usize, usize, usize)>,
+    flags: Vec<i32>,
+    indices: Vec<usize>,
+}
+
+// Для кисти достаточно пройти таблицы до ссылки на Polys без копирования вершин.
+fn read_bsp(r: &mut Reader<'_>, origin: Point, collect: bool, surface_tail: usize) -> Result<Bsp> {
     r.take(41)?;
     let n = r.count(4_000_000)?;
     r.take(n * 12)?;
     let mut points = Vec::new();
-    for _ in 0..r.count(4_000_000)? {
-        let mut point = subtract(r.point()?, origin);
-        point[2] += CALIBRATION;
-        points.push(point);
+    let count = r.count(4_000_000)?;
+    if !collect {
+        r.take(count * 12)?;
+    } else {
+        for _ in 0..count {
+            let mut point = subtract(r.point()?, origin);
+            point[2] += CALIBRATION;
+            points.push(point);
+        }
     }
     let mut faces = Vec::new();
     for _ in 0..r.count(2_000_000)? {
@@ -243,24 +261,46 @@ fn model(map: &Package, e: &Export, origin: Point, grid: &mut Grid) -> Result<()
         r.ci()?;
         let count = r.byte()?;
         r.take(20)?;
-        if count >= 3 && surface >= 0 && start >= 0 {
+        if collect && count >= 3 && surface >= 0 && start >= 0 {
             faces.push((start as usize, surface as usize, count as usize));
         }
     }
     let mut flags = Vec::new();
     for _ in 0..r.count(2_000_000)? {
         r.ci()?;
-        flags.push(r.int()?);
+        let flag = r.int()?;
+        if collect {
+            flags.push(flag);
+        }
         for _ in 0..6 {
             r.ci()?;
         }
-        r.take(24)?;
+        r.take(surface_tail)?;
     }
     let mut indices = Vec::new();
     for _ in 0..r.count(6_000_000)? {
-        indices.push(r.ci()? as usize);
+        let index = r.ci()?;
+        if collect {
+            indices.push(index as usize);
+        }
         r.ci()?;
     }
+    Ok(Bsp {
+        points,
+        faces,
+        flags,
+        indices,
+    })
+}
+
+fn model(map: &Package, e: &Export, origin: Point, grid: &mut Grid) -> Result<()> {
+    let (_, mut r) = map.props(e)?;
+    let Bsp {
+        points,
+        faces,
+        flags,
+        indices,
+    } = read_bsp(&mut r, origin, true, map.surface_tail)?;
     for (start, face, count) in faces {
         if flags.get(face).ok_or("Недопустимая поверхность BSP")? & 0x04000000 != 0
         {
@@ -304,38 +344,53 @@ fn polygon_fan(
     }
     Ok(())
 }
-fn volume(map: &Package, p: &Props<'_>, origin: Point, grid: &mut Grid) -> Result<()> {
+fn polys_reference(mut model: Reader<'_>, surface_tail: usize) -> Result<i32> {
+    read_bsp(&mut model, [0.; 3], false, surface_tail)?;
+    // В проверенном профиле Interlude за таблицей индексов идут восемь служебных байтов.
+    model.take(8)?;
+    model.ci()
+}
+
+fn volume(map: &Package, p: &Props<'_>, origin: Point, grid: &mut Grid) -> Result<bool> {
     let id = p.reference("Brush")?;
-    if id <= 0 {
-        return Ok(());
+    if id == 0 {
+        return Ok(false);
     }
+    let export = |index: i32, class: &str| {
+        usize::try_from(index)
+            .ok()
+            .and_then(|i| i.checked_sub(1))
+            .and_then(|i| map.exports.get(i))
+            .filter(|e| map.object(e.class) == class)
+            .ok_or_else(|| format!("Brush={id}: ожидался экспорт {class} с индексом {index}"))
+    };
     let actor = Placement::new(map, p, origin, true)?;
-    let polys = map
-        .exports
-        .iter()
-        .enumerate()
-        .filter(|(_, e)| map.object(e.class) == "Polys")
-        .filter_map(|(i, e)| {
-            let distance = (i + 1).abs_diff(id as usize);
-            if e.group == id {
-                Some((0, e))
-            } else if distance <= 4 {
-                Some((distance, e))
-            } else {
-                None
-            }
-        })
-        .min_by_key(|pair| pair.0)
-        .ok_or("Не найдена геометрия BlockingVolume")?
-        .1;
+    let (_, model) = map.props(export(id, "Model")?)?;
+    let mut bounds = model;
+    let min = bounds.point()?;
+    let max = bounds.point()?;
+    let reference = polys_reference(model, map.surface_tail)?;
+    let polys = export(reference, "Polys")?;
     let (_, mut r) = map.props(polys)?;
     let n = r.int()?;
+    if n <= 0 {
+        return Err(format!("Пустая геометрия Brush={id} Polys={reference}"));
+    }
+    let mut low = [f64::INFINITY; 3];
+    let mut high = [f64::NEG_INFINITY; 3];
     r.take(4)?;
     for _ in 0..n {
         let count = r.count(256)?;
         r.take(48)?;
         polygon_fan(
-            (0..count).map(|_| r.point().map(|v| actor.apply(v))),
+            (0..count).map(|_| {
+                let v = r.point()?;
+                for axis in 0..3 {
+                    low[axis] = low[axis].min(v[axis]);
+                    high[axis] = high[axis].max(v[axis]);
+                }
+                Ok(actor.apply(v))
+            }),
             |tri| grid.add(tri, true),
         )?;
         r.take(4)?;
@@ -344,10 +399,20 @@ fn volume(map: &Package, p: &Props<'_>, origin: Point, grid: &mut Grid) -> Resul
         }
         r.take(8)?;
     }
-    Ok(())
+    // Сравниваем в локальных координатах. При ошибке Grid региона отбрасывается.
+    if min != low || max != high {
+        return Err(format!(
+            "Границы Brush={id} и Polys={reference} различаются"
+        ));
+    }
+    Ok(true)
 }
 
-pub(super) fn generate(path: &Path, id: Region) -> Result<(Vec<u8>, String)> {
+pub(super) fn generate(
+    path: &Path,
+    id: Region,
+    width: impl Fn() -> usize,
+) -> RegionResult<(Vec<u8>, String)> {
     let root = path
         .parent()
         .and_then(Path::parent)
@@ -363,6 +428,7 @@ pub(super) fn generate(path: &Path, id: Region) -> Result<(Vec<u8>, String)> {
     let mut groups = BTreeMap::<&str, BTreeMap<&str, Vec<Placement>>>::new();
     let mut actors = 0;
     let mut volumes = 0;
+    let mut empty_brushes = 0;
     for e in &map.exports {
         match map.object(e.class) {
             "StaticMeshActor" => {
@@ -388,8 +454,13 @@ pub(super) fn generate(path: &Path, id: Region) -> Result<(Vec<u8>, String)> {
             }
             "BlockingVolume" => {
                 let (p, _) = map.props(e)?;
-                volume(&map, &p, origin, &mut grid)?;
-                volumes += 1;
+                if volume(&map, &p, origin, &mut grid)
+                    .map_err(|err| format!("{}: {err}", map.name(e.name)))?
+                {
+                    volumes += 1;
+                } else {
+                    empty_brushes += 1;
+                }
             }
             _ => {}
         }
@@ -407,7 +478,14 @@ pub(super) fn generate(path: &Path, id: Region) -> Result<(Vec<u8>, String)> {
         let package = if library.is_empty() {
             &map
         } else {
-            loaded = Package::load(&root.join("StaticMeshes").join(format!("{library}.usx")))?;
+            let file = root.join("StaticMeshes").join(format!("{library}.usx"));
+            if !file.try_exists().map_err(super::error)? {
+                return Err(RegionError::Missing(format!(
+                    "Нет пакета моделей {}",
+                    file.display()
+                )));
+            }
+            loaded = Package::load(&file)?;
             &loaded
         };
         let mut index = BTreeMap::new();
@@ -417,15 +495,104 @@ pub(super) fn generate(path: &Path, id: Region) -> Result<(Vec<u8>, String)> {
             }
         }
         for (name, placements) in objects {
-            let e = index
-                .get(name)
-                .ok_or_else(|| format!("Нет меша {library}.{name}"))?;
+            let e = if let Some(exact) = index.get(name) {
+                *exact
+            } else {
+                let mut candidates = index
+                    .iter()
+                    .filter(|(key, _)| key.eq_ignore_ascii_case(name));
+                let (_, &matched) = candidates
+                    .next()
+                    .ok_or_else(|| format!("Нет меша {library}.{name}"))?;
+                if candidates.next().is_some() {
+                    return Err(format!("Неоднозначное имя меша {library}.{name}").into());
+                }
+                matched
+            };
             mesh(package, e, &placements, &mut grid)
                 .map_err(|e| format!("{library}.{name}: {e}"))?;
         }
     }
     Ok((
-        grid.render(&terrain)?,
-        format!("actors={actors} volumes={volumes}"),
+        grid.render(&terrain, width())?,
+        format!("actors={actors} volumes={volumes} empty_brushes={empty_brushes}"),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn model_reference_follows_variable_tables() {
+        // Один вектор, две точки, один узел BSP и пара индексов.
+        let mut bytes = vec![0; 41];
+        bytes.push(1);
+        bytes.extend([0; 12]);
+        bytes.push(2);
+        bytes.extend([0; 24]);
+        bytes.push(1);
+        bytes.extend([0; 25 + 7 + 32 + 2 + 21]);
+        bytes.extend([0, 1, 0x40, 1, 0x81]);
+        bytes.extend([0; 8]);
+        bytes.push(0x6b);
+        assert!(polys_reference(Reader(&bytes), 24).is_err());
+        bytes.push(7);
+        bytes.extend([0; 192]);
+        assert_eq!(polys_reference(Reader(&bytes), 24).unwrap(), 491);
+    }
+
+    #[test]
+    #[ignore = "нужны карты Interlude из каталога Maps"]
+    fn interlude_volumes() {
+        let dir = std::env::var_os("EIDOLON_MAPS_SAMPLE").expect("Укажите EIDOLON_MAPS_SAMPLE");
+        let mut maps = 0;
+        let mut volumes = 0;
+        let mut empty = 0;
+        for file in std::fs::read_dir(dir).unwrap() {
+            let path = file.unwrap().path();
+            let name = path.file_stem().unwrap().to_string_lossy();
+            let Some((x, y)) = name.split_once('_') else {
+                continue;
+            };
+            let (Ok(x), Ok(y)) = (x.parse::<u8>(), y.parse::<u8>()) else {
+                continue;
+            };
+            if !path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("unr"))
+            {
+                continue;
+            }
+            let origin = [
+                (f64::from(x) - 20.) * 32768.,
+                (f64::from(y) - 18.) * 32768.,
+                0.,
+            ];
+            let map = Package::load(&path).unwrap();
+            let mut grid = Grid::new();
+            let main = map
+                .exports
+                .iter()
+                .filter(|e| map.object(e.class) == "Model")
+                .max_by_key(|e| e.size)
+                .unwrap();
+            model(&map, main, origin, &mut grid).unwrap_or_else(|err| panic!("{name} BSP: {err}"));
+            maps += 1;
+            for e in &map.exports {
+                if map.object(e.class) == "BlockingVolume" {
+                    let (p, _) = map.props(e).unwrap();
+                    if volume(&map, &p, origin, &mut grid)
+                        .unwrap_or_else(|err| panic!("{name} {}: {err}", map.name(e.name)))
+                    {
+                        volumes += 1;
+                    } else {
+                        empty += 1;
+                    }
+                }
+            }
+        }
+        eprintln!("maps={maps} volumes={volumes} empty={empty}");
+        assert_eq!((maps, volumes, empty), (153, 1869, 1));
+    }
 }

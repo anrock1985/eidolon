@@ -80,7 +80,6 @@ impl<'a> Reader<'a> {
 pub(super) struct Export {
     pub class: i32,
     pub name: usize,
-    pub group: i32,
     flags: i32,
     offset: usize,
     pub size: usize,
@@ -90,6 +89,7 @@ pub(super) struct Package {
     names: Vec<String>,
     imports: Vec<(i32, usize)>,
     pub exports: Vec<Export>,
+    pub surface_tail: usize,
 }
 
 pub(super) struct Props<'a>(std::collections::HashMap<&'a str, &'a [u8]>);
@@ -144,7 +144,15 @@ impl Package {
         if header.int()? as u32 != 0x9e2a83c1 {
             return Err("Нет сигнатуры UE2".into());
         }
-        header.take(8)?;
+        let version = header.word()?;
+        let licensee = header.word()?;
+        // В проверенных пакетах 123 у ранних редакций поверхность BSP короче.
+        // Для прочих версий сохраняем прежний профиль чтения.
+        let surface_tail = match (version, licensee) {
+            (123, 16 | 18 | 19 | 20) => 20,
+            _ => 24,
+        };
+        header.take(4)?;
         let mut table = || -> Result<_> {
             let count = header.int()? as usize;
             if count > 1_000_000 {
@@ -173,7 +181,7 @@ impl Package {
         for _ in 0..ne {
             let class = exports_in.ci()?;
             exports_in.ci()?;
-            let group = exports_in.int()?;
+            exports_in.int()?; // Владелец экспорта.
             let name = exports_in.count(nn.saturating_sub(1))?;
             let flags = exports_in.int()?;
             let size = exports_in.count(data.len())?;
@@ -185,7 +193,6 @@ impl Package {
             exports.push(Export {
                 class,
                 name,
-                group,
                 flags,
                 size,
                 offset,
@@ -196,6 +203,7 @@ impl Package {
             names,
             imports,
             exports,
+            surface_tail,
         })
     }
     pub fn name(&self, i: usize) -> &str {

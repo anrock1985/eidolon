@@ -32,6 +32,42 @@ mod tests {
     }
 
     #[test]
+    fn door_update_of_0_2_58_checks_the_remaining_segments() {
+        let (dir, file, doors) = fixture();
+        let mut nav = Navigator::new(&dir);
+        nav.doors = doors;
+        let start = [-83880, 153656, -3168];
+        let turn = [-83880, 153640, -3168];
+        let end = [-83880, 153540, -3168];
+        let id = 17220008;
+        nav.doors
+            .apply([(id, State::Closed)], &mut |_| Ok(()))
+            .unwrap();
+        assert_eq!(nav.blocking_door(start, &[turn]), None);
+        assert_eq!(nav.blocking_door(start, &[turn, end]), Some(id));
+        nav.doors
+            .apply([(id, State::Open)], &mut |_| Ok(()))
+            .unwrap();
+        assert_eq!(nav.blocking_door(start, &[turn, end]), None);
+        drop((file, nav));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn disappearing_door_is_not_an_opening_of_0_2_58() {
+        let (dir, file, mut doors) = fixture();
+        let id = 17220008;
+        let mut record = |_: &str| Ok(());
+        doors.apply([(id, State::Closed)], &mut record).unwrap();
+        doors.apply([(id, State::Unknown)], &mut record).unwrap();
+        assert_eq!(doors.reopened, None);
+        doors.apply([(id, State::Open)], &mut record).unwrap();
+        assert_eq!(doors.reopened, Some(id));
+        drop((file, doors));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn embedded_database_and_session_updates() {
         let (dir, mut file, mut doors) = fixture();
         assert_eq!(doors.objects.len(), 547);
@@ -173,6 +209,7 @@ struct Door {
     low: Position,
     high: Position,
     state: State,
+    was_closed: bool,
 }
 impl Door {
     fn new(points: [Position; 4], height: i32) -> Result<Self> {
@@ -198,6 +235,7 @@ impl Door {
             low,
             high,
             state: State::Unknown,
+            was_closed: false,
         })
     }
 
@@ -442,8 +480,12 @@ impl Doors {
             self.closed += usize::from(state == State::Closed);
             changed |= old == State::Closed || state == State::Closed;
             // Исчезновение объекта снимает запрет, но не подтверждает открытие.
-            if old == State::Closed && state != State::Closed {
+            if state == State::Closed {
+                door.was_closed = true;
+            } else if state == State::Open && door.was_closed {
+                door.was_closed = false;
                 self.reopened = Some(id);
+                changed = true;
             }
             door.state = state;
         }

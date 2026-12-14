@@ -99,6 +99,10 @@ fn passage_plans(exits: Vec<Passage>, entries: Vec<Passage>) -> Vec<Vec<Passage>
 }
 
 impl Cache {
+    fn known(&self, link: Passage) -> bool {
+        self.confirmed.contains(&link) || self.confirmed.contains(&link.reverse())
+    }
+
     fn center(&self, link: Passage) -> Passage {
         self.centers.get(&link).copied().unwrap_or(link)
     }
@@ -635,9 +639,15 @@ impl Navigator {
             let widened = self.retreat_obstacle;
             self.retreat_obstacle = previous;
             if let Route::Found(points) = upper? {
-                // После подтверждённого отступления разрешаем более длинный путь по улице.
+                // После коррекции у спуска лучше вернуться на улицу до того,
+                // как Pawn окажется на слое без обратного ребра.
+                let recovering = previous.is_some()
+                    || !self.blocked.is_empty()
+                    || self
+                        .node_at(from)?
+                        .is_some_and(|node| self.difficult_area(node));
                 if !Self::excessive_detour(from, to, &points)
-                    || (previous.is_some()
+                    || (recovering
                         && radius != SECTOR_RADIUS
                         && route_cost(from, &points) <= 6000.0)
                 {
@@ -664,10 +674,7 @@ impl Navigator {
             return Ok(ordinary);
         }
 
-        let known = |link: &Passage| {
-            self.passages.confirmed.contains(link)
-                || self.passages.confirmed.contains(&link.reverse())
-        };
+        let known = |link: &Passage| self.passages.known(*link);
         let exits: Vec<_> = self
             .options(origin_area, true)
             .into_iter()
@@ -696,9 +703,11 @@ impl Navigator {
             else {
                 continue;
             };
+            // Обратный проход ещё требует подтверждения, но не штрафуем
+            // знакомый вход как полностью неизвестный разрыв карты.
             let unverified = links
                 .iter()
-                .filter(|link| !self.passages.confirmed.contains(link))
+                .filter(|link| !self.passages.known(**link))
                 .count();
             let cost = route_cost(from, &candidate) + unverified as f64 * f64::from(4 * CELL_SIZE);
             record(&format!(
@@ -769,14 +778,38 @@ impl Navigator {
         Ok(())
     }
 
-    /// Обычные участки строятся прежним A*. Специальные отрезки не попадают
-    /// в сглаживание, а подтверждение направления принадлежит исполнителю.
+    // Проверяем только оставшуюся часть пути. У бокового прохода закрытая
+    // центральная створка запрещает и смещённую траекторию той же полосы.
+    pub(crate) fn blocking_door(&self, mut from: Position, points: &[Position]) -> Option<u32> {
+        for &point in points {
+            if let Some(id) = self.doors.closed(from, point) {
+                return Some(id);
+            }
+            if let Some(link) = self.passage_to(point) {
+                let center = self.passages.center(link);
+                if let Some(id) = self
+                    .doors
+                    .closed(link.start, link.end)
+                    .or_else(|| self.doors.closed(center.start, center.end))
+                {
+                    return Some(id);
+                }
+            }
+            from = point;
+        }
+        None
+    }
+
+    // После открытия пересчитываем область возврата между целями. Не переносим
+    // начало обхода внутрь здания, пока Pawn ещё не вернулся на улицу.
     pub(crate) fn invalidate_doors(&mut self, position: Position) -> Result<(), String> {
-        self.routes = Default::default();
-        self.passages = Default::default();
-        self.dialog_goal = None;
         if let Some(bounds) = self.bounds {
-            self.city_sectors(position, bounds)?;
+            let routes = std::mem::take(&mut self.routes);
+            let backups = std::mem::take(&mut self.sector_backups);
+            let result = self.rebuild_sectors(position, bounds);
+            self.routes = routes;
+            self.sector_backups = backups;
+            result?;
         }
         Ok(())
     }
@@ -884,7 +917,8 @@ impl Navigator {
             let side = links.iter().any(|&link| {
                 self.passages.center(link) != link && !self.passages.confirmed.contains(&link)
             });
-            (side, distance_squared(from, links[0].start))
+            let unknown = !self.passages.known(links[0]);
+            (unknown, side, distance_squared(from, links[0].start))
         });
         let mut best_cost = f64::INFINITY;
         let mut best = ordinary;
@@ -912,7 +946,12 @@ impl Navigator {
             match self.via_passages(from, to, radius, &links, record)? {
                 Route::Unreachable => continue,
                 Route::Found(points) => {
-                    let cost = route_cost(from, &points);
+                    let cost = route_cost(from, &points)
+                        + links
+                            .iter()
+                            .filter(|link| !self.passages.known(**link))
+                            .count() as f64
+                            * f64::from(4 * CELL_SIZE);
                     record(&format!(
                         "event=passage_candidate cost={cost:.1} links={links:?}"
                     ))?;
@@ -1032,6 +1071,28 @@ mod tests {
         let slope = route_cost(start, &[[80, 0, 16], end]);
         assert!(direct < turn);
         assert!(turn < slope);
+    }
+
+    #[test]
+    #[ignore = "Нужна локальная геодата Gludin"]
+    fn guild_sector_of_0_2_58_avoids_the_lower_layer() {
+        let mut nav = Navigator::new(std::env::var("EIDOLON_GEODATA_SAMPLE").unwrap());
+        let sectors = nav
+            .city_sectors(
+                [-83976, 150920, -3120],
+                CityBounds {
+                    center: [-82000, 151000],
+                    radius: 4096,
+                },
+            )
+            .unwrap();
+        let start = [-84662, 149921, -3127];
+        let nearest = *sectors
+            .iter()
+            .min_by_key(|&&p| distance_squared(start, p))
+            .unwrap();
+        assert!(nearest[2] >= -3200, "{nearest:?}");
+        assert!(!sectors.contains(&[-84648, 149736, -3240]));
     }
 
     #[test]

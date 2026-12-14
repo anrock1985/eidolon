@@ -60,6 +60,30 @@ struct Trail {
 pub(super) struct Routes(VecDeque<Trail>);
 
 impl Navigator {
+    // Сохраняем мягкий штраф на том же слое, даже если следующий NPC другой.
+    fn area(node: super::Node) -> Position {
+        [
+            node.geo_x.div_euclid(4),
+            node.geo_y.div_euclid(4),
+            node.z.div_euclid(64),
+        ]
+    }
+
+    pub(super) fn difficult_area(&self, node: super::Node) -> bool {
+        !self.difficult_areas.is_empty() && self.difficult_areas.contains(&Self::area(node))
+    }
+
+    pub(crate) fn record_stall(&mut self, position: Position) -> Result<bool, String> {
+        let Some(node) = self.node_at(position)? else {
+            return Ok(false);
+        };
+        let area = Self::area(node);
+        if self.recent_stalls.insert(area) {
+            return Ok(false);
+        }
+        Ok(self.difficult_areas.insert(area))
+    }
+
     pub(crate) fn remember_route(&mut self, points: Vec<Position>) {
         if !(2..=128).contains(&points.len()) {
             return;
@@ -119,7 +143,14 @@ impl Navigator {
             let mut previous = from;
             let mut valid = true;
             for &point in &suffix {
-                if !self.can_walk(previous, point)? {
+                let Some(start) = self.node_at(previous)? else {
+                    valid = false;
+                    break;
+                };
+                if !self.can_walk(previous, point)?
+                    || ((!self.difficult_areas.is_empty() || self.corridors.has_penalties())
+                        && !self.shortcut_within_cost(previous, start, point, 39)?)
+                {
                     valid = false;
                     break;
                 }
@@ -240,6 +271,21 @@ mod tests {
             [-79384, 153624, -3360],
             &[[-84152, 154168, -3168], [-79544, 153688, -3360]]
         ));
+    }
+
+    #[test]
+    fn stalls_are_local_to_a_layer_and_expire() {
+        let mut nav = Navigator::new("");
+        let node = super::super::Node::new(8, 8, super::super::Surface::flat(0));
+        let other_floor = super::super::Node { z: 128, ..node };
+        let key = Navigator::area(node);
+        nav.difficult_areas.insert(key);
+        nav.reset_obstacles();
+        assert!(nav.difficult_area(node));
+        assert!(!nav.difficult_area(other_floor));
+        *nav.difficult_areas.0.get_mut(&key).unwrap() -= Duration::from_secs(180);
+        nav.reset_obstacles();
+        assert!(!nav.difficult_area(node));
     }
 
     #[test]
