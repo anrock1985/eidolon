@@ -41,28 +41,24 @@ pub(super) fn login(
             Arc::new(Stop::new().map_err(|e| format!("ERR-IG-023: событие остановки IG: {e}"))?);
         let guard = CancelOnDrop(stop.clone());
         let (stream, agent) = connect_and_handshake(pipe, flags, &log, stop, deadline)?;
-        Ok::<_, String>((guard, stream, agent))
+        Ok(((guard, stream), agent))
     };
-    // Флаги закреплены за соединением. До согласования формата игру не запускаем.
-    let first = open(if mapped {
-        protocol::CLIENT_FLAG_DOOR_EVENTS
-    } else {
-        0
-    })?;
-    let extended = mapped
-        && protocol::supports_revision(first.2.capabilities)
-        && std::env::var("EIDOLON_LEGACY_DOORS").as_deref() != Ok("1");
-    let (_guard, mut stream, agent) = if extended {
-        drop(first);
-        let next = open(protocol::REVISION_FLAGS)?;
-        if !protocol::supports_revision(next.2.capabilities) {
-            return Err("ERR-IG-023: сервис IG изменил возможности при согласовании дверей".into());
-        }
-        next
-    } else {
-        first
-    };
+    let legacy = std::env::var("EIDOLON_LEGACY_DOORS").as_deref() == Ok("1");
+    let ((_guard, mut stream), agent, extended) = protocol::negotiate_doors(mapped, legacy, open)?;
     let doors = mapped && agent.capabilities & protocol::AGENT_CAP_DOORS != 0;
+    if mapped {
+        let mode = if extended {
+            "extended"
+        } else if doors {
+            "legacy"
+        } else {
+            "unavailable"
+        };
+        log.record(format_args!(
+            "event=door_mode mode={mode} forced_legacy={legacy} capabilities=0x{:08x}",
+            agent.capabilities
+        ))?;
+    }
     let worker_log = Arc::clone(&log);
     let automatic = world_check.is_some();
     let actions = world_check.as_ref().and_then(|check| check.actions);

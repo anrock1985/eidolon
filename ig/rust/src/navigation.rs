@@ -13,6 +13,7 @@ use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 #[path = "corridors.rs"]
 mod corridors;
@@ -147,6 +148,9 @@ pub(crate) struct Navigator {
     actors: Vec<Position>,
     approach_guard: Option<(Position, i32)>,
     retreat_obstacle: Option<(Position, i32)>,
+    obstacle_until: Option<Instant>,
+    // Только резерв той же обзорной точки наследует оставшееся время запрета.
+    sector_obstacle: Option<(Position, Position, i32, Instant)>,
     bounds: Option<CityBounds>,
     // Ключи задают область возврата, значения — запас до края в шагах сетки.
     returnable: Option<HashMap<Node, u8>>,
@@ -179,6 +183,8 @@ impl Navigator {
             actors: Vec::new(),
             approach_guard: None,
             retreat_obstacle: None,
+            obstacle_until: None,
+            sector_obstacle: None,
             bounds: None,
             returnable: None,
         }
@@ -218,6 +224,8 @@ impl Navigator {
         self.routes = Default::default();
         self.ignore_history = false;
         self.retreat_obstacle = None;
+        self.obstacle_until = None;
+        self.sector_obstacle = None;
         self.blocked.clear();
         self.previous_failures.clear();
         // Перестройка районов после события двери не отменяет наблюдения о рельефе.
@@ -387,7 +395,23 @@ impl Navigator {
 
     #[cfg(any(windows, test))]
     pub(crate) fn take_sector_backup(&mut self, primary: Position) -> Option<Position> {
-        self.sector_backups.remove(&primary)
+        let backup = self.sector_backups.remove(&primary)?;
+        if let (Some((center, gap)), Some(until)) = (self.retreat_obstacle, self.obstacle_until) {
+            self.sector_obstacle = Some((backup, center, gap, until));
+        }
+        Some(backup)
+    }
+
+    pub(crate) fn begin_sector(&mut self, point: Position) {
+        if let Some((backup, center, gap, until)) = self.sector_obstacle {
+            if Instant::now() >= until {
+                self.sector_obstacle = None;
+            } else if backup == point {
+                self.sector_obstacle = None;
+                self.retreat_obstacle = Some((center, gap));
+                self.obstacle_until = Some(until);
+            }
+        }
     }
 
     #[cfg(any(windows, test))]
@@ -784,6 +808,7 @@ impl Navigator {
         to: Position,
         radius: u32,
     ) -> Result<Route, String> {
+        self.expire_obstruction();
         self.approach_guard = None;
         let search_limit = self
             .bounds
@@ -1635,15 +1660,31 @@ impl Navigator {
     // После отхода обход соседней клеткой может привести к той же стене.
     // Держим запрет только до смены цели и разрешаем удаляться от места отказа.
     pub(crate) fn avoid_after_retreat(&mut self, position: Position) {
-        let gap = if self
+        let gap = self
             .retreat_obstacle
-            .is_some_and(|(old, _)| distance_squared(old, position) <= 64 * 64)
-        {
-            64
-        } else {
-            ACTOR_CLEARANCE
-        };
+            .filter(|(old, _)| distance_squared(*old, position) <= 64 * 64)
+            .map_or(ACTOR_CLEARANCE, |(_, gap)| gap.max(64));
         self.retreat_obstacle = Some((position, gap));
+        self.obstacle_until = Some(Instant::now() + Duration::from_secs(30));
+    }
+
+    pub(crate) fn avoid_obstruction(&mut self, center: Position, after_retreat: bool) -> i32 {
+        let gap = if after_retreat { 96 } else { 64 };
+        self.retreat_obstacle = Some((center, gap));
+        self.obstacle_until = Some(Instant::now() + Duration::from_secs(30));
+        gap
+    }
+
+    // Не читаем часы для каждого ребра A*. Стоимость и доступность
+    // переходов остаются постоянными в пределах одного поиска.
+    fn expire_obstruction(&mut self) {
+        if self
+            .obstacle_until
+            .is_some_and(|until| Instant::now() >= until)
+        {
+            self.retreat_obstacle = None;
+            self.obstacle_until = None;
+        }
     }
 
     pub(crate) fn reset_obstacles(&mut self) {
@@ -1657,6 +1698,7 @@ impl Navigator {
         self.difficult_areas.expire();
         self.repeated_failures.expire();
         self.retreat_obstacle = None;
+        self.obstacle_until = None;
         self.approach_guard = None;
         // Только два независимых подхода с подтверждённым отказом закрепляют
         // временный запрет направленного перехода между целями.

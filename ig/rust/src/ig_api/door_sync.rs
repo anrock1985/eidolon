@@ -37,6 +37,14 @@ pub(super) struct DoorSync {
     revision: Option<u32>,
     pub(super) doors_revision: Option<u32>,
     world_doors_revision: Option<u32>,
+    last_world: Option<u32>,
+    world_advances: u64,
+    stable_advances: u64,
+    mismatches: u64,
+    event_gaps: u64,
+    removals: u64,
+    snapshots: u64,
+    background_snapshots: u64,
     last_event: Option<(u32, bool)>,
     objects: BTreeMap<u32, Entry>,
     published: BTreeMap<u32, State>,
@@ -56,10 +64,29 @@ impl DoorSync {
         }
     }
 
-    pub(super) fn observe_world(&mut self, revision: Option<u32>) {
+    pub(super) fn observe_world(&mut self, world: u32, revision: Option<u32>) {
+        if self.last_world.is_some_and(|previous| world > previous) {
+            self.world_advances += 1;
+            if revision.is_some() && self.world_doors_revision == revision {
+                self.stable_advances += 1;
+            }
+        }
+        self.last_world = Some(world);
         self.world_doors_revision = revision;
         // Снимок мира выявляет потерю даже последнего события, но не содержит самих дверей.
-        self.resync |= self.doors_revision != revision;
+        if self.doors_revision != revision {
+            self.mismatches += 1;
+            self.resync = true;
+        }
+    }
+
+    pub(super) fn summary(&self, session: u32, generation: u32) -> String {
+        format!(
+            "event=door_sync_stats session_id={session} generation={generation} world_revision={:?} world_doors_revision={:?} applied_doors_revision={:?} world_advances={} stable_advances={} mismatches={} event_gaps={} removals={} snapshots={} background_snapshots={} pending_resync={}",
+            self.last_world, self.world_doors_revision, self.doors_revision,
+            self.world_advances, self.stable_advances, self.mismatches, self.event_gaps,
+            self.removals, self.snapshots, self.background_snapshots, self.resync
+        )
     }
 
     fn due(&self, world: u32) -> bool {
@@ -108,7 +135,10 @@ impl DoorSync {
                 1 if object != 0 && (!present || value.id != 0) => {
                     self.doors_revision = Some(next);
                 }
-                _ => {
+                delta => {
+                    if delta > 1 {
+                        self.event_gaps += 1;
+                    }
                     self.resync = true;
                     return Ok(());
                 }
@@ -117,6 +147,7 @@ impl DoorSync {
                 self.objects.insert(object, value);
             } else {
                 let removed = self.objects.remove(&object);
+                self.removals += u64::from(removed.is_some());
                 self.resync |= removed.is_none() || self.objects.is_empty();
             }
         } else {
@@ -173,6 +204,7 @@ impl DoorSync {
         if !bytes.is_empty() {
             return Err(INVALID_FRAME.into());
         }
+        self.snapshots += 1;
         self.doors_revision = counter;
         self.dirty |= self.objects != objects;
         self.objects = objects;
@@ -321,6 +353,7 @@ impl ActionRun {
             )?;
             let api = self.door_api.as_mut().unwrap();
             api.snapshot(&response, session, self.generation, self.oldest_revision)?;
+            api.background_snapshots += u64::from(reason == "world_advanced");
             record(&format!(
                 "event=door_snapshot seq={seq} session_id={session} generation={} revision={} count={} reason={reason} doors_revision={:?} world_doors_revision={world_counter:?}",
                 self.generation, api.revision.unwrap(), api.objects.len(), api.doors_revision
@@ -366,6 +399,18 @@ mod tests {
     }
 
     #[test]
+    fn legacy_and_repeated_world_snapshots_do_not_prove_stable_doors() {
+        for revision in [None, Some(7)] {
+            let mut api = DoorSync::new(revision);
+            for world in [10, 10, 11] {
+                api.observe_world(world, revision);
+            }
+            assert_eq!(api.world_advances, 1);
+            assert_eq!(api.stable_advances, u64::from(revision.is_some()));
+        }
+    }
+
+    #[test]
     fn separate_counter_handles_motion_wrap_loss_and_confirmed_removal() {
         let mut api = DoorSync::new(Some(0));
         let full = |rev| [snapshot(4, &[(10, 11, 2)]), words(&[rev])].concat();
@@ -374,7 +419,7 @@ mod tests {
         api.snapshot(&full(u32::MAX), 1, 1, 4).unwrap();
         api.changes();
         api.last_snapshot = Some(Instant::now() - Duration::from_secs(3));
-        api.observe_world(Some(u32::MAX));
+        api.observe_world(98, Some(u32::MAX));
         assert!(!api.due(98));
         api.event(&event(0, 1), 1, 1).unwrap();
         assert_eq!(api.changes(), [(11, State::Unknown), (12, State::Open)]);
@@ -387,7 +432,7 @@ mod tests {
         assert_eq!(api.objects.len(), 1);
         let current = [snapshot(100, &[(10, 12, 1)]), words(&[2])].concat();
         api.snapshot(&current, 1, 1, 100).unwrap();
-        api.observe_world(Some(3));
+        api.observe_world(101, Some(3));
         assert!(api.due(101));
         assert_eq!(api.doors_revision, Some(2));
         api.snapshot(&current, 1, 1, 100).unwrap();
@@ -400,6 +445,9 @@ mod tests {
         api.snapshot(&empty, 1, 1, 100).unwrap();
         assert!(!api.due(101));
         assert_eq!(api.changes(), [(12, State::Unknown)]);
+        let stats = api.summary(1, 1);
+        assert!(stats.contains("mismatches=1 event_gaps=1 removals=1 snapshots=4"));
+        assert!(stats.contains("pending_resync=false"));
         assert!(DoorSync::default().snapshot(&empty, 1, 1, 100).is_err());
     }
 

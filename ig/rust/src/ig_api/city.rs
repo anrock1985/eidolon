@@ -201,13 +201,21 @@ impl Survey {
         origin: Position,
         nav: &mut Navigator,
     ) -> Result<Option<Position>, String> {
-        let Some((_, back)) = self.motion.previous else {
-            return Ok(None);
-        };
-        if (48 * 48..=512 * 512).contains(&distance_squared(origin, back))
-            && nav.can_walk(origin, back)?
-        {
-            return Ok(Some(back));
+        let pivot = self.motion.previous.map(|(_, point)| point);
+        // У препятствия последние повороты часто слишком близки. Ищем
+        // свободный обратный отрезок среди недавних фактических позиций.
+        let recent = self
+            .reports
+            .iter()
+            .rev()
+            .take_while(|(_, time)| time.elapsed() <= Duration::from_secs(8))
+            .map(|&(point, _)| point);
+        for back in pivot.into_iter().chain(recent) {
+            if (48 * 48..=512 * 512).contains(&distance_squared(origin, back))
+                && nav.can_walk(origin, back)?
+            {
+                return Ok(Some(back));
+            }
         }
         Ok(None)
     }
@@ -656,6 +664,9 @@ pub(in crate::ig_api) fn tour(
     survey.observe(&initial);
     let mut run = ActionRun::new(session, initial, release, &mut record)?;
     let result = visit_city(&mut run, stream, start, survey, &mut record);
+    if let Some(api) = &run.door_api {
+        record(&api.summary(run.session_id, run.generation))?;
+    }
     if result.is_err() {
         run.steering.log_latency(&mut record)?;
         navigation_stats(&run, &mut record)?;
@@ -795,6 +806,9 @@ fn visit_city(
         let radius = if id == 0 { SECTOR_RADIUS } else { VISIT_RADIUS };
         run.update_actors(&world, id);
         let navigator = run.navigator.as_mut().unwrap();
+        if id == 0 {
+            navigator.begin_sector(point);
+        }
         let started = Instant::now();
         let mut route = navigator.route_with_passages(position, point, radius, &mut record)?;
         run.steering.searches += 1;
@@ -2097,6 +2111,67 @@ mod tests {
         assert!(survey.sectors.contains(&[552, 359, 0]));
         assert!(survey.sectors.contains(&[552, 552, 193]));
         assert!(survey.visited.is_empty());
+    }
+
+    #[test]
+    fn retreat_uses_recent_positions_when_the_pivot_is_too_close() {
+        let mut run = super::super::tests::flat_navigation();
+        let nav = run.navigator.as_mut().unwrap();
+        let mut survey = Survey::new(GLUDIN, Vec::new());
+        let start = [152, 152, 0];
+        let back = [152, 296, 0];
+        survey.motion.previous = Some((1, [152, 168, 0]));
+        survey
+            .reports
+            .push_back((back, Instant::now() - Duration::from_secs(10)));
+        assert_eq!(survey.retreat_point(start, nav).unwrap(), None);
+        survey.reports.push_back((back, Instant::now()));
+        assert_eq!(survey.retreat_point(start, nav).unwrap(), Some(back));
+        nav.update_actors(std::iter::once(back));
+        assert_eq!(survey.retreat_point(start, nav).unwrap(), None);
+    }
+
+    #[test]
+    #[ignore = "нужен внешний набор геодаты: EIDOLON_GEODATA_SAMPLE"]
+    fn sacks_of_0_2_63_allow_an_alternative_sector_after_retreat() {
+        let mut nav = Navigator::new(std::env::var("EIDOLON_GEODATA_SAMPLE").unwrap());
+        let start = [-84151, 154221, -3178];
+        let center = [-84152, 154200, -3160];
+        let goal = [-84408, 154216, -3168];
+        let back = [-84098, 154250, -3178];
+        nav.city_sectors([-83144, 150664, -3120], GLUDIN).unwrap();
+        nav.avoid_after_retreat([-84116, 154221, -3178]);
+        nav.avoid_obstruction(center, true);
+        let mut survey = Survey::new(GLUDIN, Vec::new());
+        for point in [
+            back,
+            [-84116, 154221, -3178],
+            [-84130, 154219, -3178],
+            start,
+            start,
+        ] {
+            survey.reports.push_back((point, Instant::now()));
+        }
+        assert_eq!(survey.retreat_point(start, &mut nav).unwrap(), Some(back));
+        nav.block_exit(start, [-84184, 154136, -3168]).unwrap();
+        let backup = nav.take_sector_backup(goal).unwrap();
+        nav.reset_obstacles();
+        nav.begin_sector(goal);
+        assert!(nav.actors_clear(back, start));
+        nav.begin_sector(backup);
+        let route = nav
+            .route_with_passages(back, backup, SECTOR_RADIUS, &mut |_| Ok(()))
+            .unwrap();
+        let Route::Found(path) = route else {
+            panic!("резерв {backup:?}, результат {route:?}")
+        };
+        assert!(!nav.actors_clear(back, start));
+        let mut last = back;
+        for point in path {
+            assert!(nav.actors_clear(last, point));
+            last = point;
+        }
+        assert!(distance_squared(last, backup) <= u128::from(SECTOR_RADIUS).pow(2));
     }
 
     #[test]

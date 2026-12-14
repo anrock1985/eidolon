@@ -6,9 +6,9 @@ const VERSION: u16 = 2;
 const ABI: u16 = 1;
 pub(super) const AGENT_CAP_DOORS: u32 = 0x0400;
 pub(super) const DOOR_EVENT: u16 = 0x0058;
-pub(super) const CLIENT_FLAG_DOOR_EVENTS: u32 = 1;
-pub(super) const REVISION_FLAGS: u32 = CLIENT_FLAG_DOOR_EVENTS | 2;
-pub(super) fn supports_revision(caps: u32) -> bool {
+const CLIENT_FLAG_DOOR_EVENTS: u32 = 1;
+const REVISION_FLAGS: u32 = CLIENT_FLAG_DOOR_EVENTS | 2;
+fn supports_revision(caps: u32) -> bool {
     const REQUIRED: u32 = AGENT_CAP_DOORS | 0x0800;
     caps & REQUIRED == REQUIRED
 }
@@ -62,6 +62,25 @@ pub(super) fn write_frame(
     stream
         .write_all(&request)
         .map_err(|error| format!("ERR-IG-023: не удалось передать запрос агенту: {error}"))
+}
+
+// Возможности узнаём до запроса расширения. Флаги действуют на всё соединение.
+pub(super) fn negotiate_doors<T>(
+    mapped: bool,
+    legacy: bool,
+    mut open: impl FnMut(u32) -> Result<(T, HelloAck), String>,
+) -> Result<(T, HelloAck, bool), String> {
+    let (connection, agent) = open(if mapped { CLIENT_FLAG_DOOR_EVENTS } else { 0 })?;
+    if !mapped || legacy || !supports_revision(agent.capabilities) {
+        return Ok((connection, agent, false));
+    }
+
+    drop(connection);
+    let (connection, agent) = open(REVISION_FLAGS)?;
+    if !supports_revision(agent.capabilities) {
+        return Err("ERR-IG-023: сервис IG изменил возможности при согласовании дверей".into());
+    }
+    Ok((connection, agent, true))
 }
 
 pub(super) fn handshake(
@@ -518,18 +537,53 @@ mod tests {
     }
 
     #[test]
-    fn documented_v2_hello_and_negotiated_door_flags() {
+    fn documented_v2_hello() {
         let reply = frame(2, 1, b"\x02\0\x01\0\x07\x000.1.232\xff\x01\0\0\x02\0");
         let mut stream = FragmentedStream::new(reply);
         assert_eq!(hello(&mut stream).unwrap().version, "0.1.232");
         assert_eq!(stream.outgoing, frame(1, 1, &[2, 0, 1, 0, 0, 0, 0, 0]));
-        for caps in [0x3ff, 0x7ff, 0xbff] {
-            assert!(!super::supports_revision(caps));
+    }
+
+    #[test]
+    fn door_revision_is_negotiated_from_the_first_ack() {
+        for (version, caps, mapped, legacy, expected) in [
+            ("0.1.273", 0x07ff_u32, true, false, &[1_u32][..]),
+            ("0.1.274", 0x0fff, true, false, &[1, 3]),
+            ("0.1.274", 0x0fff, true, true, &[1]),
+            ("0.1.274", 0x0fff, false, false, &[0]),
+            ("0.1.274", 0x0bff, true, false, &[1]),
+            ("0.1.274", 0x1fff, true, false, &[1, 3]),
+        ] {
+            let mut sent = Vec::new();
+            let (_, agent, extended) = super::negotiate_doors(mapped, legacy, |flags| {
+                let mut payload = vec![2, 0, 1, 0, 7, 0];
+                payload.extend(version.as_bytes());
+                payload.extend(caps.to_le_bytes());
+                payload.extend([0, 0]);
+                let mut stream = FragmentedStream::new(frame(2, 1, &payload));
+                let reply = handshake(&mut stream, flags, |_| Ok(()))?;
+                let mut hello = vec![2, 0, 1, 0];
+                hello.extend(flags.to_le_bytes());
+                assert_eq!(stream.outgoing, frame(1, 1, &hello));
+                sent.push(flags);
+                Ok((stream, reply))
+            })
+            .unwrap();
+            assert_eq!(sent, expected);
+            assert_eq!(agent.version, version);
+            assert_eq!(extended, expected.len() == 2);
         }
-        assert!(super::supports_revision(0xfff));
-        let mut stream = FragmentedStream::new(ack(1, 0xfff, 1));
-        handshake(&mut stream, super::REVISION_FLAGS, |_| Ok(())).unwrap();
-        assert_eq!(stream.outgoing, frame(1, 1, &[2, 0, 1, 0, 3, 0, 0, 0]));
+    }
+
+    #[test]
+    fn inconsistent_second_ack_stops_before_launch() {
+        let result = super::negotiate_doors(true, false, |flags| {
+            let caps = if flags == 1 { 0x0fff } else { 0x07ff };
+            let mut stream = FragmentedStream::new(ack(1, caps, 1));
+            let reply = handshake(&mut stream, flags, |_| Ok(()))?;
+            Ok(((), reply))
+        });
+        assert!(result.unwrap_err().starts_with("ERR-IG-023"));
     }
 
     #[test]

@@ -53,12 +53,13 @@ pub(crate) fn configure_account(log: &RunLog) -> Result<(), String> {
 }
 
 pub(crate) fn start(release: &Path, log: &RunLog, mode: LoginMode) -> Result<(), String> {
+    let legacy_doors = matches!(mode, LoginMode::CityTourLegacy);
     let (run_prefix, mode) = match mode {
         LoginMode::WithoutLogin => ("stage1-login", "without-login"),
         LoginMode::AgentDefault => ("stage1-login", "agent-default"),
         LoginMode::Approach => ("stage1-login", "engine-packet"),
         LoginMode::RouteAndChat => ("stage1-login", "route-and-chat"),
-        LoginMode::CityTour => ("stage1-login", "city-tour"),
+        LoginMode::CityTour | LoginMode::CityTourLegacy => ("stage1-login", "city-tour"),
         LoginMode::Capture => ("stage1-capture", "capture"),
     };
     let directory = run_log::create_run_directory(&release.join("logs"), run_prefix)
@@ -73,6 +74,10 @@ pub(crate) fn start(release: &Path, log: &RunLog, mode: LoginMode) -> Result<(),
         startup.record("event=login_process_requested")?;
         let executable = std::env::current_exe().map_err(|error| error.to_string())?;
         let mut command = Command::new(executable);
+        // Контрольный режим действует только на этот запуск из меню.
+        if legacy_doors {
+            command.env("EIDOLON_LEGACY_DOORS", "1");
+        }
         command
             .current_dir(release)
             .args(["release-login", id, mode]);
