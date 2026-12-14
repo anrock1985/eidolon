@@ -134,10 +134,14 @@ pub(crate) struct Navigator {
     difficult_areas: History<Position, 32, 180>,
     previous_failures: History<Exit, 32, 30>,
     repeated_failures: History<Exit, 32, 180>,
+    verified_probes: History<(Position, Position), 32, 900>,
+    risky_landings: History<(Node, i32), 32, 60>,
     routes: route_memory::Routes,
+    pub(crate) cache_hits: u32,
     ignore_history: bool,
     preferred_floor: Option<i32>,
-    pub(crate) dialog_goal: Option<Position>,
+    // Координаты NPC и выбранная точка посетителя фиксируются до конца попытки.
+    pub(crate) dialog_goal: Option<(Position, Position)>,
     #[cfg(any(windows, test))]
     sector_backups: std::collections::BTreeMap<Position, Position>,
     actors: Vec<Position>,
@@ -163,7 +167,10 @@ impl Navigator {
             difficult_areas: Default::default(),
             previous_failures: Default::default(),
             repeated_failures: Default::default(),
+            verified_probes: Default::default(),
+            risky_landings: Default::default(),
             routes: Default::default(),
+            cache_hits: 0,
             ignore_history: false,
             preferred_floor: None,
             dialog_goal: None,
@@ -358,14 +365,20 @@ impl Navigator {
         let mut points = Vec::with_capacity(sectors.len());
         for candidates in sectors.into_values() {
             let (_, primary) = candidates[0].expect("У района есть хотя бы одна клетка");
-            let backup = candidates[1..]
+            let mut backups: Vec<_> = candidates[1..]
                 .iter()
                 .flatten()
                 .filter(|(_, point)| distance_squared(*point, primary) >= 192 * 192)
                 .filter(|(_, point)| point[2] >= primary[2] - 80)
-                .min();
-            if let Some(&(_, point)) = backup {
-                self.sector_backups.insert(primary, point);
+                .copied()
+                .collect();
+            backups.sort_unstable();
+            let mut previous = primary;
+            for (_, point) in backups {
+                if distance_squared(previous, point) >= 192 * 192 {
+                    self.sector_backups.insert(previous, point);
+                    previous = point;
+                }
             }
             points.push(primary);
         }
@@ -448,8 +461,115 @@ impl Navigator {
         Ok(false)
     }
 
-    // При входе в мир истории ещё нет. Ищем край короткой просадки строго
-    // по осям и требуем свободное продолжение на том же уровне за порогом.
+    // Для глубокой просадки нужны две опоры и непрерывный обход по обоим
+    // краям разрыва. Изолированный нижний этаж не разрешает пробное движение.
+    fn gap_exit(
+        &mut self,
+        start: Position,
+        bounds: CityBounds,
+    ) -> Result<Option<Position>, String> {
+        let CellState::Surface(floor) = self.surface_at(start, Level::Nearest)? else {
+            return Ok(None);
+        };
+        if floor.nswe != FLAG_ALL || start[2].saturating_sub(floor.height) <= 160 {
+            return Ok(None);
+        }
+        self.verified_probes.expire();
+        let mut best = None;
+        for axis in 0..2 {
+            let offset = |along: i32, across: i32| {
+                let mut point = start;
+                point[axis] += along * CELL_SIZE;
+                point[1 - axis] += across * CELL_SIZE;
+                point
+            };
+            let mut banks = [offset(-1, 0), offset(1, 0)];
+            let mut supported = true;
+            for bank in &mut banks {
+                let Some(node) = self.node_at(*bank)? else {
+                    supported = false;
+                    break;
+                };
+                if !bounds.contains(*bank) || node.z.abs_diff(start[2]) > 32 {
+                    supported = false;
+                    break;
+                }
+                bank[2] = node.z;
+            }
+            if !supported || banks[0][2].abs_diff(banks[1][2]) > 24 {
+                continue;
+            }
+            // Расширяем только поперечные полосы, без загрузки всего квадрата.
+            for sign in [-1, 1] {
+                let mut bridged = false;
+                for width in [1, 2, 4, 8] {
+                    let a = offset(-1, sign * width);
+                    let b = offset(1, sign * width);
+                    if !bounds.contains(a)
+                        || !bounds.contains(b)
+                        || !self.can_walk(banks[0], a)?
+                        || !self.can_walk(banks[1], b)?
+                    {
+                        break;
+                    }
+                    if self.can_walk(a, b)?
+                        && self.can_walk(b, a)?
+                        && self
+                            .node_at(offset(0, sign * width))?
+                            .is_some_and(|n| n.z.abs_diff(start[2]) <= 32)
+                    {
+                        bridged = true;
+                        break;
+                    }
+                }
+                if !bridged {
+                    supported = false;
+                    break;
+                }
+            }
+            if !supported {
+                continue;
+            }
+            for (sign, bank) in [-1, 1].into_iter().zip(banks) {
+                let mut exit = offset(2 * sign, 0);
+                let ahead = offset(3 * sign, 0);
+                let Some(node) = self.node_at(exit)? else {
+                    continue;
+                };
+                exit[2] = node.z;
+                if !bounds.contains(ahead)
+                    || node.z.abs_diff(start[2]) > 32
+                    || node.z.abs_diff(bank[2]) > 24
+                    || !self.actors_clear(start, exit)
+                    || !self.can_walk(bank, exit)?
+                    || !self.can_walk(exit, bank)?
+                    || !self.can_walk(exit, ahead)?
+                    || self
+                        .node_at(ahead)?
+                        .is_none_or(|n| n.z.abs_diff(start[2]) > 32)
+                {
+                    continue;
+                }
+                let score = (
+                    !self.verified_probes.contains(&(start, exit)),
+                    node.z.abs_diff(start[2]),
+                    exit,
+                );
+                best = Some(best.map_or(score, |old| std::cmp::min(old, score)));
+            }
+        }
+        Ok(best.map(|(_, _, exit)| exit))
+    }
+
+    pub(crate) fn record_probe(&mut self, start: Position, exit: Position, confirmed: bool) {
+        if confirmed {
+            self.verified_probes.insert((start, exit));
+        } else {
+            self.verified_probes.remove(&(start, exit));
+        }
+    }
+
+    // При входе в мир истории ещё нет. Сначала проверяем неглубокий порог.
     pub(crate) fn threshold_start(
         &mut self,
         start: Position,
@@ -482,7 +602,10 @@ impl Navigator {
                 }
             }
         }
-        Ok(best.map(|(_, _, point)| point))
+        if let Some((_, _, point)) = best {
+            return Ok(Some(point));
+        }
+        self.gap_exit(start, bounds)
     }
 
     pub(crate) fn city_route_failure(&mut self, goal: Position) -> Result<&'static str, String> {
@@ -503,55 +626,86 @@ impl Navigator {
         passages::route_cost(from, points) > (direct * 4.0).max(1536.0)
     }
 
-    // В некоторых ячейках NPC стоит у декорации. Подходим по настоящему
-    // полу до края модели, но успех здесь может подтвердить только диалог.
+    // До центра NPC проход может отсутствовать. Движение заканчивается
+    // на проверенном полу со стороны посетителя, дальше нужен ответ NPC.
     pub(crate) fn dialog_approach(
         &mut self,
         from: Position,
         to: Position,
-        radius: u32,
+        retry: bool,
     ) -> Result<Route, String> {
-        let Some(center) = self.node_at(to)? else {
-            return Ok(Route::Unreachable);
-        };
-        if center.z.abs_diff(to[2]) <= MAX_CLIMB as u32 {
+        self.dialog_goal = None;
+        self.approach_guard = None;
+        self.passages.planned.clear();
+        if self.bounds.is_some_and(|bounds| !bounds.contains(to)) {
             return Ok(Route::Unreachable);
         }
+        if !retry && self.dialog_position(from, to)? {
+            self.dialog_goal = Some((to, from));
+            return Ok(Route::Found(Vec::new()));
+        }
+
         let mut candidates = Vec::new();
+        let mut outer = None;
         for (dx, dy) in DIRECTIONS {
-            for steps in 2..=4 {
-                let x = center.geo_x + steps * dx;
-                let y = center.geo_y + steps * dy;
-                let Some(node) = self.node_at([world_x(x), world_y(y), to[2]])? else {
+            for steps in 2..=9 {
+                let x = world_x(geo_x(to[0]) + steps * dx);
+                let y = world_y(geo_y(to[1]) + steps * dy);
+                let Some(node) = self.node_at([x, y, to[2]])? else {
                     continue;
                 };
                 let point = world_position(node);
-                if point[2].abs_diff(to[2]) <= 32
-                    && distance_squared(point, to) <= u128::from(radius).pow(2)
-                    && self
+                let travel = distance_squared(from, point);
+                if (retry && travel < 56 * 56)
+                    || self
                         .returnable
                         .as_ref()
-                        .is_some_and(|map| map.get(&node).is_some_and(|&gap| gap != RETURN_ONLY))
-                    && self.actors_clear(point, point)
-                    && self.clear_to_model_edge(point, to)?
+                        .is_some_and(|map| map.get(&node) == Some(&RETURN_ONLY))
+                    || !self.dialog_position(point, to)?
                 {
-                    candidates.push((distance_squared(from, point), point));
-                    break;
+                    continue;
+                }
+                // Сначала обычная дальность разговора, затем край прилавка.
+                let extended = distance_squared(point, to) > 80 * 80;
+                if extended {
+                    if outer.is_none_or(|(_, previous, _)| travel < previous) {
+                        outer = Some((extended, travel, point));
+                    }
+                } else {
+                    candidates.push((extended, travel, point));
                 }
             }
         }
         candidates.sort_unstable();
-        for (_, point) in candidates.into_iter().take(3) {
-            let route = self.route(from, point, 0)?;
-            if matches!(route, Route::Found(_)) {
-                self.dialog_goal = Some(to);
-                return Ok(route);
-            }
-            if route != Route::Unreachable {
-                return Ok(route);
+        // Внутренние клетки могут быть заперты за стойкой вместе с NPC.
+        // Оставляем одну из трёх проверок для внешней стороны.
+        if let Some(point) = outer {
+            candidates.truncate(2);
+            candidates.push(point);
+        }
+        let mut best = None;
+        let mut failure = Route::Unreachable;
+        for (_, _, point) in candidates.into_iter().take(3) {
+            match self.route_with_passages(from, point, 0, &mut |_| Ok(()))? {
+                Route::Found(points) => {
+                    let cost = passages::route_cost(from, &points);
+                    if best
+                        .as_ref()
+                        .is_none_or(|(previous, _, _)| cost < *previous)
+                    {
+                        best = Some((cost, points, self.passages.planned.clone()));
+                    }
+                }
+                Route::Unreachable => {}
+                error => failure = error,
             }
         }
-        Ok(Route::Unreachable)
+        if let Some((_, points, planned)) = best {
+            self.passages.planned = planned;
+            self.dialog_goal = Some((to, points.last().copied().unwrap_or(from)));
+            return Ok(Route::Found(points));
+        }
+        Ok(failure)
     }
 
     pub(crate) fn can_request_dialog(
@@ -559,26 +713,19 @@ impl Navigator {
         from: Position,
         to: Position,
     ) -> Result<bool, String> {
-        if self.dialog_goal != Some(to) || from[2].abs_diff(to[2]) > 40 {
-            return Ok(false);
-        }
-        self.clear_to_model_edge(from, to)
+        Ok(self.dialog_goal.is_some_and(|(npc, _)| npc == to) && self.dialog_position(from, to)?)
     }
 
-    fn clear_to_model_edge(&mut self, from: Position, to: Position) -> Result<bool, String> {
-        if !self.doors.clear(from, to) {
-            return Ok(false);
-        }
-        // Проверяем путь до внешней зоны взаимодействия в три клетки.
-        let mut edge = from;
-        for (dx, dy) in line_steps(from, to) {
-            if distance_squared(edge, to) <= 48 * 48 {
-                break;
-            }
-            edge[0] += dx * CELL_SIZE;
-            edge[1] += dy * CELL_SIZE;
-        }
-        self.clear_to_target(from, edge)
+    fn dialog_position(&mut self, from: Position, to: Position) -> Result<bool, String> {
+        // 150 — предел пробы, а не доказательство досягаемости через препятствие.
+        Ok(from[2].abs_diff(to[2]) <= 40
+            && distance_squared(from, to) <= 150 * 150
+            && self.bounds.is_none_or(|bounds| bounds.contains(from))
+            && self.doors.clear(from, to)
+            && self.actors_clear(from, from)
+            && self
+                .node_at(from)?
+                .is_some_and(|floor| floor.z.abs_diff(to[2]) <= 40))
     }
 
     pub(crate) fn update_actors(&mut self, positions: impl Iterator<Item = Position>) {
@@ -973,7 +1120,17 @@ impl Navigator {
         let walls = (FLAG_ALL & !to.nswe).count_ones();
         let narrow = gap.map_or(2 * walls, |width| 3 * u32::from(4u8.saturating_sub(width)));
         let stall = if self.difficult_area(to) { 40 } else { 0 };
-        let cost = walls + narrow + slope + stall;
+        let transition = if self.risky_landings.is_empty() || self.ignore_history {
+            0
+        } else if self
+            .risky_landings
+            .contains(&(to, (to.z - from.z).signum()))
+        {
+            320
+        } else {
+            0
+        };
+        let cost = walls + narrow + slope + stall + transition;
         self.corridors.adjust_cost(to, cost)
     }
 
@@ -1374,6 +1531,7 @@ impl Navigator {
         reserve: u32,
     ) -> Result<Option<Position>, String> {
         if reserve < 32
+            || self.precise()
             || self.corridor_point(pivot)
             || self.passage_to(pivot).is_some()
             || self.passage_to(next).is_some()
@@ -1494,6 +1652,7 @@ impl Navigator {
         self.passages.attempted.clear();
         self.ignore_history = false;
         self.previous_failures.expire();
+        self.risky_landings.expire();
         self.recent_stalls.expire();
         self.difficult_areas.expire();
         self.repeated_failures.expire();

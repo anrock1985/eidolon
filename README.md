@@ -2,7 +2,7 @@
 
 **Eidolon — бот для Lineage II Interlude.** Он выбирает ближайшую цель, прокладывает путь и проверяет, подошёл ли персонаж достаточно близко. В журнале можно проследить каждое решение. С игровым клиентом бот взаимодействует через API IG.
 
-[Первый запуск](docs/plans/01-01-ig-packet-interface/standalone-operator.md) · [Результаты испытаний](docs/plans/01-01-ig-packet-interface/evidence.md) · [Архитектура](docs/architecture/README.md) · [Документация](docs/README.md)
+[Первый запуск](docs/plans/01-01-ig-packet-interface/standalone-operator.md) · [Функции бота](docs/features.md) · [Результаты испытаний](docs/plans/01-01-ig-packet-interface/evidence.md) · [Архитектура](docs/architecture/README.md) · [Документация](docs/README.md)
 
 ## Что можно попробовать
 

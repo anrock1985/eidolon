@@ -215,6 +215,16 @@ fn guild_threshold_of_0_2_58() {
     build(Path::new(&client), &path, "17_22", |_| Ok(())).unwrap();
     let mut nav = crate::navigation::Navigator::new(&path);
     nav.database = Some(open(&path).unwrap());
+    // В пунктах 5 и 7 карта возврата города не строится.
+    let mut straight = vec![[-80776, 150616, -3032]];
+    let street_start = [-80776, 150824, -3024];
+    nav.align_corridors(street_start, &mut straight, &mut |_| Ok(()))
+        .unwrap();
+    assert!(straight.len() >= 3, "{straight:?}");
+    assert!(nav
+        .begin_leg(street_start, straight[0], Some(straight[1]))
+        .unwrap());
+    nav.reset_obstacles();
     let position = [-84625, 150218, -3127];
     let back = [-84600, 150257, -3129];
     let login = [-84632, 150216, -3120];
@@ -222,6 +232,23 @@ fn guild_threshold_of_0_2_58() {
         center: [-82000, 151000],
         radius: 4096,
     };
+    let temple = [-80792, 150920, -3040];
+    assert!(!nav.has_start_layer(temple).unwrap());
+    let exit = nav
+        .threshold_start(temple, bounds)
+        .unwrap()
+        .expect("выход с порога храма");
+    assert_eq!(exit, [-80792, 150952, -3032]);
+    nav.record_probe(temple, exit, true);
+    assert!(nav
+        .threshold_start([temple[0], temple[1], -2700], bounds)
+        .unwrap()
+        .is_none());
+    assert!(nav.has_start_layer(exit).unwrap());
+    assert!(exit[2].abs_diff(temple[2]) <= 32);
+    nav.update_actors(std::iter::once(exit));
+    assert_ne!(nav.threshold_start(temple, bounds).unwrap(), Some(exit));
+    nav.update_actors(std::iter::empty());
     assert!(!nav.has_start_layer(login).unwrap());
     let probe = nav.threshold_start(login, bounds).unwrap().unwrap();
     assert!(nav.has_start_layer(probe).unwrap());
@@ -238,6 +265,114 @@ fn guild_threshold_of_0_2_58() {
             },
         )
         .unwrap();
+    use crate::navigation::Route;
+    // Три пропуска no_matching_layer в обходе 0.2.62.
+    let visitor = [-81858, 153867, -3178];
+    let vendors = [
+        [-81857, 153545, -3171],
+        [-81913, 153545, -3171],
+        [-81966, 153547, -3170],
+    ];
+    for vendor in vendors {
+        nav.reset_obstacles();
+        nav.update_actors(vendors.into_iter().filter(|other| *other != vendor));
+        assert_eq!(nav.route(visitor, vendor, 80).unwrap(), Route::Unreachable);
+        let Route::Found(path) = nav.dialog_approach(visitor, vendor, false).unwrap() else {
+            panic!("Нет места для разговора с {vendor:?}");
+        };
+        let stand = *path.last().unwrap();
+        assert!(nav.can_request_dialog(stand, vendor).unwrap(), "{stand:?}");
+        assert!(!nav.can_request_dialog(visitor, vendor).unwrap());
+        assert!(nav.has_passages());
+        let Route::Found(retry) = nav.dialog_approach(stand, vendor, true).unwrap() else {
+            panic!("Нет второй точки для {vendor:?}");
+        };
+        let other = *retry.last().unwrap();
+        assert_ne!(stand, other);
+        assert!(nav.can_request_dialog(other, vendor).unwrap());
+    }
+    nav.update_actors(std::iter::empty());
+    nav.reset_obstacles();
+    let from = [-80721, 150839, -3033];
+    let actual = [-80770, 150868, -3035];
+    let mut through = vec![[-80776, 151064, -3032]];
+    nav.align_corridors([-80776, 150840, -3024], &mut through, &mut |_| Ok(()))
+        .unwrap();
+    assert!(through.len() >= 3, "{through:?}");
+    nav.observe_corridor(through[0], [-80780, 150877, -3035], true, &mut |_| Ok(()))
+        .unwrap();
+    nav.observe_corridor(through[1], [-80780, 150972, -3044], true, &mut |_| Ok(()))
+        .unwrap();
+    nav.reset_obstacles();
+    let mut trace = vec![[-80776, 151064, -3032]];
+    nav.align_corridors([-80776, 150840, -3024], &mut trace, &mut |_| Ok(()))
+        .unwrap();
+    assert_eq!(trace[0], [-80780, 150877, -3035]);
+    assert!(!nav.aligned_for_turn(actual, trace[0]));
+    assert!(nav.within_corridor(from, trace[0], actual).unwrap());
+    assert!(nav.can_enter_corridor(actual, trace[0], trace[1]).unwrap());
+    nav.update_actors(std::iter::once([-80776, 150920, -3040]));
+    assert!(!nav.can_enter_corridor(actual, trace[0], trace[1]).unwrap());
+    nav.update_actors(std::iter::empty());
+    nav.reset_obstacles();
+    // В 0.2.61 разрыв дальше по пути отключал выравнивание на южном входе.
+    let start = [-79854, 151558, -3044];
+    let aren = [-80324, 150762, -3039];
+    let crate::navigation::Route::Found(mut mixed) = nav
+        .route_with_passages(start, aren, 80, &mut |_| Ok(()))
+        .unwrap()
+    else {
+        panic!("нет маршрута к Aren")
+    };
+    let landing = [-80296, 150840, -3024];
+    assert!(nav.has_passages(), "{mixed:?}");
+    nav.align_corridors(start, &mut mixed, &mut |_| Ok(()))
+        .unwrap();
+    assert!(
+        mixed.iter().any(|&point| nav.corridor_point(point)),
+        "{mixed:?}"
+    );
+    assert!(
+        mixed
+            .windows(2)
+            .any(|pair| pair[0] == [-80440, 150840, -3024] && pair[1] == landing),
+        "{mixed:?}"
+    );
+    let lost = [-80797, 150915, -3035];
+    let entry = mixed
+        .iter()
+        .position(|&point| nav.corridor_point(point))
+        .unwrap();
+    assert!(nav
+        .begin_leg(mixed[entry - 1], mixed[entry], Some(mixed[entry + 1]))
+        .unwrap());
+    assert!(nav
+        .turn_extension(mixed[entry - 1], mixed[entry], mixed[entry + 1], None, 128)
+        .unwrap()
+        .is_none());
+    assert!(nav
+        .begin_leg(mixed[entry], mixed[entry + 1], Some(mixed[entry + 2]))
+        .unwrap());
+    assert!(!nav.aligned_for_turn(
+        [mixed[entry][0] + 12, mixed[entry][1], mixed[entry][2]],
+        mixed[entry]
+    ));
+    assert!(nav.aligned_for_turn(mixed[entry], mixed[entry]));
+    let temple_back = [-80802, 150940, -3044];
+    assert!(!nav.has_start_layer(lost).unwrap());
+    assert!(nav.can_reverse_gap(lost, temple_back).unwrap());
+    assert!(!nav.can_reverse_gap(lost, [-80772, 150957, -3044]).unwrap());
+    nav.update_actors(std::iter::once(temple_back));
+    assert!(!nav.can_reverse_gap(lost, temple_back).unwrap());
+    nav.update_actors(std::iter::empty());
+    let east = nav
+        .local_choice(
+            [-79614, 150681, -3041],
+            &[(1, [-79557, 150982, -3043]), (2, [-79256, 150676, -3043])],
+        )
+        .unwrap();
+    assert_eq!(east.unwrap().id, 1);
+    nav.reset_obstacles();
     // В храме NPC за стеной ближе по прямой, но для него надо выйти наружу.
     let inside = [-80514, 150341, -3044];
     let street = [-80430, 150694, -3040];
@@ -267,6 +402,9 @@ fn guild_threshold_of_0_2_58() {
         trace.push(line.to_owned());
         Ok(())
     };
+    assert_eq!(nav.realign(entrance, &path).unwrap().unwrap(), path);
+    nav.observe_corridor(path[0], path[0], true, &mut log)
+        .unwrap();
     nav.observe_corridor(path[1], path[1], true, &mut log)
         .unwrap();
     nav.reset_obstacles();
@@ -274,7 +412,8 @@ fn guild_threshold_of_0_2_58() {
     nav.align_corridors(path[1], &mut reverse, &mut log)
         .unwrap();
     assert!(
-        trace.iter().any(|line| line.contains("known=true")),
+        trace.iter().any(|line| line.contains("known=true"))
+            && trace.iter().any(|line| line.contains("reused=true")),
         "{trace:?}"
     );
     let mut regular = vec![
@@ -303,7 +442,9 @@ fn guild_threshold_of_0_2_58() {
     })
     .unwrap();
     assert!(
-        log.iter().any(|line| line.contains("penalized=true")),
+        log.iter()
+            .any(|line| line.contains("route_corridor_group candidates=2"))
+            && retry[0][0] == -80824,
         "{retry:?} {log:?}"
     );
     assert_ne!(retry[0], [-80744, 150760, -3024]);
@@ -318,7 +459,7 @@ fn guild_threshold_of_0_2_58() {
     nav.align_corridors(detour_start, &mut detour, &mut |_| Ok(()))
         .unwrap();
     assert!(detour.iter().any(|point| point[0] == -80824), "{detour:?}");
-    nav.update_actors(std::iter::once([-80776, 150744, -3024]));
+    nav.update_actors([[-80776, 150744, -3024], [-80824, 150744, -3024]].into_iter());
     let mut occupied = vec![path[0], path[1]];
     let mut events = Vec::new();
     nav.align_corridors(entrance, &mut occupied, &mut |event| {
@@ -385,6 +526,24 @@ fn guild_threshold_of_0_2_58() {
     ));
     nav.update_actors(std::iter::once(back));
     assert!(!nav.can_retrace_threshold(position, back).unwrap());
+    nav.update_actors(std::iter::empty());
+    nav.reset_obstacles();
+    let wall = [-81080, 149032, -3032];
+    let stopped = [-81102, 149049, -3099];
+    assert!(nav.failed_transition(stopped, wall).unwrap().is_some());
+    assert!(nav.failed_transition(stopped, wall).unwrap().is_some());
+    let crate::navigation::Route::Found(detour) = nav
+        .route_with_passages(
+            [-81201, 149015, -3104],
+            [-80664, 149256, -3032],
+            crate::navigation::SECTOR_RADIUS,
+            &mut |_| Ok(()),
+        )
+        .unwrap()
+    else {
+        panic!("нет обхода стены")
+    };
+    assert!(!detour.contains(&wall), "{detour:?}");
     drop(nav);
     fs::remove_dir_all(&root).unwrap();
 }

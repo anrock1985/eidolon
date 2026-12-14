@@ -6,7 +6,12 @@ const VERSION: u16 = 2;
 const ABI: u16 = 1;
 pub(super) const AGENT_CAP_DOORS: u32 = 0x0400;
 pub(super) const DOOR_EVENT: u16 = 0x0058;
-const CLIENT_FLAG_DOOR_EVENTS: u32 = 1;
+pub(super) const CLIENT_FLAG_DOOR_EVENTS: u32 = 1;
+pub(super) const REVISION_FLAGS: u32 = CLIENT_FLAG_DOOR_EVENTS | 2;
+pub(super) fn supports_revision(caps: u32) -> bool {
+    const REQUIRED: u32 = AGENT_CAP_DOORS | 0x0800;
+    caps & REQUIRED == REQUIRED
+}
 const HELLO: u16 = 0x0001;
 const HELLO_ACK: u16 = 0x0002;
 pub(super) const ERROR: u16 = 0x000f;
@@ -61,18 +66,16 @@ pub(super) fn write_frame(
 
 pub(super) fn handshake(
     stream: &mut (impl Read + Write),
-    doors: bool,
+    flags: u32,
     mut record: impl FnMut(&str) -> Result<(), String>,
 ) -> Result<HelloAck, String> {
     record(&format!(
-        "event=hello_started seq=1 protocol={VERSION} abi={ABI}"
+        "event=hello_started seq=1 protocol={VERSION} abi={ABI} client_flags={flags}"
     ))?;
     let mut payload = [0; 8];
     payload[0..2].copy_from_slice(&VERSION.to_le_bytes());
     payload[2..4].copy_from_slice(&ABI.to_le_bytes());
-    if doors {
-        payload[4..].copy_from_slice(&CLIENT_FLAG_DOOR_EVENTS.to_le_bytes());
-    }
+    payload[4..].copy_from_slice(&flags.to_le_bytes());
     write_frame(stream, HELLO, HELLO_SEQ, &payload)?;
     record("event=hello_sent seq=1")?;
 
@@ -85,7 +88,7 @@ pub(super) fn handshake(
                 return Err(format!("ERR-IG-022: агент отклонил Hello, status={status}"));
             }
             (SESSION_EVENT, 0) => {}
-            (DOOR_EVENT, _) if doors => {}
+            (DOOR_EVENT, _) if flags & CLIENT_FLAG_DOOR_EVENTS != 0 => {}
             _ => return Err(INVALID_FRAME.into()),
         }
     };
@@ -99,6 +102,13 @@ pub(super) fn handshake(
 pub(super) fn read_frame(stream: &mut impl Read) -> Result<(u16, u32, Vec<u8>), String> {
     let mut header = [0; HEADER_SIZE];
     read_exact(stream, &mut header)?;
+    let (kind, seq, len) = parse_header(&header)?;
+    let mut payload = vec![0; len];
+    read_exact(stream, &mut payload)?;
+    Ok((kind, seq, payload))
+}
+
+pub(super) fn parse_header(header: &[u8; HEADER_SIZE]) -> Result<(u16, u32, usize), String> {
     let mut fields = header.as_slice();
     let magic = u16::from_le_bytes(take(&mut fields)?);
     let version = u16::from_le_bytes(take(&mut fields)?);
@@ -112,9 +122,7 @@ pub(super) fn read_frame(stream: &mut impl Read) -> Result<(u16, u32, Vec<u8>), 
     if len > MAX_PAYLOAD {
         return Err(INVALID_FRAME.into());
     }
-    let mut payload = vec![0; len];
-    read_exact(stream, &mut payload)?;
-    Ok((kind, seq, payload))
+    Ok((kind, seq, len))
 }
 
 pub(super) fn error_status(mut fields: &[u8]) -> Result<u32, &'static str> {
@@ -427,7 +435,7 @@ mod tests {
     use std::time::Duration;
 
     fn hello(stream: &mut (impl Read + Write)) -> Result<HelloAck, String> {
-        handshake(stream, false, |_| Ok(()))
+        handshake(stream, 0, |_| Ok(()))
     }
 
     fn launch_and_login(
@@ -435,7 +443,7 @@ mod tests {
         payload: Vec<u8>,
         mut record: impl FnMut(&str) -> Result<(), String>,
     ) -> Result<(HelloAck, Session), String> {
-        let agent = handshake(stream, false, &mut record)?;
+        let agent = handshake(stream, 0, &mut record)?;
         super::launch_and_login(stream, agent, payload, true, record)
     }
 
@@ -510,6 +518,21 @@ mod tests {
     }
 
     #[test]
+    fn documented_v2_hello_and_negotiated_door_flags() {
+        let reply = frame(2, 1, b"\x02\0\x01\0\x07\x000.1.232\xff\x01\0\0\x02\0");
+        let mut stream = FragmentedStream::new(reply);
+        assert_eq!(hello(&mut stream).unwrap().version, "0.1.232");
+        assert_eq!(stream.outgoing, frame(1, 1, &[2, 0, 1, 0, 0, 0, 0, 0]));
+        for caps in [0x3ff, 0x7ff, 0xbff] {
+            assert!(!super::supports_revision(caps));
+        }
+        assert!(super::supports_revision(0xfff));
+        let mut stream = FragmentedStream::new(ack(1, 0xfff, 1));
+        handshake(&mut stream, super::REVISION_FLAGS, |_| Ok(())).unwrap();
+        assert_eq!(stream.outgoing, frame(1, 1, &[2, 0, 1, 0, 3, 0, 0, 0]));
+    }
+
+    #[test]
     fn door_subscription_precedes_early_events() {
         let mut input = ack(1, 0x7ff, 1);
         input.extend(frame(0x58, 0, &[0; 21]));
@@ -517,7 +540,7 @@ mod tests {
         input.extend(frame(0x58, 2, &[0; 21]));
         input.extend(phase(7, 3));
         let mut stream = FragmentedStream::new(input);
-        let agent = handshake(&mut stream, true, |_| Ok(())).unwrap();
+        let agent = handshake(&mut stream, 1, |_| Ok(())).unwrap();
         assert_eq!(stream.outgoing, frame(1, 1, &[2, 0, 1, 0, 1, 0, 0, 0]));
         super::launch_and_login(&mut stream, agent, Vec::new(), true, |_| Ok(())).unwrap();
     }
@@ -575,7 +598,7 @@ mod tests {
         assert_eq!(
             log,
             [
-                "event=hello_started seq=1 protocol=2 abi=1",
+                "event=hello_started seq=1 protocol=2 abi=1 client_flags=0",
                 "event=hello_sent seq=1",
             ]
         );
@@ -634,6 +657,11 @@ mod tests {
         world.extend(50i32.to_le_bytes());
         world.extend([0; 8 + 28 + 4 + 2 + 2]);
         input.extend(frame(0x53, 4, &world));
+        let extended = [world.clone(), 17u32.to_le_bytes().to_vec()].concat();
+        let decode = super::super::live_state::decode_world;
+        assert_eq!(decode(&extended, 7, true).unwrap().doors_revision, Some(17));
+        assert!(decode(&extended, 7, false).is_err());
+        assert!(decode(&world, 7, true).is_err());
         input.extend(frame(
             0x55,
             5,
@@ -646,7 +674,7 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        verify_in_game(&mut stream, &session, 1, "hero", |event| {
+        verify_in_game(&mut stream, &session, 1, "hero", false, |event| {
             log.push(event.to_owned());
             Ok(())
         })
@@ -676,7 +704,7 @@ mod tests {
         let input = frame(0x51, 3, b"\x01\0\x07\0\0\0\x2a\0\0\0\x03\x02\0\0\0\0\0\0\0");
         let mut stream = FragmentedStream::new(input);
         let session = Session { id: 7, pid: 42 };
-        let error = verify_in_game(&mut stream, &session, 1, "Pawn", |_| Ok(()))
+        let error = verify_in_game(&mut stream, &session, 1, "Pawn", false, |_| Ok(()))
             .err()
             .unwrap();
         assert!(error.contains("ожидался сервер 1, получен 2"));
@@ -689,7 +717,7 @@ mod tests {
         input.extend(frame(0x53, 4, &approach_snapshot("Other", 1, 0, 0)));
         let mut stream = FragmentedStream::new(input);
         let session = Session { id: 7, pid: 42 };
-        let error = verify_in_game(&mut stream, &session, 1, "Pawn", |_| Ok(()))
+        let error = verify_in_game(&mut stream, &session, 1, "Pawn", false, |_| Ok(()))
             .err()
             .unwrap();
         assert!(error.contains("не подтвердил вход персонажем Pawn"));
@@ -1419,7 +1447,7 @@ mod tests {
         assert_eq!(
             log,
             [
-                "event=hello_started seq=1 protocol=2 abi=1",
+                "event=hello_started seq=1 protocol=2 abi=1 client_flags=0",
                 "event=hello_sent seq=1",
                 "event=hello_ack seq=1 agent_version=\"0.1.230\" capabilities=0x000001ff active_sessions=2",
                 "event=launch_requested seq=2",
@@ -1506,7 +1534,7 @@ mod tests {
         let mut input = ack(1, 0x1ff, 1);
         input.extend(launch_ack());
         let mut stream = FragmentedStream::new(input);
-        let agent = handshake(&mut stream, false, |_| Ok(())).unwrap();
+        let agent = handshake(&mut stream, 0, |_| Ok(())).unwrap();
         let request =
             launch_payload("l2.exe", Backend::EnginePacket, 1, "not used", None, "logs").unwrap();
 

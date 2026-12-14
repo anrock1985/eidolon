@@ -1,9 +1,22 @@
+use super::channel::{self, Frame, Metrics};
 use super::{live_actions, live_state, protocol, ActionPlan};
 use crate::run_log::RunLog;
 use std::fs::{File, OpenOptions};
+use std::io::{self, BufReader, Read, Write};
+use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::sync::Mutex;
 use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::{Duration, Instant};
+use windows_sys::Win32::{
+    Foundation::{ERROR_IO_PENDING, WAIT_OBJECT_0},
+    Storage::FileSystem::{ReadFile, WriteFile, FILE_FLAG_OVERLAPPED},
+    System::{
+        Threading::{CreateEventW, SetEvent, WaitForMultipleObjects, INFINITE},
+        IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED},
+    },
+};
 
 pub(super) struct WorldCheck {
     pub directory: std::path::PathBuf,
@@ -22,20 +35,42 @@ pub(super) fn login(
         world_check.as_ref().and_then(|check| check.actions),
         Some(ActionPlan::ApproachOnMap(_) | ActionPlan::CityTour | ActionPlan::RouteAndChat { .. })
     );
-    let (mut stream, agent) = connect_and_handshake(pipe, mapped, &log)?;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let open = |flags| {
+        let stop =
+            Arc::new(Stop::new().map_err(|e| format!("ERR-IG-023: событие остановки IG: {e}"))?);
+        let guard = CancelOnDrop(stop.clone());
+        let (stream, agent) = connect_and_handshake(pipe, flags, &log, stop, deadline)?;
+        Ok::<_, String>((guard, stream, agent))
+    };
+    // Флаги закреплены за соединением. До согласования формата игру не запускаем.
+    let first = open(if mapped {
+        protocol::CLIENT_FLAG_DOOR_EVENTS
+    } else {
+        0
+    })?;
+    let extended = mapped
+        && protocol::supports_revision(first.2.capabilities)
+        && std::env::var("EIDOLON_LEGACY_DOORS").as_deref() != Ok("1");
+    let (_guard, mut stream, agent) = if extended {
+        drop(first);
+        let next = open(protocol::REVISION_FLAGS)?;
+        if !protocol::supports_revision(next.2.capabilities) {
+            return Err("ERR-IG-023: сервис IG изменил возможности при согласовании дверей".into());
+        }
+        next
+    } else {
+        first
+    };
     let doors = mapped && agent.capabilities & protocol::AGENT_CAP_DOORS != 0;
     let worker_log = Arc::clone(&log);
     let automatic = world_check.is_some();
     let actions = world_check.as_ref().and_then(|check| check.actions);
-    if matches!(
-        actions,
-        Some(ActionPlan::RouteAndChat { .. } | ActionPlan::CityTour)
-    ) && agent.capabilities & live_actions::CLIENT_MOVEMENT_CAPABILITY == 0
-    {
+    if mapped && agent.capabilities & live_actions::CLIENT_MOVEMENT_CAPABILITY == 0 {
         return Err("ERR-IG-032: сервис IG не поддерживает AGENT_CAP_CLIENT_MOVEMENT".into());
     }
     let (result_sender, result_receiver) = mpsc::channel();
-    // Канал блокирующий. Дедлайн сохраняется даже при остановке ответов после LaunchClient.
+    // При выходе по дедлайну отменяем обе операции канала.
     thread::Builder::new()
         .spawn(move || {
             let result =
@@ -50,6 +85,7 @@ pub(super) fn login(
                                 &session,
                                 check.server_id,
                                 &check.character,
+                                extended,
                                 |event| worker_log.record(event),
                             )
                             .map(|mut snapshot| {
@@ -104,9 +140,7 @@ pub(super) fn login(
             ),
             ActionPlan::ApproachOnMap(_) => (
                 "Eidolon ищет ближайшего доступного NPC и проверяет диалог или подход.",
-                live_actions::ACTION_TIMEOUT
-                    + live_actions::NAVIGATION_TIMEOUT
-                    + live_actions::DIALOG_WAIT,
+                live_actions::visit_timeout(),
                 "approach=confirmed",
             ),
             ActionPlan::RouteAndChat { settle, .. } => (
@@ -179,6 +213,7 @@ pub(super) fn login(
                         unreachable!("режим записи обработан до игрового сценария")
                     }
                 };
+                drop(stream);
                 let _ = result_sender.send(result);
             })
             .map_err(|error| format!("ERR-IG-023: не удалось начать игровой сценарий: {error}"))?;
@@ -192,9 +227,11 @@ pub(super) fn login(
 
 fn connect_and_handshake(
     pipe: &str,
-    mapped: bool,
+    flags: u32,
     log: &Arc<RunLog>,
-) -> Result<(File, protocol::HelloAck), String> {
+    stop: Arc<Stop>,
+    deadline: Instant,
+) -> Result<(Pipe, protocol::HelloAck), String> {
     let pipe = pipe.to_owned();
     let (result_sender, result_receiver) = mpsc::channel();
     log.record(format_args!("event=connect_started pipe={pipe:?}"))?;
@@ -202,11 +239,11 @@ fn connect_and_handshake(
     thread::Builder::new()
         .spawn(move || {
             let result = connect(&pipe)
+                .and_then(|file| Pipe::new(file, stop, log.clone()))
                 .map_err(|error| format!("ERR-IG-023: не удалось открыть канал агента: {error}"))
                 .and_then(|mut stream| {
                     log.record("event=connected")?;
-                    let agent =
-                        protocol::handshake(&mut stream, mapped, |event| log.record(event))?;
+                    let agent = protocol::handshake(&mut stream, flags, |event| log.record(event))?;
                     // После дедлайна получателя нет. Поток не отправляет LaunchClient сам.
                     Ok((stream, agent))
                 });
@@ -215,7 +252,7 @@ fn connect_and_handshake(
         .map_err(|error| format!("ERR-IG-023: не удалось начать рукопожатие: {error}"))?;
 
     result_receiver
-        .recv_timeout(Duration::from_secs(15))
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
         .map_err(|error| match error {
             mpsc::RecvTimeoutError::Timeout => {
                 "ERR-IG-033: сервис IG не подтвердил Hello за 15 с; запуск игры не запрашивался"
@@ -227,7 +264,12 @@ fn connect_and_handshake(
 fn connect(pipe: &str) -> std::io::Result<File> {
     let start = Instant::now();
     loop {
-        match OpenOptions::new().read(true).write(true).open(pipe) {
+        match OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(FILE_FLAG_OVERLAPPED)
+            .open(pipe)
+        {
             // Агент из комплекта может ещё создавать канал или обслуживать другое подключение.
             Err(error)
                 if matches!(error.raw_os_error(), Some(2 | 231))
@@ -237,5 +279,209 @@ fn connect(pipe: &str) -> std::io::Result<File> {
             }
             result => return result,
         }
+    }
+}
+
+fn event() -> io::Result<OwnedHandle> {
+    // Новый дескриптор принадлежит ровно одному OwnedHandle.
+    let handle = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
+    if handle.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
+}
+
+struct Stop {
+    signal: OwnedHandle,
+    stopped: Mutex<bool>,
+}
+impl Stop {
+    fn new() -> io::Result<Self> {
+        Ok(Self {
+            signal: event()?,
+            stopped: Mutex::new(false),
+        })
+    }
+    fn cancel(&self) {
+        let mut stopped = self.stopped.lock().unwrap_or_else(|e| e.into_inner());
+        *stopped = true;
+        unsafe {
+            SetEvent(self.signal.as_raw_handle());
+        }
+    }
+    fn check(&self) -> io::Result<std::sync::MutexGuard<'_, bool>> {
+        let guard = self.stopped.lock().unwrap_or_else(|e| e.into_inner());
+        if *guard {
+            return Err(io::Error::other("канал IG остановлен"));
+        }
+        Ok(guard)
+    }
+}
+struct CancelOnDrop(Arc<Stop>);
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
+struct Endpoint {
+    file: Arc<File>,
+    stop: Arc<Stop>,
+    ready: OwnedHandle,
+}
+
+impl Endpoint {
+    fn transfer(&self, issue: impl FnOnce(*mut OVERLAPPED) -> i32) -> io::Result<usize> {
+        let file = self.file.as_raw_handle();
+        let mut op = OVERLAPPED {
+            hEvent: self.ready.as_raw_handle(),
+            ..Default::default()
+        };
+        // Отмена и начало операции синхронизированы. Ожидание не держит блокировку.
+        let guard = self.stop.check()?;
+        let started = issue(&mut op);
+        let pending = started == 0;
+        if pending {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() != Some(ERROR_IO_PENDING as i32) {
+                return Err(error);
+            }
+        }
+        drop(guard);
+        let mut count = 0;
+        // События живут до завершения операции. Даже после CancelIoEx нельзя
+        // освобождать буфер и OVERLAPPED до получения результата.
+        unsafe {
+            if pending {
+                let handles = [self.stop.signal.as_raw_handle(), op.hEvent];
+                if WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) != WAIT_OBJECT_0 + 1 {
+                    CancelIoEx(file, &op);
+                    GetOverlappedResult(file, &op, &mut count, 1);
+                    return Err(io::Error::other("операция IG отменена"));
+                }
+            }
+            if GetOverlappedResult(file, &op, &mut count, 1) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        Ok(count as usize)
+    }
+}
+impl Read for Endpoint {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.transfer(|op| unsafe {
+            ReadFile(
+                self.file.as_raw_handle(),
+                buf.as_mut_ptr(),
+                buf.len() as u32,
+                std::ptr::null_mut(),
+                op,
+            )
+        })
+    }
+}
+struct Pipe {
+    writer: Endpoint,
+    reader: Option<thread::JoinHandle<()>>,
+    queue: mpsc::Receiver<io::Result<Frame>>,
+    current: io::Cursor<Vec<u8>>,
+    metrics: Metrics,
+    log: Arc<RunLog>,
+}
+impl Pipe {
+    fn new(file: File, stop: Arc<Stop>, log: Arc<RunLog>) -> io::Result<Self> {
+        let file = Arc::new(file);
+        let input = Endpoint {
+            file: file.clone(),
+            stop: stop.clone(),
+            ready: event()?,
+        };
+        let writer = Endpoint {
+            file,
+            stop: stop.clone(),
+            ready: event()?,
+        };
+        let (tx, queue) = channel::queue();
+        let logger = log.clone();
+        let reader = thread::Builder::new()
+            .name("ig-reader".into())
+            .spawn(move || {
+                if channel::pump(BufReader::with_capacity(32768, input), tx).is_err() {
+                    stop.cancel();
+                    let _ = logger.record("event=ig_queue_overflow");
+                }
+            })?;
+        Ok(Self {
+            writer,
+            reader: Some(reader),
+            queue,
+            current: io::Cursor::default(),
+            metrics: Metrics::default(),
+            log,
+        })
+    }
+}
+impl Read for Pipe {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        if self.current.position() as usize == self.current.get_ref().len() {
+            let frame = self
+                .queue
+                .recv()
+                .map_err(|_| io::Error::other("читатель IG остановлен"))??;
+            drop(self.writer.stop.check()?);
+            self.metrics.received(&frame);
+            self.current = frame.bytes;
+        }
+        self.current.read(buf)
+    }
+}
+impl Write for Pipe {
+    fn write(&mut self, mut buf: &[u8]) -> io::Result<usize> {
+        let len = buf.len();
+        if len == 0 {
+            return Ok(0);
+        }
+        if len < 16 {
+            return Err(io::Error::other("неполный заголовок IG"));
+        }
+        if self
+            .reader
+            .as_ref()
+            .is_none_or(|reader| reader.is_finished())
+        {
+            return Err(io::Error::other("читатель IG остановлен"));
+        }
+        self.metrics.request(buf);
+        while !buf.is_empty() {
+            let n = self.writer.transfer(|op| unsafe {
+                WriteFile(
+                    self.writer.file.as_raw_handle(),
+                    buf.as_ptr(),
+                    buf.len() as u32,
+                    std::ptr::null_mut(),
+                    op,
+                )
+            })?;
+            if n == 0 {
+                return Err(io::ErrorKind::WriteZero.into());
+            }
+            buf = &buf[n..];
+        }
+        Ok(len)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+impl Drop for Pipe {
+    fn drop(&mut self) {
+        self.writer.stop.cancel();
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
+        let _ = self.log.record(self.metrics.summary());
     }
 }

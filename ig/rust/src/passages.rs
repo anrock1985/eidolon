@@ -778,6 +778,15 @@ impl Navigator {
         Ok(())
     }
 
+    pub(crate) fn crosses_door(&self, from: Position, to: Position) -> bool {
+        let crosses = |a, b| self.doors.crossing(a, b, false).is_some();
+        crosses(from, to)
+            || self.passage_to(to).is_some_and(|link| {
+                let center = self.passages.center(link);
+                crosses(link.start, link.end) || crosses(center.start, center.end)
+            })
+    }
+
     // Проверяем только оставшуюся часть пути. У бокового прохода закрытая
     // центральная створка запрещает и смещённую траекторию той же полосы.
     pub(crate) fn blocking_door(&self, mut from: Position, points: &[Position]) -> Option<u32> {

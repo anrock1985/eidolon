@@ -79,6 +79,7 @@ pub(super) struct Survey {
     reports: std::collections::VecDeque<(Position, Instant)>,
     deferred: Option<Position>,
     selection: Option<String>,
+    pub(super) last_recovery: Option<Position>,
 }
 
 // Сохраняем направление между целями. Иначе потеряем разворот в момент
@@ -161,7 +162,7 @@ impl Motion {
 }
 
 impl Survey {
-    fn threshold_return(
+    pub(super) fn threshold_return(
         &self,
         position: Position,
         nav: &mut Navigator,
@@ -169,8 +170,20 @@ impl Survey {
         let Some(&(last, time)) = self.reports.back() else {
             return Ok(None);
         };
-        if last != position || time.elapsed() > super::LEG_STALL {
+        if last != position
+            || time.elapsed() > super::LEG_STALL
+            || self
+                .last_recovery
+                .is_some_and(|old| distance_squared(old, position) <= 96 * 96)
+        {
             return Ok(None);
+        }
+        if let Some(&(back, seen)) = self.reports.iter().rev().nth(1) {
+            if time.saturating_duration_since(seen) <= super::LEG_STALL
+                && nav.can_reverse_gap(position, back)?
+            {
+                return Ok(Some(back));
+            }
         }
         for &(point, seen) in self.reports.iter().rev().skip(1) {
             if seen.elapsed() > Duration::from_secs(8) || position[2].abs_diff(point[2]) > 16 {
@@ -180,7 +193,7 @@ impl Survey {
                 return Ok(Some(point));
             }
         }
-        Ok(None)
+        nav.threshold_start(position, self.bounds)
     }
 
     pub(super) fn retreat_point(
@@ -205,11 +218,12 @@ impl Survey {
         record: &mut impl FnMut(&str) -> Result<(), String>,
     ) -> Result<(), String> {
         // Открыться мог другой вход в ту же комнату. Доступность проверит новый поиск.
-        if let Some(door) = nav.doors.reopened {
+        if nav.doors.expired || nav.doors.reopened.is_some() {
+            let door = nav.doors.reopened.unwrap_or_default();
             self.refresh_area = true;
             for (id, previous) in self.inaccessible.drain() {
                 self.attempts.remove(&id);
-                record(&format!("event=target_access_restored id={id} door_id={door} previous_blocker={previous} recheck=required"))?;
+                record(&format!("event=target_access_recheck id={id} door_id={door} previous_blocker={previous} recheck=required"))?;
             }
         }
         Ok(())
@@ -233,6 +247,7 @@ impl Survey {
             reports: std::collections::VecDeque::with_capacity(12),
             deferred: None,
             selection: None,
+            last_recovery: None,
         }
     }
 
@@ -413,10 +428,12 @@ fn walk_to(
             before: world.revision,
             approach: None,
             dialog: None,
+            linked: None,
         };
         record(&format!(
             "event=city_focus_requested id={id} previous={selected} desired={desired}"
         ))?;
+        let issued = Instant::now();
         if desired == 0 {
             run.command(stream, 7, &[], &mut evidence)?;
         } else {
@@ -429,7 +446,7 @@ fn walk_to(
             let snapshot = run.snapshot(stream, &mut evidence)?;
             if snapshot.target_id == desired
                 || started.elapsed() >= POLL_INTERVAL
-                || matches!(evidence, Evidence::Selection {dialog: Some(revision), ..} if snapshot.revision >= revision)
+                || evidence.confirmed_dialog(&snapshot).is_some()
             {
                 break snapshot;
             }
@@ -459,10 +476,14 @@ fn walk_to(
                 && !current.attackable
                 && desired == id
                 && (selected == 0 || selected == id)
-                && matches!(evidence, Evidence::Selection {dialog: Some(revision), ..} if snapshot.revision >= revision)
             {
-                record(&format!("event=city_focus_dialog id={id}"))?;
-                return Ok(true);
+                if let Some((revision, correlation)) = evidence.confirmed_dialog(&snapshot) {
+                    run.steering
+                        .dialogs
+                        .push(issued.elapsed().as_micros() as u64);
+                    record(&format!("event=city_focus_dialog id={id} revision={revision} correlation={correlation}"))?;
+                    return Ok(true);
+                }
             }
             if current.position != target.position {
                 record(&format!(
@@ -481,6 +502,9 @@ fn walk_to(
         "event=city_focus id={id} desired={desired} selected={selected} confirmed={}",
         desired == selected
     ))?;
+    if run.dialog_only() && candidate.preview.as_ref().is_some_and(Vec::is_empty) {
+        return Ok(false);
+    }
     if run.city.as_ref().unwrap().initial_exit.is_none()
         && candidate.preview.is_none()
         && distance_squared(origin, candidate.actor.position) <= u128::from(radius).pow(2)
@@ -627,10 +651,37 @@ pub(in crate::ig_api) fn tour(
     release: Option<PathBuf>,
     mut record: impl FnMut(&str) -> Result<(), String>,
 ) -> Result<&'static str, String> {
-    let mut start = initial.own.position;
+    let start = initial.own.position;
     let mut survey = Survey::new(GLUDIN, Vec::new());
     survey.observe(&initial);
     let mut run = ActionRun::new(session, initial, release, &mut record)?;
+    let result = visit_city(&mut run, stream, start, survey, &mut record);
+    if result.is_err() {
+        run.steering.log_latency(&mut record)?;
+        navigation_stats(&run, &mut record)?;
+    }
+    result
+}
+
+fn navigation_stats(
+    run: &ActionRun,
+    record: &mut impl FnMut(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    let stats = &run.steering;
+    let hits = run.navigator.as_ref().map_or(0, |nav| nav.cache_hits);
+    record(&format!(
+        "event=city_navigation_stats searches={} search_us={} previews={} cache_hits={hits} repairs={} turns={} corrections_kept={} recoveries={}",
+        stats.searches, stats.search_us, stats.reused, stats.repairs, stats.turns, stats.corrections_kept, stats.recoveries
+    ))
+}
+
+fn visit_city(
+    run: &mut ActionRun,
+    stream: &mut (impl Read + Write),
+    mut start: Position,
+    mut survey: Survey,
+    mut record: impl FnMut(&str) -> Result<(), String>,
+) -> Result<&'static str, String> {
     run.sync_doors(stream, &mut Evidence::Idle, &mut record)?;
     let navigator = run
         .navigator
@@ -646,14 +697,18 @@ pub(in crate::ig_api) fn tour(
             record(&format!(
                 "event=city_start_layer_missing position={start:?}"
             ))?;
-            let back = navigator
-                .threshold_start(start, GLUDIN)?
-                .ok_or("ERR-IG-034: нет стартового слоя города и безопасного выхода с порога")?;
+            record(&format!("event=geo_anomaly_detected position={start:?}"))?;
+            let back = navigator.threshold_start(start, GLUDIN)?.ok_or_else(|| {
+                "ERR-IG-034: нет стартового слоя города и безопасного выхода с порога".to_string()
+            })?;
+            record(&format!(
+                "event=geo_anomaly_classified kind=bounded_gap destination={back:?}"
+            ))?;
             record(&format!(
                 "event=city_start_probe origin={start:?} destination={back:?}"
             ))?;
             run.city = Some(survey);
-            start = run.walk_back(stream, start, back, 16, &mut record)?;
+            start = run.probe_floor(stream, start, back, &mut record)?;
             survey = run.city.take().unwrap();
             record(&format!("event=city_start_confirmed position={start:?}"))?;
         }
@@ -664,7 +719,7 @@ pub(in crate::ig_api) fn tour(
         .unwrap()
         .city_sectors(start, GLUDIN)?;
     run.city = Some(survey);
-    let outside = leave_initial_room(&mut run, stream, start, &mut record)?;
+    let outside = leave_initial_room(run, stream, start, &mut record)?;
     let total = run.city.as_ref().unwrap().sectors.len();
     if total == 0 {
         return Err("ERR-IG-035: нет доступных районов города".into());
@@ -675,7 +730,6 @@ pub(in crate::ig_api) fn tour(
     ))?;
     let mut idle = false;
     let mut stalled_at = None;
-    let mut last_recovery = None;
     loop {
         run.deadline = Instant::now() + ACTION_TIMEOUT;
         let world = run.snapshot(stream, &mut Evidence::Idle)?;
@@ -690,22 +744,9 @@ pub(in crate::ig_api) fn tour(
         // При потере стартового слоя Unreachable ничего не говорит о цели.
         // До восстановления не извлекаем из очереди ни район, ни персонажа.
         if run.route_position.is_some() && !navigator.has_start_layer(position)? {
-            record(&format!("event=city_origin_lost position={position:?}"))?;
             navigator.update_actors(super::obstacles(&world, 0));
-            if last_recovery.is_none_or(|old| distance_squared(old, position) > 96 * 96) {
-                if let Some(back) = survey.threshold_return(position, navigator)? {
-                    record(&format!(
-                        "event=city_threshold_return origin={position:?} back={back:?}"
-                    ))?;
-                    last_recovery = Some(position);
-                    let actual = run.walk_back(stream, position, back, 16, &mut record)?;
-                    if run.navigator.as_mut().unwrap().has_start_layer(actual)? {
-                        record(&format!("event=city_origin_restored position={actual:?}"))?;
-                        continue;
-                    }
-                }
-            }
-            return Err(format!("ERR-IG-036: у порога нет подтверждённого стартового слоя в {position:?}, обход остановлен"));
+            run.recover_threshold(stream, position, &mut record)?;
+            continue;
         }
         if survey.refresh_area && navigator.on_city_floor(position)? {
             let started = Instant::now();
@@ -756,6 +797,8 @@ pub(in crate::ig_api) fn tour(
         let navigator = run.navigator.as_mut().unwrap();
         let started = Instant::now();
         let mut route = navigator.route_with_passages(position, point, radius, &mut record)?;
+        run.steering.searches += 1;
+        run.steering.search_us += started.elapsed().as_micros();
         if id != 0 && attempt == 1 && matches!(route, Route::Found(_)) {
             if let Some(entry) = navigator.deferred_entry() {
                 record(&format!(
@@ -765,11 +808,15 @@ pub(in crate::ig_api) fn tour(
                 continue;
             }
         }
-        if route == Route::Unreachable && target.kind == 2 && !target.attackable {
-            route = navigator.dialog_approach(position, point, radius)?;
-            if navigator.dialog_goal.is_some() {
+        if route == Route::Unreachable
+            && target.kind == 2
+            && !target.attackable
+            && navigator.doors.blocked.get().is_none()
+        {
+            route = navigator.dialog_approach(position, point, false)?;
+            if let Some((_, stand)) = navigator.dialog_goal {
                 record(&format!(
-                    "event=city_dialog_approach id={id} point={point:?}"
+                    "event=city_dialog_approach id={id} point={point:?} stand={stand:?}"
                 ))?;
             }
         }
@@ -789,7 +836,7 @@ pub(in crate::ig_api) fn tour(
                 ))?;
                 false
             }
-            Route::Found(points) if points.is_empty() => true,
+            Route::Found(points) if points.is_empty() && navigator.dialog_goal.is_none() => true,
             Route::Found(points) => {
                 let candidate = Candidate {
                     actor: target,
@@ -801,7 +848,7 @@ pub(in crate::ig_api) fn tour(
                     _ => "район",
                 };
                 println!("Gludin #{step} — {kind} {id}, цель {point:?}");
-                match walk_to(&mut run, stream, &world, candidate, radius, &mut record) {
+                match walk_to(run, stream, &world, candidate, radius, &mut record) {
                     Ok(opened) => {
                         dialog = opened;
                         true
@@ -818,6 +865,9 @@ pub(in crate::ig_api) fn tour(
                         if error.starts_with("ERR-IG-035:") || error.starts_with("ERR-IG-036:") =>
                     {
                         record(&format!("event=city_detour_failed id={id} error={error:?}"))?;
+                        record(&format!(
+                            "event=city_recovery_exhausted id={id} point={point:?}"
+                        ))?;
                         if error.starts_with("ERR-IG-036:") {
                             let last = run.route_position.unwrap_or(position);
                             if stalled_at == Some(last) && last == position {
@@ -858,6 +908,9 @@ pub(in crate::ig_api) fn tour(
                 if let Some(backup) = run.navigator.as_mut().unwrap().take_sector_backup(point) {
                     survey.sectors.push(backup);
                     record(&format!(
+                        "event=city_sector_alternative point={point:?} backup={backup:?}"
+                    ))?;
+                    record(&format!(
                         "event=city_sector_retry point={point:?} backup={backup:?}"
                     ))?;
                     continue;
@@ -875,10 +928,22 @@ pub(in crate::ig_api) fn tour(
             continue;
         }
         stalled_at = None;
+        let dialog_required = run.dialog_only();
         let opened = if dialog {
             true
         } else if target.kind == 2 && !target.attackable {
-            match run.try_dialog(stream, id, radius, None, &mut record) {
+            let result = if run.dialog_only() {
+                run.counter_dialog(stream, id, radius, PositionSource::Client, &mut record)
+            } else {
+                run.try_dialog(stream, id, radius, None, &mut record)
+            };
+            match result {
+                Err(error) if error == TARGET_TIMEOUT || error.starts_with("ERR-IG-035:") => {
+                    record(&format!(
+                        "event=city_skipped id={id} reason=dialog_retry_failed"
+                    ))?;
+                    continue;
+                }
                 Err(error) if error == TARGET_LOST => {
                     record(&format!("event=city_skipped id={id} reason=target_lost"))?;
                     continue;
@@ -888,7 +953,7 @@ pub(in crate::ig_api) fn tour(
         } else {
             false
         };
-        if !opened && run.navigator.as_ref().unwrap().dialog_goal.is_some() {
+        if !opened && (dialog_required || run.dialog_only()) {
             record(&format!(
                 "event=city_skipped id={id} reason=dialog_required"
             ))?;
@@ -907,7 +972,7 @@ pub(in crate::ig_api) fn tour(
             survey.visited.len()
         ))?;
     }
-    let survey = run.city.unwrap();
+    let survey = run.city.take().unwrap();
     let seen = survey.seen.len();
     let visited = survey.visited.len();
     let skipped = seen - visited;
@@ -920,6 +985,8 @@ pub(in crate::ig_api) fn tour(
     let summary = format!(
         "seen={seen} visited={visited} skipped={skipped} sectors={total} missed_sectors={missed} passing_sectors={passing}"
     );
+    run.steering.log_latency(&mut record)?;
+    navigation_stats(run, &mut record)?;
     record(&format!("event=city_finished {summary}"))?;
     println!("Gludin — посещено {visited} из {seen} обнаруженных персонажей, пропущено районов {missed} из {total}, обследовано по пути {passing}.");
     if visited == 0 {
@@ -952,6 +1019,7 @@ mod tests {
         let own = actor(1, 1, -82000);
         WorldSnapshot {
             run_dir: None,
+            doors_revision: None,
             generation: 1,
             revision: 1,
             own,
@@ -1266,6 +1334,34 @@ mod tests {
         assert!(!lookup(nav));
         nav.update_actors(std::iter::empty());
         assert!(lookup(nav));
+    }
+
+    #[test]
+    fn rounded_micro_step_does_not_wait_for_another_report() {
+        use super::super::{LegOutcome, LegSample, ReplanReason, RouteLeg, CLIENT_REPORT};
+        let mut run = super::super::tests::flat_navigation();
+        run.city = Some(Survey::new(GLUDIN, vec![]));
+        let leg = RouteLeg {
+            origin: [152, 152, 0],
+            waypoint: [142, 161, 0],
+            next: Some([142, 256, 0]),
+            source: PositionSource::Client,
+        };
+        let goal = actor(2, 2, -79800);
+        let sample = LegSample {
+            position: leg.origin,
+            source: CLIENT_REPORT,
+            destination: Some([146, 156, 0]),
+            stalled: false,
+            turn_distance: 24,
+        };
+        assert!(matches!(
+            run.evaluate_position(&leg, goal, goal, 80, sample).unwrap(),
+            Some(LegOutcome::Replan {
+                reason: ReplanReason::TurnClearance,
+                ..
+            })
+        ));
     }
 
     #[test]

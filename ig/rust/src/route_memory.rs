@@ -61,7 +61,7 @@ pub(super) struct Routes(VecDeque<Trail>);
 
 impl Navigator {
     // Сохраняем мягкий штраф на том же слое, даже если следующий NPC другой.
-    fn area(node: super::Node) -> Position {
+    pub(super) fn area(node: super::Node) -> Position {
         [
             node.geo_x.div_euclid(4),
             node.geo_y.div_euclid(4),
@@ -82,6 +82,39 @@ impl Navigator {
             return Ok(false);
         }
         Ok(self.difficult_areas.insert(area))
+    }
+
+    // Сохраняем наиболее резкую ступень на оставшемся пути к точке.
+    // Первый отказ влияет на цену, повторный — на конкретное направление.
+    pub(crate) fn failed_transition(
+        &mut self,
+        from: Position,
+        to: Position,
+    ) -> Result<Option<Position>, String> {
+        let Some(mut node) = self.node_at(from)? else {
+            return Ok(None);
+        };
+        let mut edge = None;
+        let mut largest = 0;
+        for (dx, dy) in super::line_steps(from, to).take(8) {
+            let Some(next) = self.step(node, dx, dy, &mut false)? else {
+                break;
+            };
+            let rise = node.z.abs_diff(next.z);
+            if rise > largest && (next.z - node.z).signum() == (to[2] - from[2]).signum() {
+                edge = Some((node, (dx, dy), next));
+                largest = rise;
+            }
+            node = next;
+        }
+        let Some((origin, direction, landing)) = edge else {
+            return Ok(None);
+        };
+        let key = (landing, (landing.z - origin.z).signum());
+        if !self.risky_landings.insert(key) {
+            self.repeated_failures.insert((origin, direction));
+        }
+        Ok(Some(super::world_position(landing)))
     }
 
     pub(crate) fn remember_route(&mut self, points: Vec<Position>) {
@@ -148,7 +181,9 @@ impl Navigator {
                     break;
                 };
                 if !self.can_walk(previous, point)?
-                    || ((!self.difficult_areas.is_empty() || self.corridors.has_penalties())
+                    || ((!self.risky_landings.is_empty()
+                        || !self.difficult_areas.is_empty()
+                        || self.corridors.has_penalties())
                         && !self.shortcut_within_cost(previous, start, point, 39)?)
                 {
                     valid = false;
@@ -157,6 +192,7 @@ impl Navigator {
                 previous = point;
             }
             if valid {
+                self.cache_hits += 1;
                 return Ok(Some(Route::Found(suffix)));
             }
         }
@@ -172,6 +208,7 @@ impl Navigator {
         if self.previous_failures.is_empty()
             && self.repeated_failures.is_empty()
             && self.blocked.is_empty()
+            && self.risky_landings.is_empty()
         {
             return Ok(());
         }
@@ -185,6 +222,8 @@ impl Navigator {
                 let Some(next) = self.step(node, dx, dy, &mut false)? else {
                     break;
                 };
+                self.risky_landings
+                    .remove(&(next, (next.z - node.z).signum()));
                 node = next;
             }
         }
@@ -201,6 +240,22 @@ impl Navigator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remembered_segment_rechecks_dynamic_obstacles_on_its_floor() {
+        let root =
+            crate::run_log::create_run_directory(&std::env::temp_dir(), "route-cache").unwrap();
+        std::fs::write(root.join("20_18.l2j"), vec![0; 256 * 256 * 3]).unwrap();
+        let mut nav = Navigator::new(&root);
+        let from = [152, 152, 0];
+        let to = [552, 152, 0];
+        nav.remember_route(vec![from, to]);
+        for (height, allowed) in [(256, true), (0, false), (256, true)] {
+            nav.update_actors(std::iter::once([352, 152, height]));
+            assert_eq!(nav.reuse_route(from, to, 32).unwrap().is_some(), allowed);
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     #[ignore = "Нужна локальная геодата Gludin"]
@@ -238,10 +293,11 @@ mod tests {
                     .chain([[-80448, 153408, -3176], [-80448, 153208, -3176]]),
             );
             assert_eq!(nav.route(origin, goal, 80).unwrap(), Route::Unreachable);
-            let Route::Found(points) = nav.dialog_approach(origin, goal, 80).unwrap() else {
+            let Route::Found(points) = nav.dialog_approach(origin, goal, false).unwrap() else {
                 panic!("Нет позиции для диалога")
             };
-            let last = *points.last().unwrap();
+            assert_eq!(points.is_empty(), goal == pair[0]);
+            let last = points.last().copied().unwrap_or(origin);
             assert!(nav.can_request_dialog(last, goal).unwrap());
             assert!(!nav
                 .can_request_dialog([last[0], last[1], last[2] + 160], goal)

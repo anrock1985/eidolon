@@ -9,6 +9,7 @@ pub(super) fn verify_in_game(
     session: &Session,
     expected_server: u8,
     expected_character: &str,
+    extended: bool,
     mut record: impl FnMut(&str) -> Result<(), String>,
 ) -> Result<WorldSnapshot, String> {
     record("event=list_sessions_requested seq=3")?;
@@ -27,15 +28,15 @@ pub(super) fn verify_in_game(
     let id = session.id.to_le_bytes();
     record("event=query_world_requested seq=4")?;
     let reply = request(stream, 0x0052, 0x0053, 4, &id)?;
-    let world = world_snapshot(&reply, session.id)?;
+    let world = decode_world(&reply, session.id, extended)?;
     if !expected_character.is_empty() && !world.own_name.eq_ignore_ascii_case(expected_character) {
         return Err(format!(
             "ERR-IG-022: снимок мира не подтвердил вход персонажем {expected_character}"
         ));
     }
     record(&format!(
-        "event=world_snapshot session_id={} generation={} revision={} own_id={} position={:?}",
-        session.id, world.generation, world.revision, world.own.id, world.own.position
+        "event=world_snapshot session_id={} generation={} revision={} own_id={} position={:?} doors_revision={:?}",
+        session.id, world.generation, world.revision, world.own.id, world.own.position,world.doors_revision
     ))?;
 
     record("event=query_characters_requested seq=5")?;
@@ -117,6 +118,7 @@ pub(super) struct ActorSummary {
 
 pub(super) struct WorldSnapshot {
     pub run_dir: Option<(std::path::PathBuf, bool)>,
+    pub doors_revision: Option<u32>,
     pub generation: u32,
     pub revision: u32,
     pub own: ActorSummary,
@@ -125,7 +127,16 @@ pub(super) struct WorldSnapshot {
     pub actors: Vec<ActorSummary>,
 }
 
-pub(super) fn world_snapshot(mut payload: &[u8], session_id: u32) -> Result<WorldSnapshot, String> {
+#[cfg(test)]
+pub(super) fn world_snapshot(payload: &[u8], session_id: u32) -> Result<WorldSnapshot, String> {
+    decode_world(payload, session_id, false)
+}
+
+pub(super) fn decode_world(
+    mut payload: &[u8],
+    session_id: u32,
+    extended: bool,
+) -> Result<WorldSnapshot, String> {
     if u32::from_le_bytes(take(&mut payload)?) != session_id {
         return Err(INVALID_FRAME.into());
     }
@@ -150,9 +161,13 @@ pub(super) fn world_snapshot(mut payload: &[u8], session_id: u32) -> Result<Worl
     for _ in 0..item_count {
         take::<22>(&mut payload)?; // Item §3.2.
     }
+    let doors_revision = extended
+        .then(|| take(&mut payload).map(u32::from_le_bytes))
+        .transpose()?;
     end(payload)?;
     Ok(WorldSnapshot {
         run_dir: None,
+        doors_revision,
         generation,
         revision,
         own,

@@ -1,3 +1,5 @@
+#[cfg(any(test, windows))]
+mod channel;
 #[cfg(windows)]
 mod windows;
 

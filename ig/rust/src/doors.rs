@@ -8,6 +8,9 @@ use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+const CLOSED_MEMORY: Duration = Duration::from_secs(30);
 
 #[cfg(test)]
 mod tests {
@@ -61,8 +64,21 @@ mod tests {
         doors.apply([(id, State::Closed)], &mut record).unwrap();
         doors.apply([(id, State::Unknown)], &mut record).unwrap();
         assert_eq!(doors.reopened, None);
+        let a = [-83880, 153656, -3168];
+        let b = [-83880, 153540, -3168];
+        assert_eq!(doors.closed(a, b), Some(id));
+        doors.held.insert(id, Instant::now() - CLOSED_MEMORY);
+        assert!(doors.needs_confirmation());
+        assert!(doors.apply([], &mut record).unwrap());
+        assert_eq!(doors.closed(a, b), None);
+        assert_eq!(doors.reopened, None);
+        assert!(doors.expired);
+        doors.apply([(id, State::Closed)], &mut record).unwrap();
+        doors.apply([(id, State::Unknown)], &mut record).unwrap();
         doors.apply([(id, State::Open)], &mut record).unwrap();
         assert_eq!(doors.reopened, Some(id));
+        assert_eq!(doors.closed(a, b), None);
+        assert!(doors.held.is_empty());
         drop((file, doors));
         fs::remove_dir_all(dir).unwrap();
     }
@@ -378,6 +394,8 @@ pub(crate) struct Doors {
     buckets: HashMap<(i32, i32), Vec<u32>>,
     closed: usize,
     pub(crate) reopened: Option<u32>,
+    held: HashMap<u32, Instant>,
+    pub(crate) expired: bool,
     feed: Option<Feed>,
     pub(crate) blocked: Cell<Option<u32>>,
 }
@@ -452,6 +470,10 @@ impl Doors {
         self.apply(updates, record)
     }
 
+    pub(crate) fn needs_confirmation(&self) -> bool {
+        self.held.values().any(|at| at.elapsed() >= CLOSED_MEMORY)
+    }
+
     pub(crate) fn apply(
         &mut self,
         updates: impl IntoIterator<Item = (u32, State)>,
@@ -459,6 +481,7 @@ impl Doors {
     ) -> Result<bool> {
         let mut changed = false;
         self.reopened = None;
+        self.expired = false;
         for (id, state) in updates {
             let Some(door) = self.objects.get_mut(&id) else {
                 record(&format!("event=door_geometry_missing door_id={id}"))?;
@@ -476,10 +499,19 @@ impl Doors {
             record(&format!(
                 "event={event} door_id={id} previous={old:?} state={state:?}"
             ))?;
-            self.closed -= usize::from(old == State::Closed);
-            self.closed += usize::from(state == State::Closed);
-            changed |= old == State::Closed || state == State::Closed;
-            // Исчезновение объекта снимает запрет, но не подтверждает открытие.
+            if old == State::Closed && state == State::Unknown {
+                self.held.insert(id, Instant::now());
+                record(&format!(
+                    "event=door_closure_retained door_id={id} ttl_s={}",
+                    CLOSED_MEMORY.as_secs()
+                ))?;
+            } else {
+                let blocked = old == State::Closed || self.held.remove(&id).is_some();
+                self.closed -= usize::from(blocked);
+                self.closed += usize::from(state == State::Closed);
+                changed |= blocked != (state == State::Closed);
+            }
+            // Даже по истечении памяти об исчезнувшей двери открытие требует явного события.
             if state == State::Closed {
                 door.was_closed = true;
             } else if state == State::Open && door.was_closed {
@@ -489,6 +521,19 @@ impl Doors {
             }
             door.state = state;
         }
+        // Сначала применяем свежий снимок. Повторное закрытие не даёт окна
+        // проходимости между истечением памяти и обновлением состояния.
+        let now = Instant::now();
+        for (&id, &at) in &self.held {
+            if now.duration_since(at) >= CLOSED_MEMORY {
+                record(&format!("event=door_closure_expired door_id={id}"))?;
+                self.expired = true;
+                self.closed -= 1;
+                changed = true;
+            }
+        }
+        self.held
+            .retain(|_, at| now.duration_since(*at) < CLOSED_MEMORY);
         Ok(changed)
     }
     pub(crate) fn closed(&self, a: Position, b: Position) -> Option<u32> {
@@ -500,7 +545,8 @@ impl Doors {
     pub(crate) fn crossing(&self, a: Position, b: Position, closed_only: bool) -> Option<u32> {
         let test = |id: &u32| {
             let d = &self.objects[id];
-            (!closed_only || d.state == State::Closed) && d.intersects(a, b)
+            (!closed_only || d.state == State::Closed || self.held.contains_key(id))
+                && d.intersects(a, b)
         };
         let range = |i: usize| a[i].min(b[i]).div_euclid(SIDE)..=a[i].max(b[i]).div_euclid(SIDE);
         if range(0).count() > 32 || range(1).count() > 32 {

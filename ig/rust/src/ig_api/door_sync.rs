@@ -5,6 +5,7 @@ use super::{request_with_events, ActionRun, Evidence};
 use crate::doors::State;
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
+use std::time::{Duration, Instant};
 
 const QUERY_DOORS: u16 = 0x0056;
 const DOORS_ACK: u16 = 0x0057;
@@ -34,14 +35,45 @@ fn entry(bytes: &mut &[u8]) -> Result<(u32, Entry), String> {
 #[derive(Default)]
 pub(super) struct DoorSync {
     revision: Option<u32>,
+    pub(super) doors_revision: Option<u32>,
+    world_doors_revision: Option<u32>,
+    last_event: Option<(u32, bool)>,
     objects: BTreeMap<u32, Entry>,
     published: BTreeMap<u32, State>,
     dirty: bool,
     resync: bool,
-    pub(super) lost: bool,
+
+    last_snapshot: Option<Instant>,
+    crossing: bool,
 }
 
 impl DoorSync {
+    pub(super) fn new(doors_revision: Option<u32>) -> Self {
+        Self {
+            doors_revision,
+            world_doors_revision: doors_revision,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn observe_world(&mut self, revision: Option<u32>) {
+        self.world_doors_revision = revision;
+        // Снимок мира выявляет потерю даже последнего события, но не содержит самих дверей.
+        self.resync |= self.doors_revision != revision;
+    }
+
+    fn due(&self, world: u32) -> bool {
+        self.resync
+            || self.crossing
+            || self.revision.is_none_or(|rev| {
+                self.doors_revision.is_none()
+                    && rev < world
+                    && self
+                        .last_snapshot
+                        .is_none_or(|time| time.elapsed() >= Duration::from_secs(2))
+            })
+    }
+
     fn event(&mut self, mut bytes: &[u8], session: u32, generation: u32) -> Result<(), String> {
         if number(&mut bytes)? != session {
             return Ok(());
@@ -49,6 +81,16 @@ impl DoorSync {
         let epoch = number(&mut bytes)?;
         let revision = number(&mut bytes)?;
         let (object, value) = entry(&mut bytes)?;
+        let update = if self.doors_revision.is_some() {
+            let present = match take::<1>(&mut bytes)? {
+                [0] => false,
+                [1] => true,
+                _ => return Err(INVALID_FRAME.into()),
+            };
+            Some((number(&mut bytes)?, present))
+        } else {
+            None
+        };
         if !bytes.is_empty() {
             return Err(INVALID_FRAME.into());
         }
@@ -59,12 +101,31 @@ impl DoorSync {
         let Some(previous) = self.revision else {
             return Ok(());
         };
-        if revision <= previous {
-            return Ok(());
+        if let (Some(last), Some((next, present))) = (self.doors_revision, update) {
+            self.last_event = update;
+            match next.wrapping_sub(last) {
+                0 => return Ok(()),
+                1 if object != 0 && (!present || value.id != 0) => {
+                    self.doors_revision = Some(next);
+                }
+                _ => {
+                    self.resync = true;
+                    return Ok(());
+                }
+            }
+            if present {
+                self.objects.insert(object, value);
+            } else {
+                let removed = self.objects.remove(&object);
+                self.resync |= removed.is_none() || self.objects.is_empty();
+            }
+        } else {
+            if revision <= previous {
+                return Ok(());
+            }
+            self.resync |= revision - previous > 1 || object == 0 || value.id == 0;
+            self.objects.insert(object, value);
         }
-        // Ревизии общие для всего мира. Разрыв возможен и при фильтрации.
-        self.resync |= revision - previous > 1 || object == 0 || value.id == 0;
-        self.objects.insert(object, value);
         self.revision = Some(revision);
         self.dirty = true;
         Ok(())
@@ -105,12 +166,19 @@ impl DoorSync {
             }
         }
         take_string(&mut bytes)?;
+        let counter = self
+            .doors_revision
+            .map(|_| number(&mut bytes))
+            .transpose()?;
         if !bytes.is_empty() {
             return Err(INVALID_FRAME.into());
         }
+        self.doors_revision = counter;
         self.dirty |= self.objects != objects;
         self.objects = objects;
         self.revision = Some(revision);
+        self.last_snapshot = Some(Instant::now());
+        self.crossing = false;
         self.resync = false;
         Ok(())
     }
@@ -157,7 +225,7 @@ impl ActionRun {
             }
             return Ok(());
         }
-        if let Some(api) = &mut self.door_api {
+        {
             let mut fields = bytes;
             if number(&mut fields)? == self.session_id {
                 let _revision = number(&mut fields)?;
@@ -166,13 +234,43 @@ impl ActionRun {
                     if !fields.is_empty() {
                         return Err(INVALID_FRAME.into());
                     }
-                    api.resync = true;
-                    api.lost = true;
+                    match evidence {
+                        Evidence::Chat { .. } => {
+                            return Err(
+                                "ERR-IG-023: BUSY, исход сообщения неизвестен, повтор запрещён"
+                                    .into(),
+                            )
+                        }
+                        Evidence::Movement(motion) => {
+                            motion.actual = None;
+                            motion.destination = None;
+                            if let Some(client) = &mut motion.client {
+                                client.report = None;
+                                client.progress_anchor = None;
+                            }
+                        }
+                        // Утерянное одноразовое событие не восстанавливается снимком.
+                        _ => *evidence = Evidence::Idle,
+                    }
+                    if let Some(api) = &mut self.door_api {
+                        api.resync = true;
+                    }
+                    self.world_lost = true;
                     return Ok(());
                 }
             }
         }
         self.observe(bytes, evidence)
+    }
+
+    pub(super) fn check_crossing(
+        &mut self,
+        from: crate::world::Position,
+        to: crate::world::Position,
+    ) {
+        if let (Some(api), Some(nav)) = (&mut self.door_api, &self.navigator) {
+            api.crossing |= nav.crosses_door(from, to);
+        }
     }
 
     pub(super) fn sync_doors(
@@ -181,21 +279,28 @@ impl ActionRun {
         evidence: &mut Evidence,
         record: &mut impl FnMut(&str) -> Result<(), String>,
     ) -> Result<bool, String> {
-        let Some(api) = &self.door_api else {
+        let Some(api) = &mut self.door_api else {
             return Ok(false);
         };
-        // Обновление мира без DoorEvent может означать удаление объекта.
-        // Не опрашиваем сервис на каждой клетке и каждом тике движения.
-        if api.dirty {
+        if api.dirty || api.last_event.is_some() {
+            let last = api.last_event.take();
             record(&format!(
-                "event=door_event session_id={} generation={} revision={}",
-                self.session_id,
-                self.generation,
-                api.revision.unwrap()
+                "event=door_event session_id={} generation={} revision={} doors_revision={:?} present={:?} applied_doors_revision={:?}",
+                self.session_id, self.generation, api.revision.unwrap(),
+                last.map(|event|event.0), last.map(|event|event.1), api.doors_revision
             ))?;
         }
-        if api.resync || api.revision.is_none_or(|rev| rev < self.oldest_revision) {
-            let reason = if api.lost {
+        let world_counter = api.world_doors_revision;
+        let expired = self
+            .navigator
+            .as_ref()
+            .is_some_and(|nav| nav.doors.needs_confirmation());
+        if expired || api.due(self.oldest_revision) {
+            let reason = if api.crossing {
+                "crossing"
+            } else if expired {
+                "expiry"
+            } else if self.world_lost {
                 "busy"
             } else if api.revision.is_none() {
                 "initial"
@@ -216,10 +321,15 @@ impl ActionRun {
             )?;
             let api = self.door_api.as_mut().unwrap();
             api.snapshot(&response, session, self.generation, self.oldest_revision)?;
-            record(&format!("event=door_snapshot seq={seq} session_id={session} generation={} revision={} count={} reason={reason}",self.generation,api.revision.unwrap(),api.objects.len()))?;
-            if api.lost {
+            record(&format!(
+                "event=door_snapshot seq={seq} session_id={session} generation={} revision={} count={} reason={reason} doors_revision={:?} world_doors_revision={world_counter:?}",
+                self.generation, api.revision.unwrap(), api.objects.len(), api.doors_revision
+            ))?;
+            if self.world_lost {
                 // Снимок восстанавливает двери, но не потерянное подтверждение команды.
-                return Err("ERR-IG-023: после BUSY двери сверены, полнота событий сценария не подтверждена".into());
+                return Err(
+                    "ERR-IG-023: BUSY во время сверки дверей, повторная команда запрещена".into(),
+                );
             }
         }
         let changes = self.door_api.as_mut().unwrap().changes();
@@ -256,6 +366,44 @@ mod tests {
     }
 
     #[test]
+    fn separate_counter_handles_motion_wrap_loss_and_confirmed_removal() {
+        let mut api = DoorSync::new(Some(0));
+        let full = |rev| [snapshot(4, &[(10, 11, 2)]), words(&[rev])].concat();
+        let event =
+            |rev, present| [words(&[1, 1, 100, 10, 12]), vec![1, present], words(&[rev])].concat();
+        api.snapshot(&full(u32::MAX), 1, 1, 4).unwrap();
+        api.changes();
+        api.last_snapshot = Some(Instant::now() - Duration::from_secs(3));
+        api.observe_world(Some(u32::MAX));
+        assert!(!api.due(98));
+        api.event(&event(0, 1), 1, 1).unwrap();
+        assert_eq!(api.changes(), [(11, State::Unknown), (12, State::Open)]);
+        api.event(&event(0, 0), 1, 1).unwrap();
+        assert!(!api.due(100));
+        assert!(api.event(&event(1, 2), 1, 1).is_err());
+        assert!(api.event(&event(1, 0)[..25], 1, 1).is_err());
+        api.event(&event(2, 0), 1, 1).unwrap();
+        assert!(api.due(100));
+        assert_eq!(api.objects.len(), 1);
+        let current = [snapshot(100, &[(10, 12, 1)]), words(&[2])].concat();
+        api.snapshot(&current, 1, 1, 100).unwrap();
+        api.observe_world(Some(3));
+        assert!(api.due(101));
+        assert_eq!(api.doors_revision, Some(2));
+        api.snapshot(&current, 1, 1, 100).unwrap();
+        api.event(&event(3, 0), 1, 1).unwrap();
+        assert!(api.due(100));
+        assert!(api.snapshot(&words(&[1, 7]), 1, 1, 100).is_err());
+        assert!(api.snapshot(&snapshot(101, &[]), 1, 1, 100).is_err());
+        assert!(api.due(101));
+        let empty = [snapshot(101, &[]), words(&[3])].concat();
+        api.snapshot(&empty, 1, 1, 100).unwrap();
+        assert!(!api.due(101));
+        assert_eq!(api.changes(), [(12, State::Unknown)]);
+        assert!(DoorSync::default().snapshot(&empty, 1, 1, 100).is_err());
+    }
+
+    #[test]
     fn snapshot_is_atomic_and_removes_missing_objects() {
         let mut api = DoorSync::default();
         let initial = snapshot(4, &[(10, 11, 1), (20, 11, 2), (30, 12, 0)]);
@@ -285,6 +433,12 @@ mod tests {
         let mut api = DoorSync::default();
         api.snapshot(&snapshot(4, &[(10, 11, 2)]), 1, 1, 1).unwrap();
         api.changes();
+        assert!(!api.due(5));
+        api.crossing = true;
+        assert!(api.due(4));
+        api.crossing = false;
+        api.last_snapshot = Some(Instant::now() - Duration::from_secs(3));
+        assert!(api.due(5));
         for (session, generation, revision) in [(2, 1, 5), (1, 1, 3), (1, 1, 4), (1, 2, 5)] {
             api.event(
                 &[words(&[session, generation, revision, 10, 12]), vec![1]].concat(),
@@ -321,6 +475,100 @@ mod tests {
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
         }
+    }
+
+    #[test]
+    fn busy_reloads_world_and_optional_doors_without_replaying_action() {
+        for doors in [false, true] {
+            let mut run = flat_navigation();
+            run.door_api = doors.then(DoorSync::default);
+            let mut wire = Wire::default();
+            let mut evidence = Evidence::Selection {
+                target: 2,
+                before: 1,
+                approach: Some(2),
+                dialog: Some(3),
+                linked: None,
+            };
+            let busy = [words(&[1, 5]), vec![3, 0], words(&[7]), vec![0, 0]].concat();
+            run.receive(SESSION_EVENT, &busy, &mut evidence).unwrap();
+            assert!(matches!(evidence, Evidence::Idle));
+            let world = [
+                words(&[1, 0, 0]),
+                vec![3],
+                words(&[1, 6]),
+                vec![1],
+                words(&[1]),
+                vec![1],
+                vec![0; 6],
+                words(&[152, 152, 0]),
+                vec![0; 28],
+                words(&[2, 0]),
+            ]
+            .concat();
+            write_frame(wire.input.get_mut(), 0x53, 6, &world).unwrap();
+            if doors {
+                write_frame(wire.input.get_mut(), DOORS_ACK, 7, &snapshot(6, &[])).unwrap();
+            }
+            assert_eq!(run.snapshot(&mut wire, &mut evidence).unwrap().target_id, 2);
+            assert!(!run.world_lost);
+            assert_eq!(run.steering.world_resyncs, 1);
+            let mut sent = wire.sent.as_slice();
+            assert_eq!(read_frame(&mut sent).unwrap().0, 0x52);
+            if doors {
+                assert_eq!(read_frame(&mut sent).unwrap().0, QUERY_DOORS);
+            }
+            assert!(sent.is_empty());
+        }
+    }
+
+    #[test]
+    fn door_closing_before_action_prevents_proximity_credit() {
+        let root =
+            crate::run_log::create_run_directory(&std::env::temp_dir(), "dialog-door").unwrap();
+        let mut run = flat_navigation();
+        let mut record = |_: &str| Ok(());
+        run.door_api = Some(Default::default());
+        let mut doors = crate::doors::Doors::load(&root, &root, 1, 42, &mut record).unwrap();
+        let from = [-83880, 153656, -3168];
+        let to = [-83880, 153540, -3168];
+        let id = doors.crossing(from, to, false).unwrap();
+        doors.apply([(id, State::Open)], &mut record).unwrap();
+        run.navigator.as_mut().unwrap().doors = doors;
+        let mut world = words(&[1, 0, 0]);
+        world.push(3);
+        world.extend(words(&[1, 6]));
+        world.push(1);
+        for (actor, kind, position) in [(1, 1, from), (2, 2, to)] {
+            world.extend(words(&[actor]));
+            world.push(kind);
+            world.extend([0; 6]);
+            world.extend(position.into_iter().flat_map(i32::to_le_bytes));
+            world.extend([0; 28]);
+            if actor == 1 {
+                world.extend(words(&[2]));
+                world.extend(1u16.to_le_bytes());
+            }
+        }
+        world.extend([0; 2]);
+        let mut wire = Wire::default();
+        write_frame(wire.input.get_mut(), 0x53, 6, &world).unwrap();
+        write_frame(
+            wire.input.get_mut(),
+            DOORS_ACK,
+            7,
+            &snapshot(6, &[(10, id, 2)]),
+        )
+        .unwrap();
+        let error = run
+            .try_dialog(&mut wire, 2, 150, None, &mut record)
+            .unwrap_err();
+        assert!(error.starts_with("ERR-IG-035:"), "{error}");
+        let mut sent = wire.sent.as_slice();
+        assert_eq!(read_frame(&mut sent).unwrap().0, 0x52);
+        assert_eq!(read_frame(&mut sent).unwrap().0, QUERY_DOORS);
+        assert!(sent.is_empty());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
