@@ -6,9 +6,33 @@ use super::{
 use crate::world::{distance_squared, Position};
 
 impl Navigator {
+    // Временная зона и история прошлых отказов предсказывают риск входа.
+    // Для обратного хода по фактическому следу сохраняем свежие блокировки,
+    // геометрию, занятость и двери. Состояние возвращаем даже при ошибке карты.
+    fn check_observed_return(
+        &mut self,
+        check: impl FnOnce(&mut Self) -> Result<bool, String>,
+    ) -> Result<bool, String> {
+        let areas = std::mem::take(&mut self.obstructions);
+        let previous = self.ignore_history;
+        self.ignore_history = true;
+        let result = check(self);
+        self.ignore_history = previous;
+        self.obstructions = areas;
+        result
+    }
+
     // Только для обратного хода по двум отчётам одной команды. Слой ниже
     // Pawn проверяем на препятствия, но не используем как высоту назначения.
     pub(crate) fn can_reverse_trace(
+        &mut self,
+        current: Position,
+        back: Position,
+    ) -> Result<bool, String> {
+        self.check_observed_return(|nav| nav.reverse_threshold_trace(current, back))
+    }
+
+    fn reverse_threshold_trace(
         &mut self,
         current: Position,
         back: Position,
@@ -64,9 +88,14 @@ impl Navigator {
     // Только соседние фактические отметки. Когда обе оказались над
     // просадкой, проверяем нижний рельеф, не подменяя им высоту Pawn.
     pub(crate) fn traced_step(&mut self, here: Position, back: Position) -> Result<bool, String> {
+        self.check_observed_return(|nav| nav.reverse_segment(here, back))
+    }
+
+    fn reverse_segment(&mut self, here: Position, back: Position) -> Result<bool, String> {
         if here[2].abs_diff(back[2]) > 12
             || distance_squared(here, back) > 320 * 320
             || !self.actors_clear(here, back)
+            || !self.doors.clear(here, back)
             || self
                 .bounds
                 .is_some_and(|b| !b.contains(here) || !b.contains(back))

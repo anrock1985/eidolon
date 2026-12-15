@@ -13,7 +13,7 @@
 | [Цикл выпуска Windows-релиза](release-cycle.md) | Порядок связанного выпуска Eidolon, проверка ZIP, приёмка и возврат журналов. [Сборка Eidolon](development/windows-release.md) |
 | [Внешние источники](sources/README.md) | Каталог источников Eidolon. Открытые боты, протоколы, серверы, геодата, статьи и документация инструментов |
 | [Исследования](research/README.md) | [Сравнение проектов](research/03-projects.md), возможности Adrenaline, сравнение подходов и исследования интерфейсов |
-| [Геодата и движение](architecture/pathfinding.md) | [Подготовка карты из клиента или L2J](architecture/geodata-encoder.md), [перенос и устройство SQLite](architecture/sqlite.md), выбор пути и разбор остановок |
+| [Геодата и движение](architecture/pathfinding.md) | [Подготовка карты из клиента или L2J](architecture/geodata-encoder.md), [перенос и устройство SQLite](architecture/sqlite.md), выбор пути, [возврат по следам](architecture/README.md#когда-временный-запрет-не-мешает-вернуться) и [проверка обхода Gludin](architecture/README.md#следующий-прогон-в-gludin) |
 | [Архитектура](architecture/README.md) | Выбор Rust, ответственность модулей, контракт IG и граница ответственности Eidolon |
 | [Учебный курс](guide/README.md) | Механика игровой сессии, пакетная интеграция и упражнение на Rust |
 | [Заимствования](attributions/README.md) | Документ 09. Благодарность открытым проектам |

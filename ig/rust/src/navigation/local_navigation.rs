@@ -50,7 +50,7 @@ impl Navigator {
     ) -> Result<Option<Position>, String> {
         let saved = self.ignore_history;
         self.ignore_history = true;
-        let result = self.small_exit(origin, tried);
+        let result = self.find_small_exit(origin, tried, true);
         self.ignore_history = saved;
         result
     }
@@ -61,6 +61,15 @@ impl Navigator {
         &mut self,
         origin: Position,
         tried: &[Position],
+    ) -> Result<Option<Position>, String> {
+        self.find_small_exit(origin, tried, false)
+    }
+
+    fn find_small_exit(
+        &mut self,
+        origin: Position,
+        tried: &[Position],
+        recheck: bool,
     ) -> Result<Option<Position>, String> {
         let Some(start) = self.node_at(origin)? else {
             return Ok(None);
@@ -88,10 +97,20 @@ impl Navigator {
                 if floor.z != start.z {
                     point[2] = floor.z;
                 }
-                if self.passage_to(point).is_none()
-                    && self.can_walk(origin, point)?
-                    && self.can_walk(point, origin)?
-                {
+                if self.passage_to(point).is_some() || !self.can_walk(origin, point)? {
+                    continue;
+                }
+                // Pawn может уже стоять внутри временной отметки. Она
+                // запрещает вход, но не должна отменять выход из неё.
+                let reversible = if recheck {
+                    let saved = std::mem::take(&mut self.obstructions);
+                    let result = self.can_walk(point, origin);
+                    self.obstructions = saved;
+                    result?
+                } else {
+                    self.can_walk(point, origin)?
+                };
+                if reversible {
                     return Ok(Some(point));
                 }
             }
@@ -202,8 +221,7 @@ impl Navigator {
                 Goal::Dialog(npc, retry)
                     if (!retry || travel >= 56 * 56) && self.dialog_position(point, npc)? =>
                 {
-                    let distance = distance_squared(point, npc);
-                    (8 - exits) * 5 + if distance > 80 * 80 { 35 } else { 0 }
+                    (8 - exits) * 5 + dialog::stand_penalty(point, npc)
                 }
                 _ => continue,
             };

@@ -1,5 +1,26 @@
 //! Решения о продолжении движения принимаются по исходу команды.
+use super::movement::Maneuver;
 use super::*;
+
+pub(super) const ROLLBACK_STEP: usize = 5;
+pub(super) const MAX_ROLLBACK: usize = 30;
+
+const STEP_UNCONFIRMED: &str = "ERR-IG-025: нет свежей позиции после короткого шага";
+const MANEUVER_UNCONFIRMED: &str = "ERR-IG-025: нет согласованной позиции после манёвра";
+pub(super) const TRAIL_INTERRUPTED: &str =
+    "ERR-IG-025: история возврата прервана при обновлении мира";
+pub(super) const RETURN_UNCONFIRMED: &str = "ERR-IG-025: нет свежей позиции на обратном пути";
+
+pub(super) fn needs_client_report(reason: &str) -> bool {
+    matches!(
+        reason,
+        city::LEG_EXPIRED
+            | STEP_UNCONFIRMED
+            | MANEUVER_UNCONFIRMED
+            | TRAIL_INTERRUPTED
+            | RETURN_UNCONFIRMED
+    )
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum NavFailure {
@@ -58,10 +79,21 @@ pub(super) struct Recovery {
     tried: Vec<Position>,
     small_steps: Vec<Position>,
     retried: bool,
-    retreated: bool,
+    return_depth: usize,
 }
 
 impl Recovery {
+    pub(super) fn trap_origin(&self) -> Option<Position> {
+        self.anchor
+    }
+
+    // Успех самого отхода не сбрасывает глубину. Нужен прогресс по маршруту.
+    pub(super) fn next_return_depth(&self, minimum: usize) -> usize {
+        (self.return_depth + ROLLBACK_STEP)
+            .max(minimum)
+            .min(MAX_ROLLBACK)
+    }
+
     pub(super) fn id(&self) -> u32 {
         self.serial
     }
@@ -69,7 +101,7 @@ impl Recovery {
     pub(super) fn repeating(&self, here: Position) -> bool {
         self.anchor
             .is_some_and(|start| distance_squared(start, here) <= 48 * 48)
-            && (!self.tried.is_empty() || !self.small_steps.is_empty() || self.retreated)
+            && (!self.tried.is_empty() || !self.small_steps.is_empty() || self.return_depth > 0)
     }
 
     pub(super) fn begin(
@@ -98,11 +130,11 @@ impl Recovery {
         let Some(anchor) = self.anchor else {
             return Ok(());
         };
-        if distance_squared(anchor, position) <= 128 * 128 {
+        if trail::xy(anchor, position) <= trail::EXIT_CLEARANCE.pow(2) {
             self.progress = None;
         } else if self.progress.is_some_and(|p| {
             trail::advanced(p, position, waypoint)
-                && distance_squared(anchor, position) > distance_squared(anchor, p)
+                && trail::xy(anchor, position) > trail::xy(anchor, p)
         }) {
             record(&format!(
                 "event=recovery_progress episode={} position={position:?} goal={:?} elapsed_ms={}",
@@ -193,7 +225,10 @@ impl ActionRun {
                 }
                 None => {
                     let choice = match nav.recheck_exit(here, &excluded)? {
-                        Some(point) => Some(point),
+                        Some(point) => {
+                            record(&format!("event=recovery_exit_rechecked episode={episode} position={here:?} point={point:?}"))?;
+                            Some(point)
+                        }
                         None => nav.level_step(here, &excluded)?,
                     };
                     let Some(point) = choice else {
@@ -208,14 +243,14 @@ impl ActionRun {
                 "event=recovery_small_step origin={here:?} point={point:?} episode={episode}"
             ))?;
             let before = self.steering.fresh_samples;
-            let result = self.maneuver(stream, here, point, 8, record)?;
+            let result = self.maneuver(stream, here, point, Maneuver::Local(8), record)?;
             let actual = match result {
                 LegOutcome::Arrived(p, ..) | LegOutcome::Replan { position: p, .. }
                     if self.steering.fresh_samples > before && self.route_position == Some(p) =>
                 {
                     p
                 }
-                _ => return Err("ERR-IG-025: нет свежей позиции после короткого шага".into()),
+                _ => return Err(STEP_UNCONFIRMED.into()),
             };
             let nav = self.navigator.as_mut().unwrap();
             if actual[2].abs_diff(here[2]) > 32 || !nav.has_start_layer(actual)? {
@@ -295,7 +330,7 @@ impl ActionRun {
         radius: u32,
         record: &mut impl FnMut(&str) -> Result<(), String>,
     ) -> Result<Position, String> {
-        match self.maneuver(stream, origin, back, radius, record)? {
+        match self.maneuver(stream, origin, back, Maneuver::Local(radius), record)? {
             LegOutcome::Arrived(actual, ..) => Ok(actual),
             _ => Err(TRAPPED.into()),
         }
@@ -354,7 +389,13 @@ impl ActionRun {
             self.steering.recovery.tried.push(point);
             record(&format!("event=recovery_attempt attempt={attempt} origin={here:?} point={point:?} radius={radius} episode={episode}"))?;
             let reports = self.steering.fresh_samples;
-            match self.maneuver(stream, here, point, RECOVERY_RADIUS, record)? {
+            match self.maneuver(
+                stream,
+                here,
+                point,
+                Maneuver::Local(RECOVERY_RADIUS),
+                record,
+            )? {
                 LegOutcome::Arrived(p, ..)
                     if p[..2] != here[..2] && p[2].abs_diff(point[2]) <= 32 =>
                 {
@@ -392,7 +433,7 @@ impl ActionRun {
                     nav.block_exit(position, point)?;
                     here = position;
                 }
-                _ => return Err("ERR-IG-025: нет согласованной позиции после манёвра".into()),
+                _ => return Err(MANEUVER_UNCONFIRMED.into()),
             }
         }
         record(&format!(
@@ -407,7 +448,12 @@ impl ActionRun {
         here: Position,
         record: &mut impl FnMut(&str) -> Result<(), String>,
     ) -> Result<Position, String> {
-        self.return_by_or_step(stream, here, 1, record)
+        let steps = if self.city.is_some() {
+            self.steering.recovery.next_return_depth(1)
+        } else {
+            1
+        };
+        self.return_by_or_step(stream, here, steps, record)
     }
 
     pub(super) fn return_by_or_step(
@@ -418,8 +464,17 @@ impl ActionRun {
         record: &mut impl FnMut(&str) -> Result<(), String>,
     ) -> Result<Position, String> {
         self.steering.recovery.begin(here, "return", record)?;
-        self.steering.recovery.retreated = true;
+        self.steering.recovery.return_depth = steps;
         match self.backtrack_by(stream, here, steps, record) {
+            Ok(actual)
+                if self.city.is_some()
+                    && trail::xy(here, actual) >= trail::EXIT_CLEARANCE.pow(2) =>
+            {
+                let nav = self.navigator.as_mut().unwrap();
+                let (_, event) = nav.avoid_obstruction(here, true);
+                record(&event)?;
+                Ok(actual)
+            }
             Err(error) if error == TRAPPED => {
                 let actual = self.route_position.unwrap_or(here);
                 if self.navigator.as_mut().unwrap().has_start_layer(actual)? {

@@ -5,6 +5,13 @@ use super::{
 };
 use crate::world::{distance_squared, Position};
 
+// 150 — жёсткий предел пробы. Оставляем запас на остановку раньше
+// команды, сохраняя дальнюю точку, если стойка не даёт подойти ближе.
+pub(super) fn stand_penalty(point: Position, npc: Position) -> u32 {
+    let distance = distance_squared(point, npc).isqrt() as u32;
+    distance.saturating_sub(80) * 2 + distance.saturating_sub(120) * 4
+}
+
 impl Navigator {
     pub(crate) fn dialog_goal(&self) -> Option<(Position, Position)> {
         self.dialog_goal
@@ -52,7 +59,7 @@ impl Navigator {
             }
         }
         let mut candidates = Vec::new();
-        let mut outer = None;
+        let mut outer = [None; 2];
         for (dx, dy) in DIRECTIONS {
             for steps in 2..=9 {
                 let x = world_x(geo_x(to[0]) + steps * dx);
@@ -72,29 +79,30 @@ impl Navigator {
                     continue;
                 }
                 // Сначала обычная дальность разговора, затем край прилавка.
-                let extended = distance_squared(point, to) > 80 * 80;
-                if extended {
-                    if outer.is_none_or(|(_, previous, _)| travel < previous) {
-                        outer = Some((extended, travel, point));
+                let distance = distance_squared(point, to);
+                if distance > 80 * 80 {
+                    let band = usize::from(distance > 120 * 120);
+                    if outer[band].is_none_or(|(previous, _)| travel < previous) {
+                        outer[band] = Some((travel, point));
                     }
                 } else {
-                    candidates.push((extended, travel, point));
+                    candidates.push((travel, point));
                 }
             }
         }
         candidates.sort_unstable();
         // Внутренние клетки могут быть заперты за стойкой вместе с NPC.
-        // Оставляем одну из трёх проверок для внешней стороны.
-        if let Some(point) = outer {
-            candidates.truncate(2);
-            candidates.push(point);
-        }
+        // Проверяем и подход с запасом, и самый край досягаемости.
+        candidates.truncate(3 - outer.iter().flatten().count());
+        candidates.extend(outer.into_iter().flatten());
         let mut best = None;
         let mut failure = Route::Unreachable;
-        for (_, _, point) in candidates.into_iter().take(3) {
+        for (_, point) in candidates.into_iter().take(3) {
             match self.route_with_passages(from, point, 0, &mut |_| Ok(()))? {
                 Route::Found(points) => {
-                    let cost = passages::route_cost(from, &points);
+                    let stand = points.last().copied().unwrap_or(from);
+                    let cost =
+                        passages::route_cost(from, &points) + f64::from(stand_penalty(stand, to));
                     if best
                         .as_ref()
                         .is_none_or(|(previous, _, _)| cost < *previous)

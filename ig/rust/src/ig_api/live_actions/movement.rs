@@ -12,6 +12,12 @@ use std::io::{Read, Write};
 use std::thread;
 use std::time::{Duration, Instant};
 
+pub(super) enum Maneuver {
+    Local(u32),
+    Shortcut,
+    ObservedReturn,
+}
+
 // В серии 0.2.77 после промежуточного Moved следующий отчёт приходил
 // через 281–313 мс. Окно привязано к отчёту, а не к длительности команды.
 const SETTLE: Duration = Duration::from_millis(450);
@@ -292,18 +298,27 @@ impl ActionRun {
         stream: &mut (impl Read + Write),
         origin: Position,
         back: Position,
-        radius: u32,
+        mode: Maneuver,
         record: &mut impl FnMut(&str) -> Result<(), String>,
     ) -> Result<LegOutcome, String> {
         // Отступление выполняется вне цикла проверки плановых отрезков.
         self.check_crossing(origin, back);
         self.refresh_doors(stream, &mut Evidence::Idle, origin, record)?;
-        if self.steering.trail.returning {
-            let nav = self.navigator.as_mut().unwrap();
-            if !nav.can_walk(origin, back)? && !nav.traced_step(origin, back)? {
-                return Err(TRAPPED.into());
+        let radius = match mode {
+            Maneuver::Local(radius) => radius,
+            Maneuver::Shortcut | Maneuver::ObservedReturn => {
+                let nav = self.navigator.as_mut().unwrap();
+                let allowed = if matches!(mode, Maneuver::ObservedReturn) {
+                    self.route_position == Some(origin) && nav.traced_step(origin, back)?
+                } else {
+                    nav.can_walk(origin, back)?
+                };
+                if !allowed {
+                    return Err(TRAPPED.into());
+                }
+                RECOVERY_RADIUS
             }
-        }
+        };
         let retreat = RouteLeg {
             origin,
             waypoint: back,

@@ -84,9 +84,24 @@ impl Coverage {
     ) -> Result<usize, String> {
         let mut reached = Vec::new();
         for &point in &self.estimated {
-            if distance_squared(position, point) <= u128::from(super::SECTOR_RADIUS).pow(2)
-                && nav.clear_to_target(position, point)?
+            let nearby =
+                distance_squared(position, point) <= u128::from(super::SECTOR_RADIUS).pow(2);
+            if nearby && nav.clear_to_target(position, point)? {
+                reached.push(point);
+            } else if !nearby
+                && !self.recheck.contains(&point)
+                && !self.controls.contains(&point)
+                && position[2].abs_diff(point[2]) <= 32
+                && nav.same_sector(point, position)
+                && nav.trail_floor(position)?.is_some_and(|(_, open)| open)
+                && nav.can_walk(position, point)?
+                && nav.can_walk(point, position)?
             {
+                // После двух наблюдений фактически пройденная открытая
+                // площадка заменяет центр только в своём квадрате и на том же полу.
+                record(&format!(
+                    "event=city_sector_passing_stand point={point:?} position={position:?}"
+                ))?;
                 reached.push(point);
             }
         }
@@ -346,6 +361,40 @@ impl Coverage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn open_stand_replaces_an_estimate_only_inside_its_square_on_the_same_floor() {
+        let mut nav = super::super::super::tests::flat_navigation()
+            .navigator
+            .unwrap();
+        let here = [280, 440, 0];
+        nav.city_sectors(
+            here,
+            crate::navigation::CityBounds {
+                center: [800, 680],
+                radius: 640,
+            },
+        )
+        .unwrap();
+        let stand = [552, 440, 0];
+        let late = [568, 440, 0];
+        let control = [584, 440, 0];
+        let mut coverage = Coverage::default();
+        coverage
+            .estimated
+            .extend([stand, late, control, [824, 440, 0], [552, 440, 64]]);
+        coverage.recheck.insert(late);
+        coverage.controls.insert(control);
+        assert_eq!(
+            coverage.passing(here, &mut nav, &mut |_| Ok(())).unwrap(),
+            1
+        );
+        assert!(!coverage.estimated.contains(&stand));
+        assert_eq!(
+            coverage.passing(here, &mut nav, &mut |_| Ok(())).unwrap(),
+            0
+        );
+    }
 
     #[test]
     fn slope_of_0_2_72_affects_cost_without_removing_a_sector() {

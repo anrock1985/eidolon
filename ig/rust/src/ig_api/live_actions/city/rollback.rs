@@ -1,8 +1,9 @@
 //! Выход из ловушки и передача управления обычному планировщику обхода.
+use super::super::recovery::{needs_client_report, MAX_ROLLBACK, ROLLBACK_STEP};
 use super::super::{DOOR_BLOCKED, LEG_BLOCKED, NAVIGATION_TIMEOUT, TIMEOUT, TRAPPED};
 use super::*;
 
-const DEPTHS: [usize; 2] = [2, 4];
+const MAX_RETURNS: usize = MAX_ROLLBACK / ROLLBACK_STEP;
 const POSITION_POLLS: usize = 8;
 
 #[derive(Default)]
@@ -38,9 +39,11 @@ impl Rollback {
 
     fn next_depth(&mut self, primary: ActorSummary) -> Option<usize> {
         let history = self.history(primary.id, primary.position);
-        let depth = *DEPTHS.get(history.rollbacks)?;
+        if history.rollbacks >= MAX_RETURNS {
+            return None;
+        }
         history.rollbacks += 1;
-        Some(depth)
+        Some(history.rollbacks * ROLLBACK_STEP)
     }
 }
 
@@ -102,6 +105,7 @@ pub(super) fn recover(
     let needs_report = match error {
         NavFailure::Fatal(text) if text == TRAPPED => false,
         NavFailure::PositionLost => true,
+        NavFailure::Fatal(text) if needs_client_report(text) => true,
         NavFailure::Fatal(text) if text == TIMEOUT => {
             if stage == "dialog" {
                 // Ответ мог задержаться. Не повторяем взаимодействие немедленно.
@@ -124,14 +128,14 @@ pub(super) fn recover(
         // Не повторяем исчезнувшую цель, закрытую дверь или сбой канала.
         _ => return Ok(false),
     };
+    let trapped = matches!(error, NavFailure::Fatal(reason) if reason == TRAPPED);
     let depth = survey.rollback.next_depth(primary);
     if depth.is_none() {
         record(&format!(
             "event=city_rollback_limit id={id} primary={:?} rollbacks={}",
-            primary.position,
-            DEPTHS.len()
+            primary.position, MAX_RETURNS
         ))?;
-        if !needs_report {
+        if !needs_report && !trapped {
             return Ok(false);
         }
     }
@@ -142,14 +146,18 @@ pub(super) fn recover(
         ))?;
         return Err(message);
     };
-    if needs_report {
-        // После синхронизации можно отложить цель даже при исчерпанном бюджете.
-        *error = NavFailure::Exhausted(message);
-    }
-    let Some(steps) = depth else {
+    let Some(minimum) = depth else {
+        if needs_report
+            || (trapped
+                && run.client_tick.is_some()
+                && run.navigator.as_mut().unwrap().has_start_layer(here)?)
+        {
+            *error = NavFailure::Exhausted(message);
+            record(&format!("event=city_rollback_deferred id={id} position={here:?} reason=goal_limit next=survey"))?;
+        }
         return Ok(false);
     };
-    let trapped = matches!(error, NavFailure::Fatal(_));
+    let steps = run.steering.recovery.next_return_depth(minimum);
     let can_return = run.client_tick.is_some() && run.steering.trail.has_return(here);
     record(&format!("event=city_rollback_started id={id} origin={here:?} requested_steps={steps} history={can_return}"))?;
     let (actual, strategy) = if can_return || trapped {
@@ -160,15 +168,22 @@ pub(super) fn recover(
                     "event=city_rollback_failed id={id} position={:?} error={reason:?}",
                     run.route_position
                 ))?;
-                if reason == LEG_EXPIRED || reason == TIMEOUT {
+                if needs_client_report(&reason) || reason == TIMEOUT {
                     run.deadline = Instant::now() + ACTION_TIMEOUT;
                     let Some(point) = refresh(run, stream, true, record)? else {
                         record(&format!("event=city_rollback_failed id={id} reason=no_fresh_position polls={POSITION_POLLS}"))?;
                         return Err(reason);
                     };
                     (point, "replan")
-                } else if reason == TRAPPED && !trapped {
-                    (run.route_position.unwrap_or(here), "replan")
+                } else if reason == TRAPPED {
+                    let point = run.route_position.ok_or(TRAPPED)?;
+                    if run.client_tick.is_none()
+                        || !run.navigator.as_mut().unwrap().has_start_layer(point)?
+                    {
+                        return Err(reason);
+                    }
+                    record(&format!("event=city_rollback_deferred id={id} position={point:?} reason=no_local_exit next=survey"))?;
+                    (point, "defer")
                 } else {
                     return Err(reason);
                 }
@@ -195,7 +210,7 @@ pub(super) fn recover(
         )?;
     } else {
         survey.release_actor(id);
-        if actual != here {
+        if actual != here || strategy == "defer" {
             survey.rollback.defer_actor_once = Some(id);
         }
     }
