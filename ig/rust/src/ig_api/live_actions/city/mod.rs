@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 mod coverage;
 mod districts;
+mod planning;
 mod rollback;
 pub(super) const NPC_FOUND: &str = "city_npc_found";
 
@@ -994,10 +995,11 @@ fn visit_city(
         .coverage
         .start(start, &mut record)?;
     let mut idle = false;
+    let mut planning = planning::Planning::default();
     loop {
         run.city.as_mut().unwrap().interrupted = None;
         run.deadline = Instant::now() + ACTION_TIMEOUT;
-        let world = run.snapshot(stream, &mut Evidence::Idle)?;
+        let mut world = run.snapshot(stream, &mut Evidence::Idle)?;
         let position = run.route_position.unwrap_or(world.own.position);
         if !GLUDIN.contains(position) {
             return Err("ERR-IG-034: персонаж за границей Gludin".into());
@@ -1029,6 +1031,9 @@ fn visit_city(
             ))?;
         }
         survey
+            .districts
+            .reconsider(position, &mut survey.sectors, &mut record)?;
+        survey
             .coverage
             .scan(position, &mut survey.sectors, &mut record)?;
         if survey.sectors.is_empty() && survey.coverage.estimated() > 0 {
@@ -1048,6 +1053,7 @@ fn visit_city(
             continue;
         }
         let retries_before = navigator.smoothing_retries;
+        let slice = Instant::now();
         let Some(mut target) = survey.next(&world, position, navigator)? else {
             if idle {
                 break;
@@ -1060,8 +1066,11 @@ fn visit_city(
         let id = target.id;
         let primary = target.position;
         survey.interrupted = Some(target);
+        if id != 0 {
+            planning = planning::Planning::default();
+        }
         if id == 0 {
-            navigator.begin_sector(primary);
+            planning.observe(position, &world, slice);
             if distance_squared(position, primary) <= u128::from(SECTOR_RADIUS).pow(2)
                 && navigator.clear_to_target(position, primary)?
             {
@@ -1070,6 +1079,11 @@ fn visit_city(
                 continue;
             }
             navigator.update_actors(super::obstacles(&world, 0));
+            if let Some(step) = planning.check(position, primary, survey, navigator, &mut record)? {
+                planning::depart(run, stream, &world, target, step, &mut record)?;
+                continue;
+            }
+            navigator.begin_sector(primary);
             let mut tried = survey.districts.tried(primary).unwrap_or_default().to_vec();
             let mut choices = Vec::new();
             if tried.is_empty()
@@ -1085,24 +1099,38 @@ fn visit_city(
                 6 - choices.len(),
                 survey.retrying_sectors,
             )?);
-            let Some(chosen) = navigator.rated_sector(
+            let before = choices.len();
+            if !survey.retrying_sectors {
+                planning.filter(&mut choices);
+            }
+            let choice = navigator.rated_sector(
                 position,
                 primary,
                 &choices,
                 &survey.sectors,
                 survey.retrying_sectors,
                 &mut record,
-            )?
-            else {
+            )?;
+            let Some((chosen, known)) = choice.selected else {
                 if !survey.retrying_sectors {
                     record(&format!(
                         "event=city_sector_expand point={primary:?} next=retry"
                     ))?;
                 }
                 navigator.save_sector_obstacles(primary);
-                survey.defer_district(primary, position, "unsafe_site", &mut record)?;
+                let reason = if before > choices.len() {
+                    "cached_approach"
+                } else {
+                    choice.reason
+                };
+                survey.defer_district(primary, position, reason, &mut record)?;
                 continue;
             };
+            if !planning.allow_search(primary, survey.retrying_sectors, known) {
+                navigator.save_sector_obstacles(primary);
+                survey.defer_district(primary, position, "unconfirmed_approach", &mut record)?;
+                continue;
+            }
             target.position = chosen;
             survey.districts.changed += usize::from(primary != chosen);
         }
@@ -1147,7 +1175,6 @@ fn visit_city(
         ))?;
         let radius = if id == 0 { SECTOR_RADIUS } else { VISIT_RADIUS };
         run.update_actors(&world, id);
-        let survey = run.city.as_ref().unwrap();
         let navigator = run.navigator.as_mut().unwrap();
         let started = Instant::now();
         let mut route = navigator.route_with_passages(position, point, radius, &mut record)?;
@@ -1155,6 +1182,31 @@ fn visit_city(
         let search_us = started.elapsed().as_micros();
         run.steering.search_times.push(search_us as u64);
         run.steering.search_us += search_us;
+        if id == 0 && planning::refresh_due(slice) {
+            record(&format!(
+                "event=city_planning_poll origin={position:?} elapsed_ms={}",
+                slice.elapsed().as_millis()
+            ))?;
+            let latest = run.snapshot(stream, &mut Evidence::Idle)?;
+            let current = run.route_position.unwrap_or(latest.own.position);
+            let survey = run.city.as_mut().unwrap();
+            if survey.yield_sector(&latest)
+                || current != position
+                || latest.doors_revision != world.doors_revision
+            {
+                run.navigator
+                    .as_mut()
+                    .unwrap()
+                    .save_sector_obstacles(primary);
+                survey.sectors.push(primary);
+                survey.interrupted = None;
+                continue;
+            }
+            world = latest;
+            run.update_actors(&world, 0);
+        }
+        let survey = run.city.as_ref().unwrap();
+        let navigator = run.navigator.as_mut().unwrap();
         if id != 0 && pass == 1 && matches!(route, Route::Found(_)) {
             if let Some(entry) = navigator.deferred_entry() {
                 record(&format!(
@@ -1362,6 +1414,13 @@ fn visit_city(
                     .as_mut()
                     .unwrap()
                     .save_sector_obstacles(primary);
+                if actual == position {
+                    planning.reject(point);
+                    if planning.slow() && !survey.retrying_sectors {
+                        survey.defer_district(primary, actual, skip_reason, &mut record)?;
+                        continue;
+                    }
+                }
                 survey.retry_district(primary, point, actual, skip_reason, &mut record)?;
                 continue;
             }
@@ -1371,6 +1430,7 @@ fn visit_city(
             continue;
         }
         if id == 0 {
+            planning = planning::Planning::default();
             run.city.as_mut().unwrap().districts.reached(primary);
             record(&format!(
                 "event=city_sector_reached point={point:?} primary={primary:?}"

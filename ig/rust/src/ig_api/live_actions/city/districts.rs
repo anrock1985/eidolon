@@ -9,6 +9,7 @@ pub(super) struct Districts {
     trials: HashMap<Position, Vec<Position>>,
     deferred_routes: HashSet<Position>,
     unresolved: BTreeMap<Position, (Position, &'static str)>,
+    reconsidered: HashSet<Position>,
     reopened: usize,
     pub(super) changed: usize,
 }
@@ -39,6 +40,37 @@ impl Districts {
             self.reopened += 1;
             sectors.push(primary);
             record(&format!("event=city_sector_reopened point={primary:?}"))?;
+        }
+        Ok(())
+    }
+
+    // Новая точка старта может дать другой путь. Не переоткрываем одну
+    // и ту же цель на каждом развороте между двумя улицами.
+    pub(super) fn reconsider(
+        &mut self,
+        here: Position,
+        sectors: &mut Vec<Position>,
+        record: &mut impl FnMut(&str) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let candidates: Vec<_> = self
+            .unresolved
+            .iter()
+            .filter_map(|(&point, &(origin, reason))| {
+                (reason != "unsafe_site"
+                    && !self.reconsidered.contains(&point)
+                    && super::super::trail::xy(here, origin) >= 640 * 640
+                    && distance_squared(here, point) < distance_squared(origin, point))
+                .then_some(point)
+            })
+            .collect();
+        for point in candidates {
+            self.reconsidered.insert(point);
+            self.reached(point);
+            self.reopened += 1;
+            sectors.push(point);
+            record(&format!(
+                "event=city_sector_reopened point={point:?} origin={here:?} reason=closer_origin"
+            ))?;
         }
         Ok(())
     }
@@ -148,6 +180,34 @@ impl Survey {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_origin_reopens_a_failed_approach_once_without_credit() {
+        let mut districts = Districts::default();
+        let mut sectors = vec![];
+        let point = [2000, 0, 0];
+        districts
+            .unresolved
+            .insert(point, ([0; 3], "unsafe_approach"));
+        for here in [[0, 0, 800], [-700, 0, 0], [639, 0, 0]] {
+            districts
+                .reconsider(here, &mut sectors, &mut |_| Ok(()))
+                .unwrap();
+            assert!(sectors.is_empty());
+        }
+        districts
+            .reconsider([640, 0, 0], &mut sectors, &mut |_| Ok(()))
+            .unwrap();
+        assert_eq!(sectors.pop(), Some(point));
+        districts
+            .unresolved
+            .insert(point, ([640, 0, 0], "unsafe_approach"));
+        districts
+            .reconsider([1400, 0, 0], &mut sectors, &mut |_| Ok(()))
+            .unwrap();
+        assert!(sectors.is_empty());
+        assert_eq!(districts.report(&mut |_| Ok(())).unwrap(), 1);
+    }
 
     #[test]
     fn passing_retires_deferred_districts_once_and_only_on_the_right_floor() {

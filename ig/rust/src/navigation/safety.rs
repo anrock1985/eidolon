@@ -10,9 +10,18 @@ struct Site {
     roughness: f64,
 }
 
+pub(crate) struct SectorChoice {
+    pub(crate) selected: Option<(Position, bool)>,
+    pub(crate) reason: &'static str,
+}
+
+// Снимок препятствий неизменен только внутри одного сравнения площадок.
+type SideCache = HashMap<(Position, i32, i32), (i32, i32)>;
+
 #[derive(Default)]
 struct Profile {
     width: i32,
+    bottleneck: Option<(Position, u32, &'static str)>,
     narrow: i32,
     ascent: u64,
     descent: u64,
@@ -170,12 +179,75 @@ impl Navigator {
         }))
     }
 
-    fn profile(&mut self, mut from: Position, path: &[Position]) -> Result<Profile, String> {
+    pub(crate) fn open_departure(&mut self, point: Position) -> Result<bool, String> {
+        Ok(self.site(point)?.is_some())
+    }
+
+    // Временная опора не закрывает район. Сначала ищем место по направлению
+    // к цели, затем проверяем боковые варианты и обратную дорогу.
+    pub(crate) fn street_step(
+        &mut self,
+        from: Position,
+        goal: Position,
+        visited: &[Position],
+    ) -> Result<Option<Position>, String> {
+        let mut options = Vec::new();
+        for radius in [256, 384, 512, 768] {
+            for i in 0..16 {
+                let angle = f64::from(i) * std::f64::consts::TAU / 16.;
+                let mut p = offset(
+                    from,
+                    angle.cos() * f64::from(radius),
+                    angle.sin() * f64::from(radius),
+                );
+                if self.bounds.is_some_and(|b| !b.contains(p))
+                    || visited
+                        .iter()
+                        .any(|&old| distance_squared(old, p) < 192 * 192)
+                {
+                    continue;
+                }
+                let Some(node) = self.node_at(p)? else {
+                    continue;
+                };
+                p[2] = node.z;
+                if from[2].abs_diff(p[2]) > 64 || !self.on_city_floor(p)? {
+                    continue;
+                }
+                let cost = distance_squared(p, goal).isqrt() + (radius as u128 * 3 / 4);
+                options.push((cost, p));
+            }
+        }
+        options.sort_unstable();
+        for (_, p) in options {
+            if self.can_walk(from, p)?
+                && self.can_walk(p, from)?
+                && self.profile(from, &[p])?.safe(false)
+                && self.open_departure(p)?
+            {
+                return Ok(Some(p));
+            }
+        }
+        Ok(None)
+    }
+
+    fn profile(&mut self, from: Position, path: &[Position]) -> Result<Profile, String> {
+        self.measure_path(from, path, &mut SideCache::new())
+    }
+
+    fn measure_path(
+        &mut self,
+        mut from: Position,
+        path: &[Position],
+        sides: &mut SideCache,
+    ) -> Result<Profile, String> {
         let mut profile = Profile {
             width: 192,
             ..Default::default()
         };
         let mut narrow = 0;
+        let mut travelled = 0.;
+        let mut leaving = true;
         for &to in path {
             let dx = f64::from(to[0] - from[0]);
             let dy = f64::from(to[1] - from[1]);
@@ -187,27 +259,70 @@ impl Navigator {
                 profile.steep += dz as u64;
             }
             let steps = (length / 16.).ceil() as usize;
+            // Согласованный переход между слоями проверяется механизмом
+            // проходов. Интерполяция пола внутри проёма здесь недостоверна.
+            if self
+                .passage_to(to)
+                .is_some_and(|link| passages::Passage::near(from, link.start))
+                && self.actors_clear(from, to)
+                && self.clear_of_doors(from, to)
+            {
+                from = to;
+                travelled += length;
+                narrow = 0;
+                leaving = false;
+                continue;
+            }
             for i in 1..=steps {
                 let t = i as f64 / steps as f64;
+                let distance = (travelled + length * t).round() as u32;
                 let mut p = offset(from, dx * t, dy * t);
                 p[2] += (f64::from(dz) * t).round() as i32;
                 let Some(node) = self.node_at(p)? else {
-                    profile.width = 0;
+                    profile.measure(0, p, distance, "missing_floor");
                     continue;
                 };
                 if node.z.abs_diff(p[2]) > 40 || self.collision_cost(p) > 0 {
-                    profile.width = 0;
+                    let reason = if node.z.abs_diff(p[2]) > 40 {
+                        "height"
+                    } else {
+                        "collision"
+                    };
+                    profile.measure(0, p, distance, reason);
                     continue;
                 }
                 p[2] = node.z;
-                let left = self.side_room(p, -dy / length, dx / length, 96)?;
-                let right = self.side_room(p, dy / length, -dx / length, 96)?;
+                let key = (p, to[0] - from[0], to[1] - from[1]);
+                let (left, right) = if let Some(&known) = sides.get(&key) {
+                    known
+                } else {
+                    let room = (
+                        self.side_room(p, -dy / length, dx / length, 96)?,
+                        self.side_room(p, dy / length, -dx / length, 96)?,
+                    );
+                    sides.insert(key, room);
+                    room
+                };
                 let width = 2 * left.min(right);
-                profile.width = profile.width.min(width);
+                // Только начальное стеснение. После выхода на улицу даже
+                // короткое новое сужение проходит обычную проверку.
+                leaving &= distance <= 128 && width < 96;
+                if leaving
+                    && left + right >= 80
+                    && self.can_walk(from, p)?
+                    && self.can_walk(p, from)?
+                {
+                    continue;
+                }
+                profile.measure(width, p, distance, "side_clearance");
                 narrow = if width < 96 { narrow + 16 } else { 0 };
                 profile.narrow = profile.narrow.max(narrow);
             }
+            travelled += length;
             from = to;
+        }
+        if leaving && travelled > 0. {
+            profile.measure(0, from, travelled as u32, "no_open_exit");
         }
         Ok(profile)
     }
@@ -221,6 +336,9 @@ impl Navigator {
         log: &mut impl FnMut(&str) -> Result<(), String>,
     ) -> Result<bool, String> {
         let profile = self.profile(from, path)?;
+        if let Some((point, distance, reason)) = profile.bottleneck {
+            log(&format!("event=route_bottleneck origin={from:?} point={point:?} distance={distance} reason={reason} width={}", profile.width))?;
+        }
         log(&format!(
             "event=route_clearance point={goal:?} width={} longest_narrow={}",
             profile.width, profile.narrow
@@ -254,9 +372,15 @@ impl Navigator {
         remaining: &[Position],
         retry: bool,
         log: &mut impl FnMut(&str) -> Result<(), String>,
-    ) -> Result<Option<Position>, String> {
+    ) -> Result<SectorChoice, String> {
         let mut best = None;
+        let mut sides = SideCache::new();
+        let mut reason = "unsafe_site";
+        let started = Instant::now();
         for &p in choices {
+            if best.is_some() && started.elapsed() >= std::time::Duration::from_millis(500) {
+                break;
+            }
             let Some(site) = self.site(p)? else {
                 log(&format!(
                     "event=city_sector_rejected point={p:?} reason=site"
@@ -265,10 +389,11 @@ impl Navigator {
             };
             // Ограниченная разведка может не найти дальнюю дорогу. Такую
             // точку оставляем для полной проверки с учётом проходов.
+            reason = "unsafe_approach";
             let path = self.bounded_path(from, p, super::super::SECTOR_RADIUS)?;
             let direct = (distance_squared(from, p) as f64).sqrt().max(1.);
             let (width, efficiency, terrain) = if let Some(path) = path.as_ref() {
-                let profile = self.profile(from, path)?;
+                let profile = self.measure_path(from, path, &mut sides)?;
                 if !profile.safe(retry)
                     || (!retry && Self::sector_cost(from, p, path) > (direct * 1.65).max(1024.))
                 {
@@ -301,15 +426,25 @@ impl Navigator {
                 log(&format!(
                     "event=city_sector_rejected point={p:?} reason=rating"
                 ))?;
-            } else if best.is_none_or(|(old, _)| score > old) {
-                best = Some((score, p));
+            } else if best.is_none_or(|(known, old, _)| (path.is_some(), score) > (known, old)) {
+                best = Some((path.is_some(), score, p));
             }
         }
-        Ok(best.map(|(_, p)| p))
+        Ok(SectorChoice {
+            selected: best.map(|(known, _, p)| (p, known)),
+            reason,
+        })
     }
 }
 
 impl Profile {
+    fn measure(&mut self, width: i32, point: Position, distance: u32, reason: &'static str) {
+        if width < self.width {
+            self.width = width;
+            self.bottleneck = Some((point, distance, reason));
+        }
+    }
+
     fn safe(&self, retry: bool) -> bool {
         self.steep < 192 && (self.width >= 96 || (retry && self.width >= 64 && self.narrow <= 64))
     }
@@ -342,6 +477,39 @@ mod tests {
         p.width = 128;
         p.steep = 232;
         assert!(!p.safe(true));
+    }
+
+    #[test]
+    #[ignore = "Нужна геодата Gludin"]
+    fn gludin_082_departs_before_repeating_the_survey() {
+        let mut nav = Navigator::new(std::env::var("EIDOLON_GEODATA_SAMPLE").unwrap());
+        let bounds = CityBounds {
+            center: [-82000, 151000],
+            radius: 4096,
+        };
+        let goal = [-85032, 151000, -3104];
+        nav.city_sectors(goal, bounds).unwrap();
+        for from in [
+            [-80444, 153283, -3178],
+            [-81475, 152211, -3124],
+            [-80257, 150760, -3041],
+            [-82083, 149420, -3124],
+        ] {
+            let exit = nav.street_exit(from).unwrap();
+            let step = nav.street_step(from, goal, &[]).unwrap();
+            println!(
+                "from={from:?} exit={exit:?} step={step:?} open={:?}",
+                nav.open_departure(from)
+            );
+            if let Some(link) = exit {
+                assert!(matches!(
+                    nav.route_to_exit(from, link.end, &mut |_| Ok(())).unwrap(),
+                    super::super::super::Route::Found(_)
+                ));
+            } else {
+                assert!(step.is_some(), "{from:?}");
+            }
+        }
     }
 
     #[test]

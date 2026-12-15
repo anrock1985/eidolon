@@ -317,6 +317,125 @@ fn prefers_a_comparable_open_goal_without_losing_the_deferred_visit() {
 }
 
 #[test]
+fn planning_rechecks_on_motion_door_or_actor_change_and_keeps_real_paths() {
+    let mut state = planning::Planning::default();
+    let mut world = scene();
+    let from = world.own.position;
+    let primary = [1480, 1000, 0];
+    let now = Instant::now();
+    state.observe(from, &world, now);
+    for i in 0..3 {
+        assert!(state.allow_search(primary, false, false));
+        state.reject([1480 + i * 96, 1000, 0]);
+    }
+    state.observe(from, &world, now);
+    assert!(!state.allow_search(primary, false, false));
+    assert!(state.allow_search(primary, true, false));
+    assert!(state.allow_search(primary, false, true));
+    let mut choices = vec![primary];
+    state.filter(&mut choices);
+    assert!(choices.is_empty());
+    world.doors_revision = Some(8);
+    state.observe(from, &world, now);
+    assert!(state.allow_search(primary, false, false));
+    world.actors.push(actor(999, 2, 900));
+    state.observe(from, &world, now);
+    assert!(state.allow_search(primary, false, false));
+    state.observe([1400, 1000, 0], &world, now);
+    assert!(!state.slow());
+}
+
+#[test]
+fn three_failures_or_two_seconds_trigger_one_open_step() {
+    let mut nav = super::super::tests::flat_navigation().navigator.unwrap();
+    let from = [1000, 1000, 0];
+    let goal = [1750, 1000, 0];
+    nav.city_sectors(
+        from,
+        CityBounds {
+            center: [1000, 1000],
+            radius: 896,
+        },
+    )
+    .unwrap();
+    let survey = Survey::new(GLUDIN, vec![goal]);
+    for timed in [true, false] {
+        let mut state = planning::Planning::default();
+        let mut events = Vec::new();
+        let mut log = |s: &str| {
+            events.push(s.to_string());
+            Ok(())
+        };
+        let start = if timed {
+            Instant::now() - Duration::from_secs(3)
+        } else {
+            Instant::now()
+        };
+        state.observe(from, &scene(), start);
+        if !timed {
+            for _ in 0..3 {
+                assert!(state
+                    .check(from, goal, &survey, &mut nav, &mut log)
+                    .unwrap()
+                    .is_none());
+                state.reject(goal);
+            }
+        }
+        let (step, exit) = state
+            .check(from, goal, &survey, &mut nav, &mut log)
+            .unwrap()
+            .unwrap();
+        assert!(exit.is_none() && nav.open_departure(step).unwrap());
+        assert!(distance_squared(step, goal) < distance_squared(from, goal));
+        assert!(state
+            .check(from, goal, &survey, &mut nav, &mut log)
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            events
+                .iter()
+                .filter(|s| s.contains("city_planning_slow"))
+                .count(),
+            usize::from(timed)
+        );
+    }
+}
+
+#[test]
+fn asymmetric_clearance_applies_only_until_the_street_opens() {
+    let mut nav = super::super::tests::flat_navigation().navigator.unwrap();
+    let from = [1000, 1000, 0];
+    let goal = [1480, 1000, 0];
+    nav.city_sectors(
+        from,
+        CityBounds {
+            center: [1000, 1000],
+            radius: 896,
+        },
+    )
+    .unwrap();
+    let mut events = Vec::new();
+    let mut log = |s: &str| {
+        events.push(s.to_string());
+        Ok(())
+    };
+    nav.update_actors([[1016, 1040, 0]].into_iter());
+    assert!(nav
+        .survey_path_safe(from, goal, &[goal], false, &mut log)
+        .unwrap());
+    nav.update_actors([[1016, 1040, 0], [1240, 1040, 0]].into_iter());
+    assert!(!nav
+        .survey_path_safe(from, goal, &[goal], false, &mut log)
+        .unwrap());
+    assert!(events.iter().any(|e| e.contains("event=route_bottleneck")
+        && e.contains("reason=side_clearance")
+        && e.split_whitespace()
+            .find_map(|field| field.strip_prefix("distance="))
+            .and_then(|value| value.parse::<u32>().ok())
+            .is_some_and(|distance| (208..=272).contains(&distance))));
+}
+
+#[test]
 fn open_sector_allows_a_real_path_and_keeps_clearance() {
     let mut nav = super::super::tests::flat_navigation().navigator.unwrap();
     let position = [1000, 1000, 0];
@@ -329,8 +448,9 @@ fn open_sector_allows_a_real_path_and_keeps_clearance() {
     let mut log = |_: &str| Ok(());
     assert_eq!(
         nav.rated_sector(position, goal, &[goal], &sectors, false, &mut log)
-            .unwrap(),
-        Some(goal)
+            .unwrap()
+            .selected,
+        Some((goal, true))
     );
     assert!(nav
         .survey_path_safe(position, goal, &[goal], false, &mut log)

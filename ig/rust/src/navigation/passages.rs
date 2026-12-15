@@ -193,6 +193,25 @@ impl Navigator {
         Ok((exits, closed))
     }
 
+    // В отличие от старта в изолированной комнате сохраняем карту возврата
+    // всего города. Выход должен вести обратно на её проходимую часть.
+    #[cfg(any(windows, test))]
+    pub(crate) fn street_exit(&mut self, from: Position) -> Result<Option<Passage>, String> {
+        if self.on_city_floor(from)? {
+            return Ok(None);
+        }
+        let Some(node) = self.node_at(from)? else {
+            return Ok(None);
+        };
+        let area = self.discover(node)?;
+        for link in self.options(area, true) {
+            if self.on_city_floor(link.end)? && self.actors_clear(link.start, link.end) {
+                return Ok(Some(link));
+            }
+        }
+        Ok(None)
+    }
+
     pub(crate) fn route_to_exit(
         &mut self,
         from: Position,
