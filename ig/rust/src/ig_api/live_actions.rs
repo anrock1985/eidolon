@@ -37,6 +37,7 @@ const CHAT_TIMEOUT: Duration = Duration::from_secs(5);
 pub(super) const NAVIGATION_TIMEOUT: Duration = Duration::from_secs(60);
 /// Отрезок считается пройденным, когда клиент подошёл к точке настолько.
 const LEG_TOLERANCE: u32 = 24;
+const RECOVERY_RADIUS: u32 = 12;
 const MAX_TURN_DISTANCE: u32 = 224;
 const LEG_TOLERANCE_SQUARED: u128 = (LEG_TOLERANCE as u128) * (LEG_TOLERANCE as u128);
 /// Застревание подтверждают только новые наблюдения без приближения к точке.
@@ -336,7 +337,7 @@ struct RouteLeg {
 struct LegSample {
     position: Position,
     source: &'static str,
-
+    near_endpoint: bool,
     stalled: bool,
     turn_distance: u32,
 }
@@ -820,6 +821,43 @@ impl MovementObservation {
         let along = (dx * delta(0, end) + dy * delta(1, end)) / length;
         let across = (dx * delta(1, end) - dy * delta(0, end)) / length;
         (across.abs() <= 16.0 && (-16.0..=length - 48.0).contains(&along)).then_some(end)
+    }
+
+    // В 0.2.76 последний отчёт часто отставал от назначения на 5–9 единиц.
+    // Применяем только на свежем отчёте. Промежуточный Moved может смениться
+    // через один опрос, поэтому сверяем его и с запрошенной точкой.
+    fn near_endpoint(&self) -> bool {
+        let (Some(client), Some(end), None) = (self.client, self.destination, self.actual) else {
+            return false;
+        };
+        let (Some(sent), Some((tick, position))) = (client.observed_tick, client.report) else {
+            return false;
+        };
+        let waypoint = client.destination;
+        if tick <= sent
+            || trail::xy(end, waypoint) > 24 * 24
+            || end[2].abs_diff(waypoint[2]) > 32
+            || trail::xy(position, end) > 12 * 12
+            || position[2].abs_diff(end[2]) > 16
+            || position[2].abs_diff(waypoint[2]) > 40
+            || trail::xy(position, waypoint) >= trail::xy(client.origin, waypoint)
+        {
+            return false;
+        }
+
+        // Остаток направлен по ходу движения. Боковой снос и проход
+        // мимо точки не дают права расширять допуск.
+        let dx = f64::from(end[0]) - f64::from(client.origin[0]);
+        let dy = f64::from(end[1]) - f64::from(client.origin[1]);
+        let x = f64::from(end[0]) - f64::from(position[0]);
+        let y = f64::from(end[1]) - f64::from(position[1]);
+        let length = dx.hypot(dy);
+        if length < 16.0 {
+            return false;
+        }
+        let along = (x * dx + y * dy) / length;
+        let across = (x * dy - y * dx) / length;
+        along >= 0.0 && length - along >= 16.0 && across.abs() <= 4.0
     }
 
     fn fresh_sample(&self, previous: Option<Self>) -> Option<(&'static str, Position)> {

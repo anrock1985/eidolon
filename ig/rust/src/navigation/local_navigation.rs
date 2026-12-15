@@ -99,6 +99,23 @@ impl Navigator {
         Ok(None)
     }
 
+    // У ворот клиент после уточнения стоит на 86 единиц выше карты.
+    // Нужны два согласованных наблюдения, обратимый шаг и тот же слой
+    // на всём отрезке. Высоту нижней поверхности в команду не подставляем.
+    pub(crate) fn level_step(
+        &mut self,
+        origin: Position,
+        tried: &[Position],
+    ) -> Result<Option<Position>, String> {
+        let Some(start) = self.node_at(origin)? else {
+            return Ok(None);
+        };
+        if !(49..=96).contains(&start.z.abs_diff(origin[2])) {
+            return Ok(None);
+        }
+        self.offset_exit(origin, start, 0, tried, None)
+    }
+
     fn local_path(
         &mut self,
         origin: Position,
@@ -218,6 +235,6 @@ impl Navigator {
             }
             return Ok(None);
         }
-        Ok(Some(self.smooth(origin, &path)?))
+        self.smooth(origin, &path)
     }
 }

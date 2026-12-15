@@ -387,6 +387,7 @@ fn gludin_turn_and_sector_recovery_of_0_2_45() {
         position: [-84833, 152021, -3129],
         source: CLIENT_REPORT,
 
+        near_endpoint: false,
         stalled: false,
         turn_distance: 24,
     };
@@ -491,6 +492,7 @@ fn umos_short_turn_uses_client_origin_without_server_destination() {
     let report = LegSample {
         position: leg.origin,
         source: CLIENT_REPORT,
+        near_endpoint: false,
         stalled: false,
         turn_distance: 24,
     };
@@ -514,6 +516,7 @@ fn rounded_micro_step_does_not_wait_for_another_report() {
         position: leg.origin,
         source: CLIENT_REPORT,
 
+        near_endpoint: false,
         stalled: false,
         turn_distance: 24,
     };
@@ -542,6 +545,7 @@ fn short_turn_of_0_2_53_uses_fresh_correction_before_reports_stop() {
         position: leg.origin,
         source: CLIENT_REPORT,
 
+        near_endpoint: false,
         stalled: false,
         turn_distance: 24,
     };
@@ -652,6 +656,7 @@ fn gludin_door_replans_from_the_last_report_of_0_2_43() {
         position,
         source: CLIENT_REPORT,
 
+        near_endpoint: false,
         stalled: false,
         turn_distance: 24,
     };
@@ -697,6 +702,7 @@ fn approaching_player_counts_even_when_pawn_has_not_moved_yet() {
         position: origin,
         source: CLIENT_REPORT,
 
+        near_endpoint: false,
         stalled: false,
         turn_distance: 24,
     };
@@ -716,7 +722,7 @@ fn approaching_player_counts_even_when_pawn_has_not_moved_yet() {
     assert!(run.next_seq().unwrap_err().starts_with("ERR-IG-025"));
 }
 
-struct Snapshots(Cursor<Vec<u8>>, Vec<Vec<u8>>);
+pub(super) struct Snapshots(pub(super) Cursor<Vec<u8>>, pub(super) Vec<Vec<u8>>);
 
 impl Read for Snapshots {
     fn read(&mut self, data: &mut [u8]) -> io::Result<usize> {
@@ -1147,7 +1153,7 @@ fn only_client_updates_navigation_between_commands() {
     }
 }
 
-fn hall_snapshot(start: Position, seq: u32) -> Vec<u8> {
+pub(super) fn hall_snapshot(start: Position, seq: u32) -> Vec<u8> {
     let goal = ActorSummary {
         position: [-84596, 152253, -3125],
         ..actor(2, 2, 0)
@@ -1182,7 +1188,7 @@ fn hall_snapshot(start: Position, seq: u32) -> Vec<u8> {
     snapshot
 }
 
-fn hall_movement(
+pub(super) fn hall_movement(
     replies: &mut Vec<u8>,
     seq: u32,
     origin: Position,
@@ -2113,6 +2119,7 @@ fn sacks_of_0_2_64_recognize_the_loop_before_the_short_step_times_out() {
         position: leg.origin,
         source: CLIENT_REPORT,
 
+        near_endpoint: false,
         stalled: false,
         turn_distance: 24,
     };
@@ -2293,6 +2300,7 @@ fn gludin_cart_and_buildings_of_0_2_47() {
         position: actual,
         source: CLIENT_REPORT,
 
+        near_endpoint: false,
         stalled: false,
         turn_distance: 24,
     };

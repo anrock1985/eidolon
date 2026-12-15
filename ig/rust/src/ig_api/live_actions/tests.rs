@@ -22,6 +22,7 @@ fn wall_of_0_2_62_replans_before_reports_stop() {
         position: [151, 142, 3],
         source: CLIENT_REPORT,
 
+        near_endpoint: false,
         stalled: false,
         turn_distance: LEG_TOLERANCE,
     };
@@ -385,6 +386,7 @@ fn sector_edge_of_0_2_59_does_not_wait_for_another_report() {
         position: [292, 330, -17],
         source: CLIENT_REPORT,
 
+        near_endpoint: false,
         stalled: false,
         turn_distance: LEG_TOLERANCE,
     };
@@ -415,6 +417,7 @@ fn corrected_height_requires_a_safe_next_layer() {
         position: [146, 153, -1],
         source: CLIENT_REPORT,
 
+        near_endpoint: false,
         stalled: false,
         turn_distance: LEG_TOLERANCE,
     };
@@ -448,6 +451,7 @@ fn adjusted_destination_does_not_cancel_progress_or_an_open_turn() {
         position,
         source: CLIENT_REPORT,
 
+        near_endpoint: false,
         stalled,
         turn_distance: LEG_TOLERANCE,
     };
@@ -799,6 +803,7 @@ fn guildsman_turn_replans_from_either_last_report_of_0_2_49() {
             position,
             source: CLIENT_REPORT,
 
+            near_endpoint: false,
             stalled: false,
             turn_distance: 24,
         };
@@ -1099,6 +1104,7 @@ fn distant_npc_updates_keep_the_route_until_the_neighborhood() {
         position: [x, 152, 0],
         source: CLIENT_REPORT,
 
+        near_endpoint: false,
         stalled: false,
         turn_distance: LEG_TOLERANCE,
     };
@@ -1172,6 +1178,7 @@ fn alternate_approach_replays_both_finishes_of_0_2_44() {
             position,
             source: CLIENT_REPORT,
 
+            near_endpoint: false,
             stalled: false,
             turn_distance: LEG_TOLERANCE,
         };
@@ -1215,6 +1222,7 @@ fn client_at_the_goal_finishes_a_single_approach() {
         position: leg.waypoint,
         source,
 
+        near_endpoint: false,
         stalled: true,
         turn_distance: LEG_TOLERANCE,
     };
@@ -1358,6 +1366,7 @@ fn monument_and_door_recover_from_reports_of_0_2_46() {
         position,
         source: CLIENT_REPORT,
 
+        near_endpoint: false,
         stalled: false,
         turn_distance: LEG_TOLERANCE,
     };
@@ -1469,6 +1478,7 @@ fn guard_turn_replans_from_the_actual_position_of_0_2_40() {
         position,
         source: CLIENT_REPORT,
 
+        near_endpoint: false,
         stalled: false,
         turn_distance: LEG_TOLERANCE,
     };
@@ -1508,6 +1518,7 @@ fn actor_on_next_leg_of_0_2_58_triggers_an_early_detour() {
         position,
         source: CLIENT_REPORT,
 
+        near_endpoint: false,
         stalled: false,
         turn_distance: 72,
     };
@@ -1646,6 +1657,7 @@ fn approaching_a_turn_accelerates_polling_only_temporarily() {
         position,
         source: CLIENT_REPORT,
 
+        near_endpoint: false,
         stalled: false,
         turn_distance: limit,
     };
@@ -1832,6 +1844,7 @@ fn passage_requires_actual_motion_and_distinguishes_an_occupied_door() {
         position,
         source: CLIENT_REPORT,
 
+        near_endpoint: false,
         stalled,
         turn_distance: 24,
     };
@@ -2045,6 +2058,7 @@ fn actor_crossing_a_live_leg_forces_a_detour_only_while_present() {
                 "ClientPositionReported"
             },
 
+            near_endpoint: false,
             stalled: false,
             turn_distance: LEG_TOLERANCE,
         };
@@ -2160,6 +2174,7 @@ fn early_turn_requires_clearance_from_the_reported_position() {
         position,
         source: "ClientPositionReported",
 
+        near_endpoint: false,
         stalled: false,
         turn_distance: LEG_TOLERANCE,
     };

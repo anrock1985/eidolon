@@ -1,7 +1,7 @@
 //! Решения о продолжении движения принимаются по исходу команды.
 use super::*;
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) enum NavFailure {
     Unreachable(String),
     Exhausted(String),
@@ -9,6 +9,7 @@ pub(super) enum NavFailure {
     TargetTimeout,
     SectorTimeout,
     SectorEscaped,
+    PositionLost,
     Fatal(String),
 }
 
@@ -19,6 +20,7 @@ impl From<String> for NavFailure {
             city::TARGET_LOST => Self::Lost,
             city::TARGET_TIMEOUT => Self::TargetTimeout,
             city::SECTOR_TIMEOUT => Self::SectorTimeout,
+            city::LEG_EXPIRED => Self::PositionLost,
             DOOR_BLOCKED | LEG_BLOCKED => Self::Unreachable(error),
             _ => Self::Fatal(error),
         }
@@ -38,8 +40,9 @@ impl From<NavFailure> for String {
             NavFailure::Lost => city::TARGET_LOST.into(),
             NavFailure::TargetTimeout => city::TARGET_TIMEOUT.into(),
             NavFailure::SectorTimeout => city::SECTOR_TIMEOUT.into(),
+            NavFailure::PositionLost => city::LEG_EXPIRED.into(),
             NavFailure::SectorEscaped => {
-                "ERR-IG-035: после выхода из ловушки район пропущен".into()
+                "ERR-IG-035: после выхода из ловушки нужен новый подход к району".into()
             }
         }
     }
@@ -55,6 +58,7 @@ pub(super) struct Recovery {
     tried: Vec<Position>,
     small_steps: Vec<Position>,
     retried: bool,
+    retreated: bool,
 }
 
 impl Recovery {
@@ -65,7 +69,7 @@ impl Recovery {
     pub(super) fn repeating(&self, here: Position) -> bool {
         self.anchor
             .is_some_and(|start| distance_squared(start, here) <= 48 * 48)
-            && !self.tried.is_empty()
+            && (!self.tried.is_empty() || !self.small_steps.is_empty() || self.retreated)
     }
 
     pub(super) fn begin(
@@ -122,6 +126,30 @@ impl Recovery {
 }
 
 impl ActionRun {
+    fn observe_recovery_floor(
+        &mut self,
+        here: Position,
+        latest: Position,
+        tick: Option<u64>,
+        record: &mut impl FnMut(&str) -> Result<(), String>,
+    ) -> Result<(), String> {
+        if tick.is_some()
+            && self.client_tick > tick
+            && here[2].abs_diff(latest[2]) <= 16
+            && (12 * 12..=192 * 192).contains(&trail::xy(here, latest))
+            && self
+                .navigator
+                .as_mut()
+                .unwrap()
+                .observe_floor(here, latest)?
+        {
+            record(&format!(
+                "event=recovery_floor_updated from={here:?} position={latest:?}"
+            ))?;
+        }
+        Ok(())
+    }
+
     pub(super) fn small_steps(
         &mut self,
         stream: &mut (impl Read + Write),
@@ -132,10 +160,12 @@ impl ActionRun {
         }
         for _ in 0..=8 {
             let here = self.route_position.ok_or(TRAPPED)?;
+            let tick = self.client_tick;
             let world = self.snapshot(stream, &mut Evidence::Idle)?;
             self.update_actors(&world, 0);
             self.refresh_doors(stream, &mut Evidence::Idle, here, record)?;
-            if self.route_position != Some(here) {
+            if let Some(latest) = self.route_position.filter(|&p| p != here) {
+                self.observe_recovery_floor(here, latest, tick, record)?;
                 continue;
             }
             let history = &mut self.steering.recovery;
@@ -162,7 +192,11 @@ impl ActionRun {
                     continue;
                 }
                 None => {
-                    let Some(point) = nav.recheck_exit(here, &excluded)? else {
+                    let choice = match nav.recheck_exit(here, &excluded)? {
+                        Some(point) => Some(point),
+                        None => nav.level_step(here, &excluded)?,
+                    };
+                    let Some(point) = choice else {
                         record(&format!("event=recovery_no_exit episode={episode} position={here:?} reason=no_reversible_direction"))?;
                         break;
                     };
@@ -275,20 +309,25 @@ impl ActionRun {
         failed: Option<Position>,
         record: &mut impl FnMut(&str) -> Result<(), String>,
     ) -> Result<Position, String> {
-        if self.steering.recovery.repeating(here) && self.steering.trail.has_return(here) {
+        if (self.steering.recovery.repeating(here) || self.steering.local_motion.failures >= 2)
+            && self.steering.trail.has_return(here)
+        {
+            self.steering.trail.repeated += 1;
             return self.return_or_step(stream, here, record);
         }
         self.steering.recovery.begin(here, "maneuver", record)?;
         let episode = self.steering.recovery.id();
         for attempt in 1..=4 {
             let history = &self.steering.recovery.tried;
-            if history.len() >= 4 {
+            if history.len() >= 4 || (history.len() >= 2 && self.steering.trail.has_return(here)) {
                 break;
             }
+            let tick = self.client_tick;
             let world = self.snapshot(stream, &mut Evidence::Idle)?;
             self.update_actors(&world, 0);
             self.refresh_doors(stream, &mut Evidence::Idle, here, record)?;
             if let Some(latest) = self.route_position.filter(|&p| p != here) {
+                self.observe_recovery_floor(here, latest, tick, record)?;
                 here = latest;
                 preferred = None;
                 continue;
@@ -315,7 +354,7 @@ impl ActionRun {
             self.steering.recovery.tried.push(point);
             record(&format!("event=recovery_attempt attempt={attempt} origin={here:?} point={point:?} radius={radius} episode={episode}"))?;
             let reports = self.steering.fresh_samples;
-            match self.maneuver(stream, here, point, 12, record)? {
+            match self.maneuver(stream, here, point, RECOVERY_RADIUS, record)? {
                 LegOutcome::Arrived(p, ..)
                     if p[..2] != here[..2] && p[2].abs_diff(point[2]) <= 32 =>
                 {
@@ -368,8 +407,19 @@ impl ActionRun {
         here: Position,
         record: &mut impl FnMut(&str) -> Result<(), String>,
     ) -> Result<Position, String> {
+        self.return_by_or_step(stream, here, 1, record)
+    }
+
+    pub(super) fn return_by_or_step(
+        &mut self,
+        stream: &mut (impl Read + Write),
+        here: Position,
+        steps: usize,
+        record: &mut impl FnMut(&str) -> Result<(), String>,
+    ) -> Result<Position, String> {
         self.steering.recovery.begin(here, "return", record)?;
-        match self.backtrack(stream, here, record) {
+        self.steering.recovery.retreated = true;
+        match self.backtrack_by(stream, here, steps, record) {
             Err(error) if error == TRAPPED => {
                 let actual = self.route_position.unwrap_or(here);
                 if self.navigator.as_mut().unwrap().has_start_layer(actual)? {

@@ -4,13 +4,71 @@ use super::{
     LegOutcome, LegSample, LocalMotion, MovementObservation, Progress, ReplanReason, RouteLeg,
     WalkMode, CLIENT_REPORT, INVALID_FRAME, LEG_BLOCKED, LEG_STALL, LEG_START_TIMEOUT,
     LEG_TOLERANCE, LEG_TOLERANCE_SQUARED, MAX_REPORT_PAUSE, MAX_TURN_DISTANCE, NPC_NEIGHBORHOOD,
-    POLL_INTERVAL, TRAPPED,
+    POLL_INTERVAL, RECOVERY_RADIUS, TRAPPED,
 };
 use crate::navigation::{Passage, LEG_TIMEOUT_PREFIX};
 use crate::world::{distance_squared, Position};
 use std::io::{Read, Write};
 use std::thread;
 use std::time::{Duration, Instant};
+
+// В серии 0.2.77 после промежуточного Moved следующий отчёт приходил
+// через 281–313 мс. Окно привязано к отчёту, а не к длительности команды.
+const SETTLE: Duration = Duration::from_millis(450);
+
+struct PendingEnd {
+    since: Instant,
+    report: (u64, Position),
+    end: Position,
+    stale: u32,
+}
+
+impl PendingEnd {
+    fn candidate(observation: MovementObservation, now: Instant) -> Option<Self> {
+        let client = observation.client?;
+        let report = client.report?;
+        let end = observation.destination?;
+        let position = report.1;
+        if report.0 <= client.observed_tick?
+            || observation.actual.is_some()
+            || super::trail::xy(position, end) > 12 * 12
+            || position[2].abs_diff(end[2]) > 16
+            || super::trail::xy(position, client.destination) > 48 * 48
+            || super::trail::xy(position, client.destination)
+                > super::trail::xy(client.origin, client.destination)
+        {
+            return None;
+        }
+        Some(Self {
+            since: now,
+            report,
+            end,
+            stale: observation.stale,
+        })
+    }
+
+    fn valid(&self, observation: MovementObservation, now: Instant) -> bool {
+        now.duration_since(self.since) <= SETTLE + POLL_INTERVAL
+            && observation.client.and_then(|client| client.report) == Some(self.report)
+            && observation.destination == Some(self.end)
+            && observation.actual.is_none()
+            && observation.stale == self.stale
+    }
+
+    fn ready(&self, now: Instant) -> bool {
+        now.duration_since(self.since) >= SETTLE
+    }
+
+    fn reason(&self, leg: &RouteLeg) -> ReplanReason {
+        if self.report.1[2].abs_diff(leg.waypoint[2]) > 48 {
+            ReplanReason::HeightCorrection
+        } else if self.report.1 == leg.origin {
+            ReplanReason::NoProgress
+        } else {
+            ReplanReason::TurnClearance
+        }
+    }
+}
 
 impl ActionRun {
     pub(super) fn leave_trap(
@@ -26,7 +84,7 @@ impl ActionRun {
             "event=route_trap_detected origin={origin:?} axis={axis} attempts={attempts}"
         ))?;
         if attempts >= 2 || self.steering.recovery.repeating(origin) {
-            record("event=route_escape_failed reason=limit")?;
+            record("event=route_escape_fallback reason=lateral_limit strategy=return_or_step")?;
             return self.return_or_step(stream, origin, record);
         }
         self.refresh_doors(stream, &mut Evidence::Idle, origin, record)?;
@@ -51,7 +109,9 @@ impl ActionRun {
             Ok(actual) => actual,
             Err(error) if error == TRAPPED => return Err(error),
             Err(error) => {
-                record("event=route_escape_failed reason=unconfirmed")?;
+                record(&format!(
+                    "event=route_escape_failed reason=unconfirmed error={error:?}"
+                ))?;
                 return Err(error);
             }
         };
@@ -182,7 +242,13 @@ impl ActionRun {
             return Ok(None);
         };
         let back = city.retreat_point(origin, nav)?;
-        nav.block_exit(origin, failed)?;
+        // Запоздалое уточнение может подтвердить движение по этому же ребру.
+        // Несовпадение высот само по себе не доказывает блокировку.
+        if origin[2].abs_diff(failed[2]) > 48 {
+            nav.penalize_approach(origin, failed)?;
+        } else {
+            nav.block_exit(origin, failed)?;
+        }
         record(&format!(
             "event=city_retreat origin={origin:?} back={back:?}"
         ))?;
@@ -402,6 +468,7 @@ impl ActionRun {
         let mut tracking_logged = false;
         let mut progress_logged = false;
         let mut resync = None;
+        let mut pending_end = None;
         let timeout = leg_timeout(leg.origin, leg.waypoint);
         loop {
             let poll = Instant::now();
@@ -522,6 +589,7 @@ impl ActionRun {
             } else {
                 Duration::ZERO
             };
+            let discontinuous = reset_speed;
             if let Some((source, position)) = sample {
                 self.steering.fresh_samples += 1;
                 if corrections.is_some() {
@@ -625,10 +693,16 @@ impl ActionRun {
                         observation.client.and_then(|client| client.progress_anchor)
                     ))?;
                 }
+                let near_endpoint = self.city.is_some()
+                    && crossing.is_none()
+                    && !probing
+                    && !lost
+                    && actor.position == target.position
+                    && observation.near_endpoint();
                 let report = LegSample {
                     position,
                     source,
-
+                    near_endpoint,
                     stalled: clipped.is_some()
                         || stationary
                         || now.duration_since(progress.last_progress) >= LEG_STALL,
@@ -772,6 +846,20 @@ impl ActionRun {
                     tracking_logged = true;
                 }
                 if let Some(outcome) = outcome {
+                    if near_endpoint
+                        && (remaining > f64::from(LEG_TOLERANCE) || radius == RECOVERY_RADIUS)
+                    {
+                        let action = match &outcome {
+                            LegOutcome::Arrived(..) => "arrived",
+                            LegOutcome::Turn(_) => "turn",
+                            LegOutcome::Replan { reason, .. } => reason.label(),
+                            LegOutcome::ReturnFromPassage { .. } => "return",
+                        };
+                        record(&format!(
+                            "event=route_near_endpoint command={command} position={position:?} destination={:?} waypoint={:?} pivot={:?} remaining={remaining:.1} action={action}",
+                            observation.destination, leg.waypoint, planned.waypoint
+                        ))?;
+                    }
                     if matches!(outcome, LegOutcome::Turn(_) | LegOutcome::Arrived(..)) {
                         if matches!(outcome, LegOutcome::Turn(_)) {
                             let command_remaining =
@@ -801,6 +889,45 @@ impl ActionRun {
                     return Ok(outcome);
                 }
             }
+            // Сначала обрабатываем обычное достижение и безопасный поворот.
+            // Неоднозначный остаток разрешает только пересчёт с позиции клиента.
+            if sample.is_some() {
+                pending_end = if self.city.is_some()
+                    && crossing.is_none()
+                    && !probing
+                    && (corrections.is_some() || radius == RECOVERY_RADIUS || radius == 8)
+                    && !discontinuous
+                    && !lost
+                    && actor.position == target.position
+                {
+                    PendingEnd::candidate(observation, now)
+                } else {
+                    None
+                };
+            }
+            if let Some(end) = &pending_end {
+                if !end.valid(observation, now)
+                    || self.client_tick != Some(end.report.0)
+                    || self.route_position != Some(end.report.1)
+                    || actor.position != target.position
+                    || lost
+                {
+                    pending_end = None;
+                } else if end.ready(now) {
+                    let reason = end.reason(leg);
+                    let position = end.report.1;
+                    self.steering.trail.settled += 1;
+                    record(&format!(
+                        "event=route_endpoint_replan command={command} position={position:?} end={:?} reason={} wait_ms={}",
+                        end.end, reason.label(), now.duration_since(end.since).as_millis()
+                    ))?;
+                    return Ok(LegOutcome::Replan {
+                        position,
+                        target: actor,
+                        reason,
+                    });
+                }
+            }
             let waiting_for_start = progress.last_report.is_none();
             let elapsed = progress.started.elapsed().saturating_sub(pending_pause);
             let limit = observation.position_timeout(waiting_for_start, timeout);
@@ -827,11 +954,27 @@ impl ActionRun {
                     }
                     record(&format!("event=route_observation_lost command={command}"))?;
                 }
+                record(&format!("event=route_leg_timeout command={command} origin={:?} waypoint={:?} last_report={:?} tick={:?} crossing={} elapsed_ms={}",
+                    leg.origin, leg.waypoint, progress.last_report, self.client_tick, crossing.is_some(), elapsed.as_millis()))?;
                 if crossing.is_some() {
                     record("event=passage_unconfirmed")?;
                     return self.expired_leg(leg, actor, None, progress.last_report);
                 }
-                return self.expired_leg(leg, actor, sample, progress.last_report);
+                let result = self.expired_leg(leg, actor, sample, progress.last_report);
+                if let Err(error) = &result {
+                    if self
+                        .city
+                        .as_ref()
+                        .is_some_and(|city| city.active_destination())
+                        && !probing
+                    {
+                        record(&format!(
+                            "event=route_leg_failed command={command} error={error:?}"
+                        ))?;
+                        return Err(city::LEG_EXPIRED.into());
+                    }
+                }
+                return result;
             }
             if self.navigator.is_some()
                 && waiting_for_start
@@ -850,7 +993,10 @@ impl ActionRun {
             } else {
                 POLL_INTERVAL
             };
-            thread::sleep(interval);
+            let wait = pending_end.as_ref().map_or(interval, |end| {
+                interval.min(SETTLE.saturating_sub(end.since.elapsed()))
+            });
+            thread::sleep(wait);
         }
     }
 
@@ -872,8 +1018,10 @@ impl ActionRun {
                 });
             }
         }
+        let last =
+            last_report.map_or_else(|| "нет отчёта".to_owned(), |point| format!("{point:?}"));
         Err(format!(
-            "{LEG_TIMEOUT_PREFIX} {:?} не подтверждён, последняя позиция клиента {last_report:?}",
+            "{LEG_TIMEOUT_PREFIX} {:?} не подтверждён, последняя позиция клиента {last}",
             leg.waypoint
         ))
     }
@@ -971,7 +1119,7 @@ impl ActionRun {
         let LegSample {
             position,
             source,
-
+            near_endpoint,
             stalled,
             turn_distance,
         } = sample;
@@ -979,16 +1127,29 @@ impl ActionRun {
         if moved && self.navigator.is_none() {
             return Err("ERR-IG-022: цель переместилась во время подхода".into());
         }
+        let remaining = distance_squared(position, leg.waypoint);
+        let near_waypoint = remaining <= LEG_TOLERANCE_SQUARED;
+        let maneuver = actor.id == 0 && radius == RECOVERY_RADIUS && leg.next.is_none();
         let reached = if actor.id != 0 && self.dialog_only() {
             actor.kind == 2
                 && !actor.attackable
                 && leg.next.is_none()
-                && distance_squared(position, leg.waypoint) <= LEG_TOLERANCE_SQUARED
+                && (near_waypoint || near_endpoint)
                 && self
                     .navigator
                     .as_mut()
                     .unwrap()
                     .can_request_dialog(position, actor.position)?
+        } else if maneuver && near_endpoint && remaining > u128::from(radius).pow(2) {
+            // Только обычный отход и возврат по следам. Пробы пола
+            // и обратный переход через разрыв сохраняют свой радиус.
+            super::trail::xy(position, leg.waypoint) <= 16 * 16
+                && position[2].abs_diff(leg.waypoint[2]) <= 32
+                && self
+                    .navigator
+                    .as_mut()
+                    .unwrap()
+                    .can_walk(position, leg.waypoint)?
         } else {
             distance_squared(position, actor.position) <= u128::from(radius).pow(2)
                 && self.clear_to_target(position, actor.position)?
@@ -1003,8 +1164,6 @@ impl ActionRun {
                 );
             }
         }
-        let remaining = distance_squared(position, leg.waypoint);
-        let near_waypoint = remaining <= LEG_TOLERANCE_SQUARED;
         // Пока NPC далеко, сохраняем маршрут к исходной окрестности. Даже за
         // близкой стеной обход может быть длинным, поэтому проверяем прямую.
         let track_now = moved
@@ -1071,7 +1230,7 @@ impl ActionRun {
                 && leg.next.is_none()
                 && !reached
                 && position != leg.origin
-                && (near_waypoint || stopped)
+                && (near_waypoint || near_endpoint || stopped)
             {
                 return Ok(Some(LegOutcome::Replan {
                     position,
@@ -1082,7 +1241,8 @@ impl ActionRun {
             if leg.next.is_none()
                 && target.id != 0
                 && !reached
-                && ((near_waypoint && navigator.same_cell(position, leg.waypoint)?)
+                && (near_endpoint
+                    || (near_waypoint && navigator.same_cell(position, leg.waypoint)?)
                     || ((remaining <= 32 * 32 || stopped)
                         && position != leg.origin
                         && distance_squared(position, actor.position)
@@ -1121,13 +1281,13 @@ impl ActionRun {
                     if near_turn && navigator.can_enter_corridor(position, leg.waypoint, next)? {
                         return Ok(Some(LegOutcome::Turn(position)));
                     }
-                    if stopped || near_turn {
+                    if stopped || near_turn || near_endpoint {
                         return Ok(Some(LegOutcome::Replan {
                             position,
                             target: actor,
                             reason: if !navigator.actors_clear(position, next) {
                                 ReplanReason::ActorBlocking
-                            } else if stopped && !near_turn {
+                            } else if stopped && !near_turn && !near_endpoint {
                                 ReplanReason::NoProgress
                             } else {
                                 ReplanReason::TurnClearance
@@ -1157,9 +1317,15 @@ impl ActionRun {
                 // У двери обе погрешности укладываются в допуск по отдельности.
                 // Из фактической точки всё равно нужно проверить следующий ход.
                 let at_turn_end = !near_turn && remaining <= 32 * 32;
+                let approaching = self.city.is_some()
+                    && !stopped
+                    && remaining <= 48 * 48
+                    && super::trail::advanced(leg.origin, position, leg.waypoint);
                 let can_skip = passed_turn
+                    || near_endpoint
                     || beside_turn
                     || at_turn_end
+                    || approaching
                     || remaining <= u128::from(turn_distance).pow(2);
                 if !near_turn
                     && (can_skip || (stopped && remaining <= 64 * 64))
@@ -1220,6 +1386,15 @@ impl ActionRun {
                 }));
             }
         }
+        // Остаток нельзя пройти безопасно. Сохраняем фактическое
+        // продвижение для восстановления, не штрафуя участок за коллизию.
+        if near_endpoint && (maneuver || leg.next.is_some()) {
+            return Ok(Some(LegOutcome::Replan {
+                position,
+                target: actor,
+                reason: ReplanReason::TurnClearance,
+            }));
+        }
         if self.navigator.is_some() && stopped {
             let reason = ReplanReason::NoProgress;
             return Ok(Some(LegOutcome::Replan {
@@ -1229,5 +1404,73 @@ impl ActionRun {
             }));
         }
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ambiguous_ends_of_0_2_77_allow_only_replanning_from_the_report() {
+        let cases = [
+            (
+                2698,
+                [-84675, 149762, -3127],
+                [-84728, 149752, -3152],
+                [-84696, 149768, -3120],
+                [-84689, 149766, -3127],
+            ),
+            (
+                2308,
+                [-79746, 153556, -3161],
+                [-79682, 153556, -3161],
+                [-79688, 153560, -3160],
+                [-79694, 153559, -3161],
+            ),
+            (
+                4223,
+                [-84674, 150267, -3129],
+                [-84680, 150248, -3200],
+                [-84680, 150264, -3128],
+                [-84674, 150267, -3129],
+            ),
+            (
+                4610,
+                [-85160, 152993, -3159],
+                [-85192, 153032, -3144],
+                [-85160, 153016, -3152],
+                [-85154, 153011, -3159],
+            ),
+        ];
+        let now = Instant::now();
+        for (command, origin, waypoint, end, position) in cases {
+            let leg = RouteLeg {
+                origin,
+                waypoint,
+                next: None,
+                source: WalkMode::Route,
+            };
+            let mut obs = MovementObservation::for_leg(1, command, &leg);
+            obs.destination = Some(end);
+            assert!(PendingEnd::candidate(obs, now).is_none());
+            obs.client.as_mut().unwrap().observed_tick = Some(100);
+            obs.client.as_mut().unwrap().report = Some((500, position));
+            let pending = PendingEnd::candidate(obs, now).unwrap();
+            assert!(!pending.ready(now + Duration::from_millis(313)));
+            assert!(pending.ready(now + SETTLE) && pending.valid(obs, now + SETTLE));
+            assert!(!pending.valid(obs, now + Duration::from_secs(1)));
+            assert_eq!(pending.report.1, position);
+            assert_eq!(
+                matches!(pending.reason(&leg), ReplanReason::HeightCorrection),
+                command == 4223
+            );
+            let mut late = obs;
+            late.client.as_mut().unwrap().report = Some((813, waypoint));
+            assert!(!pending.valid(late, now + SETTLE));
+            obs.actual = Some(("corrected", origin));
+            assert!(!pending.valid(obs, now + SETTLE));
+            assert!(PendingEnd::candidate(obs, now).is_none());
+        }
     }
 }

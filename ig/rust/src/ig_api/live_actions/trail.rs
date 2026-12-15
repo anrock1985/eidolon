@@ -1,5 +1,8 @@
 //! История наблюдений одного прогона. Назначения команд сюда не попадают.
-use super::{distance_squared, ActionRun, Instant, Navigator, Position, Read, Write, TRAPPED};
+use super::{
+    distance_squared, ActionRun, Instant, Navigator, Position, Read, Write, RECOVERY_RADIUS,
+    TRAPPED,
+};
 use std::collections::VecDeque;
 
 const LIMIT: usize = 512;
@@ -42,11 +45,14 @@ pub(super) struct Trail {
     corrected: usize,
     pub(super) progress: usize,
     completed: usize,
+    partial_returns: usize,
+    pub(super) settled: usize,
+    pub(super) repeated: usize,
     failed: usize,
     elapsed_us: u128,
 }
 
-fn xy(a: Position, b: Position) -> u128 {
+pub(super) fn xy(a: Position, b: Position) -> u128 {
     distance_squared([a[0], a[1], b[2]], b)
 }
 
@@ -76,8 +82,9 @@ impl Trail {
     }
 
     pub(super) fn stats(&self) -> String {
-        format!("event=route_trail_stats peak={} depth={} skipped={} distance={:.0} corrected={} height_progress={} completed={} failed={} recovery_us={}",
-            self.peak,self.depth,self.skipped,self.distance,self.corrected,self.progress,self.completed,self.failed,self.elapsed_us)
+        format!("event=route_trail_stats peak={} depth={} skipped={} distance={:.0} corrected={} height_progress={} completed={} failed={} recovery_us={} partial_returns={} endpoint_replans={} repeated={}",
+            self.peak,self.depth,self.skipped,self.distance,self.corrected,self.progress,self.completed,self.failed,self.elapsed_us,
+            self.partial_returns, self.settled, self.repeated)
     }
 
     // События приходят и во время подтверждения команды. Обрабатываем все
@@ -396,7 +403,7 @@ impl Trail {
                 continue;
             }
             choice = Some((i, mark));
-            if mark.turn || (mark.open && xy(origin, mark.point) > 128 * 128) {
+            if mark.turn || xy(origin, mark.point) >= 128 * 128 {
                 break;
             }
         }
@@ -405,10 +412,21 @@ impl Trail {
 }
 
 impl ActionRun {
+    #[cfg(test)]
     pub(super) fn backtrack(
         &mut self,
         stream: &mut (impl Read + Write),
         origin: Position,
+        record: &mut impl FnMut(&str) -> Result<(), String>,
+    ) -> Result<Position, String> {
+        self.backtrack_by(stream, origin, 1, record)
+    }
+
+    pub(super) fn backtrack_by(
+        &mut self,
+        stream: &mut (impl Read + Write),
+        origin: Position,
+        steps: usize,
         record: &mut impl FnMut(&str) -> Result<(), String>,
     ) -> Result<Position, String> {
         let start = Instant::now();
@@ -427,15 +445,27 @@ impl ActionRun {
             ))?;
             return Err(TRAPPED.into());
         }
+        // Запоминаем только последний наблюдавшийся вход. Прямая от места
+        // будущего возврата к ловушке может проходить через стену.
+        if let Some((point, from)) = self.steering.trail.recent_pair {
+            let nav = self.navigator.as_mut().unwrap();
+            if point == origin && nav.can_walk(from, point)? {
+                nav.penalize_approach(from, point)?;
+                record(&format!(
+                    "event=route_entry_penalty from={from:?} to={point:?} episode={episode}"
+                ))?;
+            }
+        }
         self.steering.trail.returning = true;
-        let result = self.follow_trail(stream, origin, record);
+        let result = self.follow_trail(stream, origin, steps, record);
         let trail = &mut self.steering.trail;
         trail.returning = false;
         trail.elapsed_us += start.elapsed().as_micros();
-        if result.is_err() {
+        if let Err(error) = &result {
             trail.failed += 1;
             record(&format!(
-                "event=route_backtrack_failed reason=blocked_or_unconfirmed episode={episode}"
+                "event=route_backtrack_failed episode={episode} position={:?} error={error:?}",
+                self.route_position
             ))?;
         }
         result
@@ -445,17 +475,20 @@ impl ActionRun {
         &mut self,
         stream: &mut (impl Read + Write),
         origin: Position,
+        steps: usize,
         record: &mut impl FnMut(&str) -> Result<(), String>,
     ) -> Result<Position, String> {
         let mut here = origin;
         let len = self.steering.trail.marks.len();
         let mut end = len;
+        let mut reached = 0;
         let mut partial_steps = 0;
+        let mut confirmed = None;
         let mut rejected = Vec::new();
         let mut refreshed = false;
         let episode = self.steering.recovery.id();
         record(&format!(
-            "event=route_backtrack_started position={origin:?} available={len} episode={episode}"
+            "event=route_backtrack_started position={origin:?} available={len} episode={episode} requested_steps={steps}"
         ))?;
         while end > 0 {
             let world = self.snapshot(stream, &mut super::Evidence::Idle)?;
@@ -497,7 +530,7 @@ impl ActionRun {
             }
             record(&format!("event=route_anchor episode={episode} position={here:?} point={point:?} command={} floor={:?} traced={traced} tick={:?}", mark.command, mark.floor, self.client_tick))?;
             let before = self.steering.fresh_samples;
-            let result = self.maneuver(stream, here, point, 12, record)?;
+            let result = self.maneuver(stream, here, point, RECOVERY_RADIUS, record)?;
             if self.steering.trail.marks.len() != len || self.steering.fresh_samples == before {
                 return Err("ERR-IG-025: история возврата прервана при обновлении мира".into());
             }
@@ -510,8 +543,12 @@ impl ActionRun {
                 }
                 _ => return Err("ERR-IG-025: нет свежей позиции на обратном пути".into()),
             };
-            let arrived =
-                xy(actual, mark.point) <= 12 * 12 && actual[2].abs_diff(mark.point[2]) <= 32;
+            // Достигнутый подшаг не подтверждает оставшуюся часть пути до следа.
+            let reached_mark =
+                point == mark.point && matches!(result, super::LegOutcome::Arrived(..));
+            let arrived = (reached_mark
+                || xy(actual, mark.point) <= u128::from(RECOVERY_RADIUS).pow(2))
+                && actual[2].abs_diff(mark.point[2]) <= 32;
             if actual[2].abs_diff(here[2]) > 32 && !arrived {
                 record(&format!("event=route_anchor_rejected episode={episode} position={actual:?} reason=floor_changed"))?;
                 break;
@@ -527,16 +564,41 @@ impl ActionRun {
             }
             let trail = &mut self.steering.trail;
             trail.distance += (distance_squared(here, actual) as f64).sqrt();
+            let toward_trap = here;
             here = actual;
+            confirmed = Some(actual);
+            let nav = self.navigator.as_mut().unwrap();
+            let displaced = xy(origin, actual);
+            let supported = nav
+                .trail_floor(actual)?
+                .is_some_and(|(z, _)| z.abs_diff(actual[2]) <= 32);
+            // После каждого подтверждённого шага ищем выход в сторону,
+            // отличную от только что пройденного направления к ловушке.
+            let alternative = if let Some(goal) = self.steering.recovery.goal.filter(|_| {
+                supported && displaced >= 48 * 48 && (displaced >= 128 * 128 || mark.turn)
+            }) {
+                nav.bounded_path(actual, goal, 80)?.is_some_and(|path| {
+                    path.first().is_none_or(|&first| {
+                        !crate::navigation::same_heading(actual, first, toward_trap)
+                    })
+                })
+            } else {
+                false
+            };
             if !arrived {
                 partial_steps += 1;
+                end = index + 1;
                 record(&format!("event=route_backtrack_partial episode={episode} position={actual:?} anchor={:?}", mark.point))?;
+                if alternative && steps == 1 {
+                    break;
+                }
                 if partial_steps >= 24 {
                     break;
                 }
                 continue;
             }
             partial_steps = 0;
+            reached += 1;
             trail.skipped += end - index - 1;
             trail.depth = trail.depth.max(len - index);
             end = index;
@@ -544,25 +606,56 @@ impl ActionRun {
                 "event=route_backtrack_step position={actual:?} depth={} turn={} client={} episode={episode}",
                 len - index, mark.turn, mark.client
             ))?;
-            let nav = self.navigator.as_mut().unwrap();
-            if ((xy(origin, actual) > 128 * 128 && mark.open)
-                || (end == 0 && xy(origin, actual) >= 48 * 48))
-                && nav.has_start_layer(actual)?
+            let rollback_floor = steps > 1 && supported && displaced >= 48 * 48;
+            if (reached >= steps
+                && (rollback_floor
+                    || alternative
+                    || (supported && mark.open && displaced >= 128 * 128)))
+                || (end == 0 && displaced >= 48 * 48 && nav.has_start_layer(actual)?)
             {
-                trail.marks.truncate(index);
-                trail.previous = None;
-                trail.completed += 1;
-                self.steering.local_motion = Default::default();
-                self.steering.recoveries += 1;
-                nav.penalize_approach(actual, origin)?;
-                record(&nav.avoid_after_retreat(origin))?;
-                record(&format!(
-                    "event=route_backtrack_completed position={actual:?} episode={episode}"
-                ))?;
-                return Ok(actual);
+                return self.finish_return(actual, end, reached, reached < steps, record);
+            }
+        }
+        // Следующая опора может оказаться закрыта уже после успешного отхода.
+        // Не теряем пройденное, но и не планируем с устаревшей позиции.
+        if let Some(actual) =
+            confirmed.filter(|&p| self.route_position == Some(p) && xy(origin, p) >= 48 * 48)
+        {
+            if self
+                .navigator
+                .as_mut()
+                .unwrap()
+                .trail_floor(actual)?
+                .is_some_and(|(z, _)| z.abs_diff(actual[2]) <= 32)
+            {
+                return self.finish_return(actual, end, reached, true, record);
             }
         }
         Err(TRAPPED.into())
+    }
+
+    fn finish_return(
+        &mut self,
+        actual: Position,
+        end: usize,
+        reached: usize,
+        partial: bool,
+        record: &mut impl FnMut(&str) -> Result<(), String>,
+    ) -> Result<Position, String> {
+        let trail = &mut self.steering.trail;
+        trail.marks.truncate(end);
+        trail.previous = None;
+        trail.recent_pair = None;
+        trail.last_report = None;
+        trail.completed += 1;
+        trail.partial_returns += usize::from(partial);
+        self.steering.local_motion = Default::default();
+        self.steering.recoveries += 1;
+        record(&format!(
+            "event=route_backtrack_completed position={actual:?} episode={} partial={partial} reached_steps={reached}",
+            self.steering.recovery.id()
+        ))?;
+        Ok(actual)
     }
 }
 

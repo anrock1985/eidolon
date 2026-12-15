@@ -227,10 +227,10 @@
 |---|---|
 | [ignaciochemes/L2ex](https://github.com/ignaciochemes/L2ex) | `Eidolon/docs/attributions/09-attributions.md`, `Каталог/01-bots.md`, `Каталог/02-resources.md`, `Каталог/03-projects.md` |
 | [README L2ex](https://github.com/ignaciochemes/L2ex/blob/c028da9c7e32d3b274c2fcff8caaa9b55dbe5007/README.md) | `Eidolon/docs/guide/06-workshop.md` |
-| [декодерам L2ex](https://github.com/ignaciochemes/L2ex/blob/c028da9c7e32d3b274c2fcff8caaa9b55dbe5007/lib/l2e/packet/client/packets.ex) | `Протокол/client-reference/12-interlude.md` |
+| [декодерам L2ex](https://github.com/ignaciochemes/L2ex/blob/c028da9c7e32d3b274c2fcff8caaa9b55dbe5007/lib/l2e/packet/client/packets.ex) | `Eidolon/oog/fixtures/README.md`, `Протокол/client-reference/12-interlude.md` |
 | [Декодер RequestItemList в L2ex, фиксированная ревизия](https://github.com/ignaciochemes/L2ex/blob/c028da9c7e32d3b274c2fcff8caaa9b55dbe5007/lib/l2e/packet/client/request_item_list.ex) | `Eidolon/docs/research/04-sources.md` |
 | [Декодер запросов Interlude](https://github.com/ignaciochemes/L2ex/blob/c028da9c7e32d3b274c2fcff8caaa9b55dbe5007/lib/l2e/packet/decoder.ex) | `Eidolon/docs/guide/04-catalog.md` |
-| [L2E.Packet.Server.Attack.encode/1](https://github.com/ignaciochemes/L2ex/blob/c028da9c7e32d3b274c2fcff8caaa9b55dbe5007/lib/l2e/packet/server/packets.ex) | `Eidolon/docs/guide/04-catalog.md`, `Eidolon/docs/guide/07-packet-integration.md`, `Протокол/client-reference/12-interlude.md`, `Протокол/client-reference/offline/interlude/05-l2ex-key-forms.md` |
+| [L2E.Packet.Server.Attack.encode/1](https://github.com/ignaciochemes/L2ex/blob/c028da9c7e32d3b274c2fcff8caaa9b55dbe5007/lib/l2e/packet/server/packets.ex) | `Eidolon/docs/guide/04-catalog.md`, `Eidolon/docs/guide/07-packet-integration.md`, `Eidolon/oog/fixtures/README.md`, `Протокол/client-reference/12-interlude.md`, `Протокол/client-reference/offline/interlude/05-l2ex-key-forms.md` |
 | [c028da9c7e32d3b274c2fcff8caaa9b55dbe5007](https://github.com/ignaciochemes/L2ex/tree/c028da9c7e32d3b274c2fcff8caaa9b55dbe5007) | `Протокол/client-reference/offline/interlude/README.md` |
 
 ## github.com/infinitygamestudioaps/swarmhive

@@ -1,0 +1,231 @@
+//! Район сохраняет исходный идентификатор при смене точки подхода.
+use super::{distance_squared, HashMap, HashSet, Navigator, Position, Survey, SECTOR_RADIUS};
+use std::collections::BTreeMap;
+
+const ATTEMPTS_PER_PASS: usize = 3;
+
+#[derive(Default)]
+pub(super) struct Districts {
+    trials: HashMap<Position, Vec<Position>>,
+    deferred_routes: HashSet<Position>,
+    unresolved: BTreeMap<Position, (Position, &'static str)>,
+    reopened: usize,
+    pub(super) changed: usize,
+}
+
+impl Districts {
+    pub(super) fn tried(&self, primary: Position) -> Option<&[Position]> {
+        self.trials.get(&primary).map(Vec::as_slice)
+    }
+
+    pub(super) fn reached(&mut self, primary: Position) {
+        self.trials.remove(&primary);
+        self.deferred_routes.remove(&primary);
+        self.unresolved.remove(&primary);
+    }
+
+    pub(super) fn take_deferred_route(&mut self, primary: Position) -> bool {
+        self.deferred_routes.remove(&primary)
+    }
+
+    pub(super) fn reopen(
+        &mut self,
+        sectors: &mut Vec<Position>,
+        record: &mut impl FnMut(&str) -> Result<(), String>,
+    ) -> Result<(), String> {
+        // После изменения связности прежняя проверка недоступности устарела.
+        for primary in std::mem::take(&mut self.unresolved).into_keys() {
+            self.reached(primary);
+            self.reopened += 1;
+            sectors.push(primary);
+            record(&format!("event=city_sector_reopened point={primary:?}"))?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn stats(&self) -> String {
+        format!(
+            "event=city_district_stats alternatives={} reopened={} unresolved={}",
+            self.changed,
+            self.reopened,
+            self.unresolved.len()
+        )
+    }
+
+    pub(super) fn report(
+        &self,
+        record: &mut impl FnMut(&str) -> Result<(), String>,
+    ) -> Result<usize, String> {
+        for (primary, (origin, reason)) in &self.unresolved {
+            record(&format!(
+                "event=city_sector_unresolved point={primary:?} origin={origin:?} reason={reason}"
+            ))?;
+        }
+        Ok(self.unresolved.len())
+    }
+}
+
+impl Survey {
+    pub(super) fn cover_deferred(
+        &mut self,
+        position: Position,
+        navigator: &mut Navigator,
+        record: &mut impl FnMut(&str) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let mut reached = Vec::new();
+        for &primary in self
+            .postponed
+            .iter()
+            .chain(self.districts.unresolved.keys())
+        {
+            if distance_squared(position, primary) <= u128::from(SECTOR_RADIUS).pow(2)
+                && navigator.clear_to_target(position, primary)?
+            {
+                reached.push(primary);
+            }
+        }
+        for primary in reached {
+            self.postponed.retain(|&point| point != primary);
+            self.districts.reached(primary);
+            self.passing_sectors += 1;
+            record(&format!("event=city_sector_reached point={primary:?} source=passing position={position:?} deferred=true"))?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn retry_district(
+        &mut self,
+        primary: Position,
+        point: Position,
+        actual: Position,
+        reason: &'static str,
+        record: &mut impl FnMut(&str) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.coverage.require_visit(primary);
+        // Если маршрут был отложен только из-за цены или уклона, оставляем
+        // его на повторный расчёт после проверки других площадок.
+        if primary == point
+            && !self.retrying_sectors
+            && matches!(reason, "steep_climb" | "layer_detour")
+        {
+            self.districts.deferred_routes.insert(primary);
+        }
+        let tried = self.districts.trials.entry(primary).or_default();
+        tried.push(point);
+        let limit = if self.retrying_sectors {
+            2 * ATTEMPTS_PER_PASS
+        } else {
+            ATTEMPTS_PER_PASS
+        };
+        if tried.len() >= limit {
+            return self.defer_district(primary, actual, reason, record);
+        }
+        self.sectors.push(primary);
+        record(&format!("event=city_sector_retry point={primary:?} failed={point:?} origin={actual:?} reason={reason} attempts={}", tried.len()))
+    }
+
+    pub(super) fn defer_district(
+        &mut self,
+        primary: Position,
+        actual: Position,
+        reason: &'static str,
+        record: &mut impl FnMut(&str) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.coverage.require_visit(primary);
+        if self.retrying_sectors {
+            self.districts.unresolved.insert(primary, (actual, reason));
+            return record(&format!(
+                "event=city_sector_pending point={primary:?} origin={actual:?} reason={reason}"
+            ));
+        }
+        self.postponed.push(primary);
+        record(&format!(
+            "event=city_sector_postponed point={primary:?} origin={actual:?} reason={reason}"
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn passing_retires_deferred_districts_once_and_only_on_the_right_floor() {
+        let mut nav = super::super::super::tests::flat_navigation()
+            .navigator
+            .unwrap();
+        let mut survey = Survey::new(super::super::GLUDIN, vec![]);
+        let mut record = |_: &str| Ok(());
+        let first = [520, 520, 0];
+        let second = [1160, 520, 0];
+        survey
+            .defer_district(first, first, "terrain_detour", &mut record)
+            .unwrap();
+        survey
+            .cover_deferred([520, 520, 240], &mut nav, &mut record)
+            .unwrap();
+        assert_eq!(survey.postponed, [first]);
+        survey.cover_deferred(first, &mut nav, &mut record).unwrap();
+        assert!(survey.postponed.is_empty());
+        survey.retrying_sectors = true;
+        survey
+            .defer_district(second, first, "no_route", &mut record)
+            .unwrap();
+        for _ in 0..2 {
+            survey
+                .cover_deferred(second, &mut nav, &mut record)
+                .unwrap();
+        }
+        assert_eq!(survey.passing_sectors, 2);
+        assert_eq!(survey.districts.report(&mut record).unwrap(), 0);
+    }
+
+    #[test]
+    fn only_a_planning_preference_can_restore_the_original_route_once() {
+        let primary = [-82000, 151000, -3120];
+        for reason in ["steep_climb", "layer_detour", "escaped", "no_route"] {
+            let mut survey = Survey::new(super::super::GLUDIN, vec![]);
+            survey
+                .retry_district(primary, primary, primary, reason, &mut |_| Ok(()))
+                .unwrap();
+            assert_eq!(
+                survey.districts.take_deferred_route(primary),
+                matches!(reason, "steep_climb" | "layer_detour")
+            );
+            assert!(!survey.districts.take_deferred_route(primary));
+        }
+    }
+
+    #[test]
+    fn failed_approaches_keep_one_district_until_reached() {
+        let primary = [-82000, 151000, -3120];
+        let mut survey = Survey::new(super::super::GLUDIN, vec![]);
+        let mut record = |_: &str| Ok(());
+        for attempt in 0..6 {
+            if attempt == 3 {
+                assert!(survey.sectors.is_empty());
+                assert_eq!(survey.postponed, [primary]);
+                survey.sectors.append(&mut survey.postponed);
+                survey.retrying_sectors = true;
+            }
+            if attempt > 0 {
+                assert_eq!(survey.sectors.pop(), Some(primary));
+            }
+            let point = [primary[0] + attempt * 96, primary[1], primary[2]];
+            survey
+                .retry_district(primary, point, primary, "no_route", &mut record)
+                .unwrap();
+        }
+        assert!(survey.sectors.is_empty() && survey.postponed.is_empty());
+        assert_eq!(survey.districts.tried(primary).unwrap().len(), 6);
+        assert_eq!(survey.districts.report(&mut record).unwrap(), 1);
+        survey
+            .districts
+            .reopen(&mut survey.sectors, &mut record)
+            .unwrap();
+        assert_eq!(survey.sectors.pop(), Some(primary));
+        assert!(survey.districts.tried(primary).is_none());
+        survey.districts.reached(primary);
+        assert_eq!(survey.districts.report(&mut record).unwrap(), 0);
+    }
+}

@@ -7,6 +7,8 @@ use crate::world::{distance_squared, Position};
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
+const SIDE: i32 = 640;
+
 impl Navigator {
     /// До начала обхода выбираем опорную клетку в каждом доступном секторе.
     /// Временные препятствия учитываем позже, при прокладке пути к ней.
@@ -18,7 +20,6 @@ impl Navigator {
     ) -> Result<Vec<Position>, String> {
         use std::collections::BTreeMap;
 
-        const SIDE: i32 = 640;
         if !bounds.contains(start) || bounds.radius == 0 || bounds.radius > 4096 {
             return Err(
                 "ERR-IG-034: проверьте границы города и начальную позицию персонажа".into(),
@@ -206,9 +207,14 @@ impl Navigator {
         Ok(points)
     }
 
-    #[cfg(any(windows, test))]
+    #[cfg(test)]
     pub(crate) fn take_sector_backup(&mut self, primary: Position) -> Option<Position> {
         let backup = self.sector_backups.remove(&primary)?;
+        self.save_sector_obstacles(backup);
+        Some(backup)
+    }
+
+    pub(crate) fn save_sector_obstacles(&mut self, backup: Position) {
         let now = Instant::now();
         self.sector_obstacles.retain(|_, areas| {
             areas.retain(|area| now < area.until);
@@ -218,7 +224,84 @@ impl Navigator {
             self.sector_obstacles
                 .insert(backup, self.obstructions.clone());
         }
-        Some(backup)
+    }
+
+    pub(crate) fn same_sector(&self, primary: Position, actual: Position) -> bool {
+        self.bounds.is_some_and(|bounds| {
+            bounds.contains(actual)
+                && (0..2).all(|axis| {
+                    let min = bounds.center[axis] - bounds.radius as i32;
+                    (primary[axis] - min).div_euclid(SIDE) == (actual[axis] - min).div_euclid(SIDE)
+                })
+        })
+    }
+
+    // У района сохраняется исходная опора. После отказа заново рассматриваем
+    // клетки области возврата, включая те, которых нет в четырёх резервах.
+    pub(crate) fn sector_alternative(
+        &mut self,
+        from: Position,
+        primary: Position,
+        tried: &[Position],
+    ) -> Result<Option<Position>, String> {
+        let Some(bounds) = self.bounds else {
+            return Ok(None);
+        };
+        let center = |axis: usize| {
+            let min = bounds.center[axis] - bounds.radius as i32;
+            min + (primary[axis] - min).div_euclid(SIDE) * SIDE + SIDE / 2
+        };
+        let middle = [center(0), center(1), primary[2]];
+        let mut candidates = Vec::new();
+        let Some(area) = &self.returnable else {
+            return Ok(None);
+        };
+        for (&node, &gap) in area {
+            let point = world_position(node);
+            if gap == RETURN_ONLY
+                || point[2].abs_diff(primary[2]) > 80
+                || !(0..2).all(|axis| (-SIDE / 2..SIDE / 2).contains(&(point[axis] - middle[axis])))
+                || tried
+                    .iter()
+                    .any(|&old| distance_squared(old, point) < 96 * 96)
+                || !self.actors_clear(point, point)
+            {
+                continue;
+            }
+            // Далёкий край квадрата не заменяет обследование его середины.
+            let central = distance_squared(middle, point);
+            if central > distance_squared(middle, primary).max(224 * 224) {
+                continue;
+            }
+            let walls = (FLAG_ALL & !node.nswe).count_ones();
+            let risk = u128::from(self.collision_cost(point)) * 1024
+                + u128::from(self.difficult_area(node)) * 160 * 160;
+            let score = central
+                + risk
+                + u128::from(walls + u32::from(OPEN_STEPS - gap)) * 4096
+                + u128::from(point[2].abs_diff(from[2])) * 256
+                + (distance_squared(from, point) as f64).sqrt() as u128 * 64;
+            let reserve = self.sector_backups.get(&primary) == Some(&point);
+            candidates.push((score, !reserve, point, node));
+        }
+        candidates.sort_unstable();
+        for (_, _, point, node) in candidates {
+            // Карта возврата статична. Выход с площадки должен оставаться
+            // проходимым в обе стороны с текущими дверями и персонажами.
+            for (dx, dy) in DIRECTIONS[..4].iter().copied() {
+                let Some(next) = self.step(node, dx, dy, &mut false)? else {
+                    continue;
+                };
+                let other = world_position(next);
+                if self.step(next, -dx, -dy, &mut false)? == Some(node)
+                    && self.actors_clear(point, other)
+                    && self.actors_clear(other, point)
+                {
+                    return Ok(Some(point));
+                }
+            }
+        }
+        Ok(None)
     }
 
     pub(crate) fn begin_sector(&mut self, point: Position) {

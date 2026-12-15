@@ -64,16 +64,38 @@ impl Coverage {
         record(&format!("event=city_coverage_started radius={RADIUS} baseline={BASELINE} max_height={MAX_HEIGHT}"))
     }
 
-    pub(super) fn low_gain_climb(&self, goal: Position, remaining: &[Position], rise: u64) -> bool {
-        self.active
-            && rise >= 192
-            && !self.controls.contains(&goal)
-            && remaining
-                .iter()
-                .filter(|&&other| near(goal, other))
-                .take(3)
-                .count()
-                < 3
+    pub(super) fn require_visit(&mut self, point: Position) {
+        self.controls.insert(point);
+    }
+
+    // Оценка видимости меняет очередь обхода, но не завершает обследование.
+    pub(super) fn resume_estimates(&mut self, sectors: &mut Vec<Position>) {
+        let mut pending = self.estimated.drain().collect::<Vec<_>>();
+        pending.sort_unstable();
+        self.controls.extend(pending.iter().copied());
+        sectors.extend(pending);
+    }
+
+    pub(super) fn passing(
+        &mut self,
+        position: Position,
+        nav: &mut Navigator,
+        record: &mut impl FnMut(&str) -> Result<(), String>,
+    ) -> Result<usize, String> {
+        let mut reached = Vec::new();
+        for &point in &self.estimated {
+            if distance_squared(position, point) <= u128::from(super::SECTOR_RADIUS).pow(2)
+                && nav.clear_to_target(position, point)?
+            {
+                reached.push(point);
+            }
+        }
+        for point in &reached {
+            self.estimated.remove(point);
+            self.recheck.remove(point);
+            record(&format!("event=city_sector_reached point={point:?} source=passing position={position:?} estimated=true"))?;
+        }
+        Ok(reached.len())
     }
 
     pub(super) fn estimated(&self) -> usize {
@@ -326,7 +348,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn slope_of_0_2_72_is_optional_but_stairs_and_controls_remain_available() {
+    fn slope_of_0_2_72_affects_cost_without_removing_a_sector() {
         let start = [-78455, 152014, -3014];
         let goal = [-78056, 151096, -2688];
         let path = [
@@ -338,16 +360,17 @@ mod tests {
         assert_eq!(rise, 264);
         let mut coverage = Coverage::default();
         coverage.start(start, &mut |_| Ok(())).unwrap();
-        assert!(coverage.low_gain_climb(goal, &[goal; 2], rise));
-        assert!(!coverage.low_gain_climb(goal, &[goal; 3], rise));
-        assert!(!coverage.low_gain_climb(
-            goal,
-            &[],
-            steep_rise([0; 3], &[[64, 0, 48], [128, 0, 48], [256, 0, 96]])
-        ));
+        assert_eq!(
+            steep_rise([0; 3], &[[64, 0, 48], [128, 0, 48], [256, 0, 96]]),
+            48
+        );
         assert_eq!(steep_rise([0; 3], &[[1024, 0, 256]]), 0);
-        coverage.controls.insert(goal);
-        assert!(!coverage.low_gain_climb(goal, &[], rise));
+        coverage.estimated.insert(goal);
+        let mut sectors = Vec::new();
+        coverage.resume_estimates(&mut sectors);
+        assert_eq!(sectors, [goal]);
+        assert!(coverage.controls.contains(&goal));
+        assert_eq!(coverage.estimated(), 0);
     }
 
     #[test]

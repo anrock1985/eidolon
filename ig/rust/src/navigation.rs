@@ -110,6 +110,7 @@ impl ApproachSides {
     }
 }
 
+#[derive(Clone, Copy)]
 struct Finish {
     radius: u32,
     sides: ApproachSides,
@@ -159,6 +160,7 @@ pub(crate) struct Navigator {
     risky_landings: History<(Node, i32), 32, 60>,
     routes: route_memory::Routes,
     cache_hits: u32,
+    pub(crate) smoothing_retries: u32,
     ignore_history: bool,
     preferred_floor: Option<i32>,
     // Координаты NPC и выбранная точка посетителя фиксируются до конца попытки.
@@ -198,6 +200,7 @@ impl Navigator {
             risky_landings: Default::default(),
             routes: Default::default(),
             cache_hits: 0,
+            smoothing_retries: 0,
             ignore_history: false,
             preferred_floor: None,
             dialog_goal: None,
@@ -821,6 +824,25 @@ impl Navigator {
         finish: Finish,
         (margin, limit): (i32, usize),
     ) -> Result<Route, String> {
+        self.search_grid(
+            (start, goal),
+            origin,
+            target,
+            finish,
+            (margin, limit),
+            false,
+        )
+    }
+
+    fn search_grid(
+        &mut self,
+        (start, goal): (Node, Node),
+        origin: Position,
+        target: Position,
+        finish: Finish,
+        (margin, limit): (i32, usize),
+        check_segments: bool,
+    ) -> Result<Route, String> {
         let radius = finish.radius;
         // Координаты геодаты начинаются с нуля: за этой границей файлов нет
         // и быть не может, поэтому поле поиска туда не расширяем.
@@ -885,7 +907,23 @@ impl Navigator {
                     cursor = visit.parent;
                 }
                 nodes.reverse();
-                return Ok(Route::Found(self.smooth(origin, &nodes)?));
+                if let Some(path) = self.smooth(origin, &nodes)? {
+                    return Ok(Route::Found(path));
+                }
+                // До отправки команды препятствие не наблюдалось. Повторяем
+                // поиск с проверкой полосы каждого шага и прежним общим лимитом.
+                if check_segments {
+                    return Ok(Route::Unreachable);
+                }
+                self.smoothing_retries += 1;
+                return self.search_grid(
+                    (start, goal),
+                    origin,
+                    target,
+                    finish,
+                    (margin, limit - expanded),
+                    true,
+                );
             }
             expanded += 1;
             if expanded > limit {
@@ -924,6 +962,11 @@ impl Navigator {
                 };
                 let departure = if id == 0 { origin } else { position };
                 if !self.actors_clear(departure, world_position(next)) {
+                    continue;
+                }
+                if check_segments
+                    && !self.clear_shortcut(departure, node, world_position(next), next)?
+                {
                     continue;
                 }
                 let step_cost = if dx != 0 && dy != 0 { 14 } else { 10 };
@@ -1199,7 +1242,8 @@ impl Navigator {
         let offset = point[2] - node.z;
         if !(49..=96).contains(&offset.abs())
             || from[2].abs_diff(point[2]) > 16
-            || !(16 * 16..=192 * 192).contains(&distance_squared(from, point))
+            || !(12 * 12..=192 * 192)
+                .contains(&distance_squared([from[0], from[1], point[2]], point))
         {
             return Ok(false);
         }
@@ -1841,7 +1885,11 @@ impl Navigator {
         Ok(true)
     }
 
-    fn smooth(&mut self, origin: Position, nodes: &[Node]) -> Result<Vec<Position>, String> {
+    fn smooth(
+        &mut self,
+        origin: Position,
+        nodes: &[Node],
+    ) -> Result<Option<Vec<Position>>, String> {
         let mut waypoints = Vec::new();
         let mut position = origin;
         let mut anchor = 0;
@@ -1874,15 +1922,18 @@ impl Navigator {
             // Сначала выходим в центр своей клетки, откуда проверен шаг A*.
             if farthest == anchor
                 && (position == world_position(nodes[anchor])
-                    || !self.actors_clear(position, world_position(nodes[anchor])))
+                    || !self.can_walk(position, world_position(nodes[anchor]))?)
             {
-                return Err("ERR-IG-035: не подтверждён переход между точками пути".into());
+                return Ok(None);
             }
             anchor = farthest;
             position = world_position(nodes[anchor]);
             waypoints.push(position);
         }
         if nodes.len() == 1 && origin != world_position(nodes[0]) {
+            if !self.can_walk(origin, world_position(nodes[0]))? {
+                return Ok(None);
+            }
             waypoints.push(world_position(nodes[0]));
         }
         // Идём от финиша, чтобы конец проверяемого отрезка уже не сдвигался.
@@ -1898,7 +1949,7 @@ impl Navigator {
                 waypoints[index - 1] = point;
             }
         }
-        Ok(waypoints)
+        Ok(Some(waypoints))
     }
 
     fn surface_at(&mut self, position: Position, level: Level) -> Result<CellState, String> {
@@ -2274,6 +2325,28 @@ fn line_steps(from: Position, to: Position) -> impl Iterator<Item = (i32, i32)> 
 
 #[cfg(test)]
 mod hierarchy;
+
+#[test]
+fn rejected_smoothing_does_not_close_a_temporarily_occupied_edge() {
+    let mut nav = Navigator::new("");
+    nav.regions.push((
+        (20, 18),
+        Some(Region {
+            bytes: Vec::new(),
+            blocks: (0..REGION_BLOCKS)
+                .map(|_| Block::Flat(Surface::flat(0)))
+                .collect(),
+        }),
+    ));
+    let origin = [152, 152, 0];
+    let target = [312, 152, 0];
+    let nodes = [origin, target].map(|p| nav.node_at(p).unwrap().unwrap());
+    nav.update_actors(std::iter::once([232, 152, 0]));
+    assert!(nav.smooth(origin, &nodes).unwrap().is_none());
+    assert!(nav.blocked.is_empty());
+    nav.update_actors(std::iter::empty());
+    assert_eq!(nav.smooth(origin, &nodes).unwrap(), Some(vec![target]));
+}
 
 #[test]
 fn reverse_checks_layer_direction_and_cost_even_with_a_missing_floor() {
