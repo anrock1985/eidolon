@@ -1,11 +1,4 @@
-#[cfg(all(any(test, windows), not(feature = "standalone")))]
-// На других платформах модуль нужен только тестам разбора PE.
-#[cfg_attr(not(windows), allow(dead_code))]
-mod client_info;
-#[cfg(all(any(test, windows), not(feature = "standalone")))]
-mod client_path;
-#[cfg(all(windows, not(feature = "standalone")))]
-mod credential_store;
+mod console;
 #[cfg(not(feature = "standalone"))]
 #[cfg_attr(not(any(test, windows)), allow(dead_code))]
 mod doors;
@@ -13,18 +6,15 @@ mod doors;
 mod geodata;
 #[cfg(not(feature = "standalone"))]
 mod ig_api;
-mod interlude;
+mod integrity;
 #[cfg(not(feature = "standalone"))]
 mod launch;
 #[cfg(all(any(test, windows), not(feature = "standalone")))]
 mod navigation;
-mod preflight;
-#[cfg(all(windows, not(feature = "standalone")))]
+#[cfg(not(feature = "standalone"))]
 mod release_login;
 mod release_menu;
 mod run_log;
-mod scenario;
-mod session;
 mod stage1;
 mod world;
 

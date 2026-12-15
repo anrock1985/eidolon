@@ -1,8 +1,8 @@
 # 05. Статьи, справочники и инструменты
 
-<!-- sources: 5bcd229686022ce89505a892c045fa73ad4f3ab2c06c213e064a0f83174ba39f -->
+<!-- sources: 3eb6c7212a79a36ca99929dc7f890077ee1a6de15beb278f28769ab66477f439 -->
 
-[Каталог источников](README.md) · Уникальных адресов — 144.
+[Каталог источников](README.md) · Уникальных адресов — 136.
 
 Указатель создаёт `sync.py`. Исправляйте ссылки в указанных материалах. Префикс `Каталог/` обозначает этот раздел, `Протокол/` — [справочник](../protocol/README.md). Остальные пути начинаются с названия проекта.
 
@@ -118,16 +118,6 @@
 |---|---|
 | [Octoverse 2025](https://github.blog/news-insights/octoverse/octoverse-a-new-developer-joins-github-every-second-as-ai-leads-typescript-to-1/) | `Eidolon/docs/architecture/05-core-language-comparison.md` |
 | [Octoverse 2026](https://github.blog/news-insights/octoverse/octoverse-commits-pushes-reach-new-highs-in-2026-as-developers-build-with-agents/) | `Eidolon/docs/architecture/05-core-language-comparison.md` |
-
-## go.dev
-
-| Источник | Где упоминается |
-|---|---|
-| [Скачать Go](https://go.dev/dl/) | `Каталог/06-implementation-references.md` |
-| [Конкурентность в Go #concurrency](https://go.dev/doc/effective_go#concurrency) | `Eidolon/docs/architecture/05-core-language-comparison.md` |
-| [Модель затрат и ограничение памяти Go](https://go.dev/doc/gc-guide) | `Eidolon/docs/architecture/05-core-language-comparison.md` |
-| [Установка Go](https://go.dev/doc/install) | `Eidolon/docs/development/33-development-tools.md` |
-| [Организация модулей Go](https://go.dev/doc/modules/layout) | `Eidolon/docs/guide/08-go-core.md` |
 
 ## graphviz.org
 
@@ -293,14 +283,6 @@
 | Источник | Где упоминается |
 |---|---|
 | [Polyanya, IJCAI](https://pathfinding.ai/pdf/chg-ijcai17.pdf) | `Eidolon/docs/research/31-navigation-algorithms.md` |
-
-## pkg.go.dev
-
-| Источник | Где упоминается |
-|---|---|
-| [Правила cgo](https://pkg.go.dev/cmd/cgo) | `Eidolon/docs/architecture/05-core-language-comparison.md`, `Eidolon/docs/architecture/06-architecture.md` |
-| [Режимы сборки Go #hdr-Build_modes](https://pkg.go.dev/cmd/go#hdr-Build_modes) | `Каталог/06-implementation-references.md` |
-| [Windows API для Go](https://pkg.go.dev/golang.org/x/sys/windows) | `Eidolon/docs/architecture/06-architecture.md` |
 
 ## research.monash.edu
 

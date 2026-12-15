@@ -9,7 +9,7 @@ mod parallel;
 #[cfg(test)]
 mod tests;
 
-use crate::release_menu::show;
+use crate::console::show;
 use crate::run_log::RunLog;
 use rusqlite::{params, Connection, OpenFlags};
 use std::fs;

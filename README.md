@@ -1,6 +1,6 @@
 # Eidolon
 
-**Eidolon — бот для Lineage II Interlude.** Он выбирает ближайшую цель, прокладывает путь и проверяет, подошёл ли персонаж достаточно близко. В журнале можно проследить каждое решение. С игровым клиентом бот взаимодействует через API IG.
+**Eidolon — бот для Lineage II Interlude.** Он выбирает ближайшую цель, прокладывает путь и проверяет, подошёл ли персонаж достаточно близко. В журнале можно проследить каждое решение. С игровым клиентом бот взаимодействует через API IG. [Основной язык проекта — Rust](docs/requirements/project/README.md#requirement-eid-arch-11).
 
 [Первый запуск](docs/plans/01-01-ig-packet-interface/standalone-operator.md) · [Функции бота](docs/features.md) · [Результаты испытаний](docs/plans/01-01-ig-packet-interface/evidence.md) · [Архитектура](docs/architecture/README.md) · [Документация](docs/README.md)
 
@@ -30,12 +30,12 @@
 
 Для завершения этапа нужно создать персонажа и войти им в мир за одну сессию. Ещё предстоит подтвердить позицию по данным сервера при подходе к двум типам целей — NPC и другому игроку.
 
-**Игра без клиента (OOG)** доступна в виде [отдельного прототипа на Go](oog/README.md). Для него предусмотрен отдельный сервер. На LS [x10] разрешён только IG. [Запуск прототипа OOG](docs/plans/03-01-oog-interlude/launch.md)
+**Игра без клиента (OOG)** запланирована на Rust для отдельного сервера. На LS [x10] разрешён только IG. [Сценарии и данные OOG](oog/README.md) · [Условия проверки](docs/plans/03-01-oog-interlude/launch.md)
 
 ## Разработчикам
 
 - [Как работает Eidolon](docs/architecture/implementation.md) · [Реализация IG на Rust](ig/README.md) · [Контракт IG](docs/architecture/07-ig-contract.md) · [Границы проектов](docs/architecture/08-project-split.md)
-- [Среда разработки на macOS и Windows](docs/development/README.md) · [Запуск и повтор](docs/plans/01-01-ig-packet-interface/launch.md) · [Прототипы Go и Rust](docs/plans/02-01-ig-interlude/prototype.md) · [Учебные примеры High Five](examples/README.md)
+- [Среда разработки на macOS и Windows](docs/development/README.md) · [Запуск и повтор](docs/plans/01-01-ig-packet-interface/launch.md) · [Проверка IG на Rust](docs/plans/02-01-ig-interlude/prototype.md) · [Учебные примеры High Five](examples/README.md)
 - [Планы](docs/plans/README.md) · [Задачи по API IG](docs/exchange/INDEX.md) · [Цикл выпуска](docs/release-cycle.md) · [Состав релиза](docs/requirements/infrastructure/README.md#requirement-infra-doc-05)
 
 При изменении кода сверяйте [инварианты](INVARIANTS.md). В той же правке обновляйте описание поведения, [изменившиеся гарантии](docs/requirements/infrastructure/README.md#requirement-infra-doc-06) и [инструкции по настройке среды](docs/development/33-development-tools.md#когда-обновлять-страницу).

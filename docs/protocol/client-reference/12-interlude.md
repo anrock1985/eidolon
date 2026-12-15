@@ -103,9 +103,8 @@ Elbera `l2io.js`](https://github.com/elberacasa/Lineage2Elbera/blob/12c9656e2f05
 Поля этой таблицы следуют закреплённым методам `encode/1` модулей
 `L2E.Packet.Server.*`, в том числе
 [`L2E.Packet.Server.Attack.encode/1`](https://github.com/ignaciochemes/L2ex/blob/c028da9c7e32d3b274c2fcff8caaa9b55dbe5007/lib/l2e/packet/server/packets.ex).
-В этом репозитории функции `interlude.Read` из
-`ig/go/interlude/observations.go` (Eidolon) извлекают
-только собственные данные, игрока, NPC, наземный предмет, удаление и собственную
+В [контрольных сценариях L2ex](../eidolon/interlude.md) проверяем
+собственные данные, игрока, NPC, наземный предмет, удаление и собственную
 цель. Их смещения не описывают полный формат другого сервера.
 
 ### Наблюдаемые намерения: клиент → сервер (L2ex и aCis/Elbera)

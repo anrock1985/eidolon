@@ -38,18 +38,16 @@ mod tests {
     fn door_update_of_0_2_58_checks_the_remaining_segments() {
         let (dir, file, doors) = fixture();
         let mut nav = Navigator::new(&dir);
-        nav.doors = doors;
+        nav.bind_doors(doors);
         let start = [-83880, 153656, -3168];
         let turn = [-83880, 153640, -3168];
         let end = [-83880, 153540, -3168];
         let id = 17220008;
-        nav.doors
-            .apply([(id, State::Closed)], &mut |_| Ok(()))
+        nav.apply_door_updates([(id, State::Closed)], &mut |_| Ok(()))
             .unwrap();
         assert_eq!(nav.blocking_door(start, &[turn]), None);
         assert_eq!(nav.blocking_door(start, &[turn, end]), Some(id));
-        nav.doors
-            .apply([(id, State::Open)], &mut |_| Ok(()))
+        nav.apply_door_updates([(id, State::Open)], &mut |_| Ok(()))
             .unwrap();
         assert_eq!(nav.blocking_door(start, &[turn, end]), None);
         drop((file, nav));
@@ -116,13 +114,13 @@ mod tests {
     fn closed_room_has_no_eligible_exit_until_reopened() {
         let (dir, mut file, doors) = fixture();
         let mut nav = Navigator::new(std::env::var("EIDOLON_GEODATA_SAMPLE").unwrap());
-        nav.doors = doors;
+        nav.bind_doors(doors);
         let start = [-84008, 152024, -3120];
         for closed in [true, false] {
             for id in 17220009..=17220010 {
                 file.write_all(packet(id, closed).as_bytes()).unwrap();
             }
-            assert!(nav.doors.poll(&mut |_| Ok(())).unwrap());
+            assert!(nav.poll_doors(&mut |_| Ok(())).unwrap());
             nav.city_sectors(
                 start,
                 CityBounds {
@@ -144,14 +142,14 @@ mod tests {
     fn kalis_reopens() {
         let (dir, mut file, doors) = fixture();
         let mut nav = Navigator::new(std::env::var("EIDOLON_GEODATA_SAMPLE").unwrap());
-        nav.doors = doors;
+        nav.bind_doors(doors);
         let origin = [-83909, 153757, -3178];
         let goal = [-84276, 153321, -3161];
         for closed in [true, false] {
             for id in 17220005..=17220008 {
                 file.write_all(packet(id, closed).as_bytes()).unwrap();
             }
-            assert!(nav.doors.poll(&mut |_| Ok(())).unwrap());
+            assert!(nav.poll_doors(&mut |_| Ok(())).unwrap());
             if closed {
                 nav.city_sectors(
                     [-83448, 154568, -3168],
@@ -393,13 +391,30 @@ pub(crate) struct Doors {
     objects: HashMap<u32, Door>,
     buckets: HashMap<(i32, i32), Vec<u32>>,
     closed: usize,
-    pub(crate) reopened: Option<u32>,
+    reopened: Option<u32>,
     held: HashMap<u32, Instant>,
-    pub(crate) expired: bool,
+    expired: bool,
     feed: Option<Feed>,
-    pub(crate) blocked: Cell<Option<u32>>,
+    blocked: Cell<Option<u32>>,
 }
 impl Doors {
+    pub(crate) fn begin_search(&self) {
+        self.blocked.set(None);
+    }
+
+    pub(crate) fn record_blocker(&self, id: u32) {
+        self.blocked.set(Some(id));
+    }
+
+    pub(crate) fn blocker(&self) -> Option<u32> {
+        self.blocked.get()
+    }
+
+    // Ноль сохраняет обозначение истёкшего состояния в журнале обхода.
+    pub(crate) fn access_recheck(&self) -> Option<u32> {
+        self.reopened.or_else(|| self.expired.then_some(0))
+    }
+
     pub(crate) fn center(&self, id: u32) -> Option<Position> {
         let door = self.objects.get(&id)?;
         Some(std::array::from_fn(|i| (door.low[i] + door.high[i]) / 2))
@@ -570,7 +585,7 @@ impl Doors {
     }
     pub(crate) fn clear(&self, a: Position, b: Position) -> bool {
         if let Some(id) = self.closed(a, b) {
-            self.blocked.set(Some(id));
+            self.record_blocker(id);
             false
         } else {
             true

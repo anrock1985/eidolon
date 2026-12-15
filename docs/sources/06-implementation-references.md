@@ -23,11 +23,9 @@
 |---|---|
 | aka.ms | [Скачать установщик](https://aka.ms/vs/17/release/vs_buildtools.exe) |
 | doc.rust-lang.org | [Типы библиотек Rust](https://doc.rust-lang.org/reference/linkage.html) |
-| go.dev | [Скачать Go](https://go.dev/dl/) |
 | learn.microsoft.com | [Кодировки Windows PowerShell](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_character_encoding?view=powershell-5.1) |
 | learn.microsoft.com | [Скачать Windows SDK](https://learn.microsoft.com/en-us/windows/apps/windows-sdk/downloads) |
 | learn.microsoft.com | [Список компонентов #desktop-development-with-c](https://learn.microsoft.com/en-us/visualstudio/install/workload-component-id-vs-build-tools?view=vs-2022#desktop-development-with-c) |
-| pkg.go.dev | [Режимы сборки Go #hdr-Build_modes](https://pkg.go.dev/cmd/go#hdr-Build_modes) |
 | rust-lang.github.io | [Выбор тулчейна в rustup](https://rust-lang.github.io/rustup/overrides.html) |
 | rust-lang.github.io | [Установка Rust на Windows](https://rust-lang.github.io/rustup/installation/windows.html) |
 | rustup.rs | [Скачать rustup](https://rustup.rs/) |

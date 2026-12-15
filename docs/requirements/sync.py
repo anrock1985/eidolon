@@ -206,7 +206,7 @@ def validate_public_task(text):
     text = unquote(text)
     if re.search(
         r"(?i)(?:\bREQUIREMENT-(?:EID|GL)-|\b(?:crates|src|docs|internal)[/\\]|\.\.[/\\]"
-        r"|\b[a-z]:\\|/(?:Users|home)/|\.(?:rs|go|cpp|hpp|dll|py|java|cs)\b"
+        r"|\b[a-z]:\\|/(?:Users|home)/|\.(?:rs|cpp|hpp|dll|py|java|cs)\b"
         r"|https?://|file:|<!--|\]\((?!(?:\./)?(?:TASK-(?:EID|GL)|GL-(?:IG|OOG))-\d+\.md(?:#[^)]*)?\)))",
         text,
     ):

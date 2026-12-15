@@ -1,13 +1,15 @@
+use crate::console::{run_child, show, write_console};
+#[cfg(not(feature = "standalone"))]
+use crate::release_login::{self, LoginMode};
 use crate::run_log::{self, RunLog};
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::thread;
 use std::time::Instant;
 
 #[cfg(feature = "standalone")]
-#[path = "plan_scenarios.rs"]
 mod plan_scenarios;
 
 const STARTING: &str = "Eidolon: запуск меню…\n";
@@ -25,16 +27,6 @@ const MENU: &str = "\nEidolon\n1. Verify release files\n2. Run offline scenarios
                     11. Prepare or connect geodata\n\
                     12. Visit town with legacy door frames (control)\n0. Exit\nSelect a scenario and press Enter: ";
 
-#[cfg(not(feature = "standalone"))]
-pub(crate) enum LoginMode {
-    Approach,
-    AgentDefault,
-    WithoutLogin,
-    RouteAndChat,
-    CityTour,
-    CityTourLegacy,
-    Capture,
-}
 const FIXTURES: &[(&str, &[u8])] = &[
     (
         "existing",
@@ -189,23 +181,23 @@ fn menu(log: &RunLog, launch_id: &str) -> Result<(), String> {
             "offline" => launch_replay(log, launch_id),
             "offline_logs" => show_log_directories(&release, log),
             #[cfg(not(feature = "standalone"))]
-            "login" => launch_login(&release, log, LoginMode::Approach),
+            "login" => release_login::start(&release, log, LoginMode::Approach),
             #[cfg(not(feature = "standalone"))]
-            "account" => configure_account(log),
+            "account" => release_login::configure_account(log),
             #[cfg(not(feature = "standalone"))]
-            "login_agent_default" => launch_login(&release, log, LoginMode::AgentDefault),
+            "login_agent_default" => release_login::start(&release, log, LoginMode::AgentDefault),
             #[cfg(not(feature = "standalone"))]
-            "launch_without_login" => launch_login(&release, log, LoginMode::WithoutLogin),
+            "launch_without_login" => release_login::start(&release, log, LoginMode::WithoutLogin),
             #[cfg(not(feature = "standalone"))]
-            "route_and_chat" => launch_login(&release, log, LoginMode::RouteAndChat),
+            "route_and_chat" => release_login::start(&release, log, LoginMode::RouteAndChat),
             #[cfg(not(feature = "standalone"))]
-            "city_tour" => launch_login(&release, log, LoginMode::CityTour),
+            "city_tour" => release_login::start(&release, log, LoginMode::CityTour),
             #[cfg(not(feature = "standalone"))]
-            "city_tour_legacy" => launch_login(&release, log, LoginMode::CityTourLegacy),
+            "city_tour_legacy" => release_login::start(&release, log, LoginMode::CityTourLegacy),
             #[cfg(not(feature = "standalone"))]
             "geodata" => crate::geodata::menu(&release, log),
             #[cfg(not(feature = "standalone"))]
-            "capture" => launch_login(&release, log, LoginMode::Capture),
+            "capture" => release_login::start(&release, log, LoginMode::Capture),
             _ => {
                 show(log, "Выберите один из показанных пунктов меню.\n")?;
                 continue;
@@ -255,50 +247,12 @@ fn action_for(choice: &str) -> &'static str {
     }
 }
 
-pub(crate) fn show(log: &RunLog, text: &str) -> Result<(), String> {
-    log.record(format_args!("event=visible text={text:?}"))?;
-    write_console(text)
-}
-
-fn write_console(text: &str) -> Result<(), String> {
-    let mut output = io::stdout().lock();
-    output
-        .write_all(text.as_bytes())
-        .and_then(|()| output.flush())
-        .map_err(|error| error.to_string())
-}
-
-fn windows_tool(name: &str) -> Result<PathBuf, String> {
-    let root = std::env::var_os("SystemRoot").ok_or("Не найден каталог Windows (SystemRoot)")?;
-    Ok(PathBuf::from(root).join("System32").join(name))
-}
-
 fn launch_replay(log: &RunLog, launch_id: &str) -> Result<(), String> {
     let mut command = Command::new(std::env::current_exe().map_err(|error| error.to_string())?);
     command
         .arg("release-offline")
         .env("EIDOLON_MENU_ID", launch_id);
     run_child(&mut command, log)
-}
-
-#[cfg(all(windows, not(feature = "standalone")))]
-fn launch_login(release: &Path, log: &RunLog, mode: LoginMode) -> Result<(), String> {
-    crate::release_login::start(release, log, mode)
-}
-
-#[cfg(all(not(windows), not(feature = "standalone")))]
-fn launch_login(_: &Path, _: &RunLog, _: LoginMode) -> Result<(), String> {
-    Err("Запуск клиента через API IG доступен только на Windows".into())
-}
-
-#[cfg(all(windows, not(feature = "standalone")))]
-fn configure_account(log: &RunLog) -> Result<(), String> {
-    crate::release_login::configure_account(log)
-}
-
-#[cfg(all(not(windows), not(feature = "standalone")))]
-fn configure_account(_: &RunLog) -> Result<(), String> {
-    Err("Хранилище учётных данных доступно только на Windows".into())
 }
 
 pub(crate) fn replay_release() -> Result<(), String> {
@@ -483,57 +437,6 @@ fn show_log_directories(root: &Path, log: &RunLog) -> Result<(), String> {
     show(log, &format!("Последний прогон: {}\n", latest.display()))
 }
 
-pub(crate) fn run_child(command: &mut Command, log: &RunLog) -> Result<(), String> {
-    log.record("event=child_launch_requested")?;
-    let mut child = command
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| format!("Не удалось запустить проверку: {error}"))?;
-    let stdout = child.stdout.take().ok_or("Нет потока вывода проверки")?;
-    let stderr = child.stderr.take().ok_or("Нет потока ошибок проверки")?;
-    let start_record = log.record(format_args!("event=child_started pid={}", child.id()));
-    let (status, stdout, stderr) = thread::scope(|scope| {
-        let stdout = scope.spawn(|| relay(stdout, log, "stdout"));
-        let stderr = scope.spawn(|| relay(stderr, log, "stderr"));
-        let status = child.wait().map_err(|error| error.to_string());
-        (status, stdout.join(), stderr.join())
-    });
-    let status = status?;
-    log.record(format_args!("event=child_exited status={status}"))?;
-    start_record?;
-    stdout.map_err(|_| "Чтение вывода прервано")??;
-    stderr.map_err(|_| "Чтение ошибок прервано")??;
-    if !status.success() {
-        return Err(format!("Процесс проверки завершился с ошибкой ({status})."));
-    }
-    Ok(())
-}
-
-fn relay(mut input: impl Read, log: &RunLog, stream: &str) -> Result<(), String> {
-    let mut bytes = [0; 4096];
-    let mut pending = Vec::new();
-    loop {
-        let count = input.read(&mut bytes).map_err(|error| error.to_string())?;
-        pending.extend(&bytes[..count]);
-        let limit = match std::str::from_utf8(&pending) {
-            Err(error) if count != 0 && error.error_len().is_none() => error.valid_up_to(),
-            _ => pending.len(),
-        };
-        if limit != 0 {
-            let text = String::from_utf8_lossy(&pending[..limit]);
-            log.record(format_args!(
-                "event=child_output stream={stream} text={text:?}"
-            ))?;
-            write_console(&text)?;
-            pending.drain(..limit);
-        }
-        if count == 0 {
-            return Ok(());
-        }
-    }
-}
-
 fn verify_release(directory: &Path, menu_log: &RunLog, launch_id: &str) -> Result<(), String> {
     let (run, log) = open_attempt(
         &directory.join("logs"),
@@ -548,7 +451,7 @@ fn verify_release(directory: &Path, menu_log: &RunLog, launch_id: &str) -> Resul
     ))?;
     let result = (|| {
         show(menu_log, &format!("Журнал проверки: {}\n", path.display()))?;
-        verify(directory, sha256, |message| {
+        crate::integrity::verify_release(directory, |message| {
             log.record(format_args!("event=visible text={message:?}"))?;
             show(menu_log, message)
         })
@@ -558,88 +461,6 @@ fn verify_release(directory: &Path, menu_log: &RunLog, launch_id: &str) -> Resul
         Err(error) => log.finish(format_args!("result=failed error={error:?}"))?,
     }
     result
-}
-
-fn verify(
-    directory: &Path,
-    hash: impl Fn(&Path) -> Result<String, String>,
-    mut report: impl FnMut(&str) -> Result<(), String>,
-) -> Result<(), String> {
-    let metadata = fs::read_to_string(directory.join("BUILD-INFO.txt"))
-        .map_err(|error| format!("Не удалось прочитать BUILD-INFO.txt: {error}"))?;
-    let expected = metadata
-        .lines()
-        .find_map(|line| line.strip_prefix("manifest_sha256="))
-        .filter(|value| is_sha256(value))
-        .ok_or("В BUILD-INFO.txt нет корректной контрольной суммы манифеста")?;
-    let manifest = directory.join("SHA256SUMS.txt");
-    if !hash(&manifest)?.eq_ignore_ascii_case(expected) {
-        return Err("Контрольная сумма SHA256SUMS.txt не совпадает с BUILD-INFO.txt".into());
-    }
-    let manifest = fs::read_to_string(manifest)
-        .map_err(|error| format!("Не удалось прочитать SHA256SUMS.txt: {error}"))?;
-    let mut checked = std::collections::HashSet::new();
-    for line in manifest.lines() {
-        let (digest, name) = line
-            .split_once("  ")
-            .ok_or("Некорректная строка SHA256SUMS.txt")?;
-        if !is_sha256(digest)
-            || !name.starts_with(|c: char| c.is_ascii_alphanumeric())
-            || !name
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
-            || !checked.insert(name.to_ascii_lowercase())
-        {
-            return Err("Некорректная или повторная строка SHA256SUMS.txt".into());
-        }
-        let path = directory.join(name);
-        if !path.is_file() {
-            return Err(format!("Отсутствует файл: {name}"));
-        }
-        if !hash(&path)?.eq_ignore_ascii_case(digest) {
-            return Err(format!("Контрольная сумма не совпадает: {name}"));
-        }
-        report(&format!("OK: {name}\n"))?;
-    }
-    if checked.is_empty() {
-        return Err("Манифест не содержит файлов".into());
-    }
-    report(&format!("PASS: проверено файлов: {}.\n", checked.len()))
-}
-
-fn is_sha256(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
-}
-
-pub(crate) fn sha256(path: &Path) -> Result<String, String> {
-    let output = Command::new(windows_tool("certutil.exe")?)
-        .arg("-hashfile")
-        .arg(path)
-        .arg("SHA256")
-        .output()
-        .map_err(|error| format!("Не удалось запустить системную проверку SHA-256: {error}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "Не удалось вычислить SHA-256 для {} ({})",
-            path.display(),
-            output.status
-        ));
-    }
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .find_map(|line| {
-            let digest: String = line
-                .chars()
-                .filter(|char| !char.is_ascii_whitespace())
-                .collect();
-            is_sha256(&digest).then_some(digest)
-        })
-        .ok_or_else(|| {
-            format!(
-                "Системная проверка не вернула SHA-256 для {}",
-                path.display()
-            )
-        })
 }
 
 #[cfg(test)]

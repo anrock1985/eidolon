@@ -13,14 +13,14 @@ SECTION = Path("docs/protocol")
 MANIFEST = "checksums.json"
 LINK = re.compile(r"\[([^\[\]]*(?:\[[^\]\n]*\][^\[\]]*)?)\]\(([^ )\n]+)\)")
 VIEWS = {
-    "examples/go-core/cmd/replay/training-h5.hex": "guide/training-h5.hex",
+    "examples/rust-core/training-h5.hex": "guide/training-h5.hex",
     "docs/architecture/ig-interface-requests.md": "eidolon/interface-requests.md",
     "docs/research/29-pathfinding.md": "eidolon/29-pathfinding.md",
     "docs/research/04-sources.md": "eidolon/04-sources.md",
-    "ig/go/interlude/README.md": "eidolon/interlude.md",
-    "ig/go/interlude/INVARIANTS.md": "eidolon/interlude-invariants.md",
-    "ig/go/oog/README.md": "eidolon/oog.md",
-    "ig/go/oog/INVARIANTS.md": "eidolon/oog-invariants.md",
+    "oog/fixtures/README.md": "eidolon/interlude.md",
+    "oog/fixtures/INVARIANTS.md": "eidolon/interlude-invariants.md",
+    "oog/README.md": "eidolon/oog.md",
+    "oog/INVARIANTS.md": "eidolon/oog-invariants.md",
     "ig/rust/src/INVARIANTS.md": "eidolon/rust-invariants.md",
 }
 

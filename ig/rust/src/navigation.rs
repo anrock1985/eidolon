@@ -15,21 +15,20 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-#[path = "corridors.rs"]
 mod corridors;
-#[path = "passages.rs"]
-mod passages;
-pub(crate) use passages::Passage;
-#[path = "local_navigation.rs"]
+mod dialog;
 mod local_navigation;
-#[path = "navigation_memory.rs"]
 mod navigation_memory;
-#[path = "route_memory.rs"]
+mod passages;
 mod route_memory;
-#[path = "tiles.rs"]
+mod sectors;
+mod threshold;
 mod tiles;
+
 pub(crate) use local_navigation::same_heading;
+pub(crate) use passages::Passage;
 use route_memory::History;
+
 type Exit = (Node, (i32, i32));
 
 /// Начало системы координат геодаты. Совпадает с aCis: `World.WORLD_X_MIN`
@@ -144,9 +143,9 @@ pub(crate) struct Navigator {
     corridors: corridors::Analysis,
     passages: passages::Cache,
     directory: PathBuf,
-    pub(crate) doors: crate::doors::Doors,
+    doors: crate::doors::Doors,
     tiles: tiles::Cache,
-    pub(crate) database: Option<rusqlite::Connection>,
+    database: Option<rusqlite::Connection>,
     memory: navigation_memory::Memory,
     // Для локального маршрута нужны обычно один регион и максимум три соседних.
     regions: Vec<((i32, i32), Option<Region>)>,
@@ -159,11 +158,11 @@ pub(crate) struct Navigator {
     verified_probes: History<(Position, Position), 32, 900>,
     risky_landings: History<(Node, i32), 32, 60>,
     routes: route_memory::Routes,
-    pub(crate) cache_hits: u32,
+    cache_hits: u32,
     ignore_history: bool,
     preferred_floor: Option<i32>,
     // Координаты NPC и выбранная точка посетителя фиксируются до конца попытки.
-    pub(crate) dialog_goal: Option<(Position, Position)>,
+    dialog_goal: Option<(Position, Position)>,
     #[cfg(any(windows, test))]
     sector_backups: std::collections::BTreeMap<Position, Position>,
     actors: Vec<Position>,
@@ -214,240 +213,71 @@ impl Navigator {
         }
     }
 
+    pub(crate) fn from_database(
+        directory: impl Into<PathBuf>,
+        database: rusqlite::Connection,
+    ) -> Self {
+        Self {
+            database: Some(database),
+            ..Self::new(directory)
+        }
+    }
+
+    pub(crate) fn cache_hits(&self) -> u32 {
+        self.cache_hits
+    }
+
+    pub(crate) fn bind_doors(&mut self, doors: crate::doors::Doors) {
+        self.doors = doors;
+    }
+
+    pub(crate) fn blocking_door_id(&self) -> Option<u32> {
+        self.doors.blocker()
+    }
+
+    pub(crate) fn door_access_recheck(&self) -> Option<u32> {
+        self.doors.access_recheck()
+    }
+
+    pub(crate) fn needs_door_confirmation(&self) -> bool {
+        self.doors.needs_confirmation()
+    }
+
+    pub(crate) fn door_center(&self, id: u32) -> Option<Position> {
+        self.doors.center(id)
+    }
+
+    pub(crate) fn clear_of_doors(&self, from: Position, to: Position) -> bool {
+        self.doors.clear(from, to)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn doors(&self) -> &crate::doors::Doors {
+        &self.doors
+    }
+
+    pub(crate) fn poll_doors(
+        &mut self,
+        record: &mut impl FnMut(&str) -> Result<(), String>,
+    ) -> Result<bool, String> {
+        self.doors.poll(record)
+    }
+
+    pub(crate) fn apply_door_updates(
+        &mut self,
+        updates: impl IntoIterator<Item = (u32, crate::doors::State)>,
+        record: &mut impl FnMut(&str) -> Result<(), String>,
+    ) -> Result<bool, String> {
+        self.doors.apply(updates, record)
+    }
+
+    pub(crate) fn begin_selection(&mut self) {
+        self.dialog_goal = None;
+        self.doors.begin_search();
+    }
+
     pub(crate) fn directory(&self) -> &Path {
         &self.directory
-    }
-
-    /// До начала обхода выбираем опорную клетку в каждом доступном секторе.
-    /// Временные препятствия учитываем позже, при прокладке пути к ней.
-    #[cfg(any(windows, test))]
-    pub(crate) fn city_sectors(
-        &mut self,
-        start: Position,
-        bounds: CityBounds,
-    ) -> Result<Vec<Position>, String> {
-        use std::collections::BTreeMap;
-
-        const SIDE: i32 = 640;
-        if !bounds.contains(start) || bounds.radius == 0 || bounds.radius > 4096 {
-            return Err(
-                "ERR-IG-034: проверьте границы города и начальную позицию персонажа".into(),
-            );
-        }
-        let origin = self
-            .node_at(start)?
-            .ok_or("ERR-IG-034: нет стартового слоя города")?;
-        if self
-            .bounds
-            .is_some_and(|old| old.center != bounds.center || old.radius != bounds.radius)
-        {
-            self.corridors = Default::default();
-        }
-        self.bounds = Some(bounds);
-        self.passages = passages::Cache::default();
-        self.routes = Default::default();
-        self.ignore_history = false;
-        self.obstructions.clear();
-        self.sector_obstacles.clear();
-        self.blocked.clear();
-        self.previous_failures.clear();
-        // Перестройка районов после события двери не отменяет наблюдения о рельефе.
-        self.recent_stalls.expire();
-        self.difficult_areas.expire();
-        self.repeated_failures.clear();
-        self.sector_backups.clear();
-        self.returnable = None;
-        // Сначала обходим входящие рёбра. Направления NSWE и пределы
-        // перепада высот асимметричны: спуск может не иметь обратного пути.
-        let mut returnable = HashMap::from([(origin, RETURN_ONLY)]);
-        let mut reverse = vec![origin];
-        while let Some(node) = reverse.pop() {
-            for &(dx, dy) in &DIRECTIONS[..4] {
-                let x = node.geo_x - dx;
-                let y = node.geo_y - dy;
-                if !bounds.contains([world_x(x), world_y(y), node.z]) {
-                    continue;
-                }
-                let mut ceiling = node.z + MAX_DROP + 1;
-                loop {
-                    let surface = match self.surface_below(x, y, ceiling)? {
-                        CellState::MissingRegion => {
-                            return Err("ERR-IG-034: не хватает региона геодаты города".into())
-                        }
-                        CellState::NoSurface => break,
-                        CellState::Surface(surface) => surface,
-                    };
-                    if surface.height >= ceiling || surface.height <= node.z - MAX_CLIMB {
-                        break;
-                    }
-                    ceiling = surface.height;
-                    let predecessor = Node::new(x, y, surface);
-                    if !returnable.contains_key(&predecessor)
-                        && self.step(predecessor, dx, dy, &mut false)? == Some(node)
-                    {
-                        if returnable.len() >= MAX_EXPANDED {
-                            return Err("ERR-IG-035: слишком много слоёв в области обхода".into());
-                        }
-                        returnable.insert(predecessor, RETURN_ONLY);
-                        reverse.push(predecessor);
-                    }
-                }
-            }
-        }
-        returnable.insert(origin, OPEN_STEPS);
-        self.returnable = Some(returnable);
-        let mut sectors = BTreeMap::new();
-        let min_x = bounds.center[0] - bounds.radius as i32;
-        let min_y = bounds.center[1] - bounds.radius as i32;
-        let mut pending = vec![origin];
-        let mut edges = std::collections::VecDeque::new();
-        while let Some(node) = pending.pop() {
-            let mut boundary = false;
-            for &(dx, dy) in &DIRECTIONS[..4] {
-                let mut missing = false;
-                if let Some(next) = self.step(node, dx, dy, &mut missing)? {
-                    boundary |= node.z.abs_diff(next.z) > CELL_SIZE as u32;
-                    // step уже проверил принадлежность области возврата.
-                    // Отмечаем прямой обход в той же таблице без второго множества.
-                    let gap = self.returnable.as_mut().unwrap().get_mut(&next).unwrap();
-                    if *gap == RETURN_ONLY {
-                        *gap = OPEN_STEPS;
-                        pending.push(next);
-                    }
-                } else if missing {
-                    return Err("ERR-IG-034: не хватает региона геодаты для обхода города".into());
-                } else {
-                    boundary = true;
-                }
-            }
-            if boundary {
-                self.returnable.as_mut().unwrap().insert(node, 0);
-                edges.push_back((node, 0));
-            }
-        }
-        // Одна волна от всех границ вместо проверки окрестности каждой клетки.
-        // Шаги по четырём сторонам дают оценку по сетке, не радиус модели.
-        while let Some((node, depth)) = edges.pop_front() {
-            let distance = depth + 1;
-            if distance >= OPEN_STEPS {
-                continue;
-            }
-            for &(dx, dy) in &DIRECTIONS[..4] {
-                if let Some(next) = self.step(node, dx, dy, &mut false)? {
-                    let gap = self.returnable.as_mut().unwrap().get_mut(&next).unwrap();
-                    if distance < *gap {
-                        *gap = distance;
-                        edges.push_back((next, distance));
-                    }
-                }
-            }
-        }
-        let street: HashSet<_> = self
-            .returnable
-            .as_ref()
-            .unwrap()
-            .iter()
-            .filter(|(node, gap)| **gap != RETURN_ONLY && node.z.abs_diff(origin.z) <= 48)
-            .map(|(node, _)| (node.geo_x, node.geo_y))
-            .collect();
-        for (&node, &gap) in self.returnable.as_ref().unwrap() {
-            if gap == RETURN_ONLY {
-                continue;
-            }
-            let point = world_position(node);
-            // Не ставим обзорную точку под доступным полом стартового уровня.
-            // Это ограничение выбора района, по другим этажам всё ещё можно идти к NPC.
-            if node.z < origin.z - 80 && street.contains(&(node.geo_x, node.geo_y)) {
-                continue;
-            }
-            if bounds.contains(point) {
-                let x = (point[0] - min_x) / SIDE;
-                let y = (point[1] - min_y) / SIDE;
-                let center = [
-                    min_x + x * SIDE + SIDE / 2,
-                    min_y + y * SIDE + SIDE / 2,
-                    point[2],
-                ];
-                // Сохраняем кандидата в каждой четверти. Предпочитаем открытые
-                // клетки рядом с уровнем старта, но не запрещаем другие этажи.
-                let quarter =
-                    usize::from(point[0] >= center[0]) + 2 * usize::from(point[1] >= center[1]);
-                let corner = [
-                    center[0] + (quarter as i32 % 2 * 2 - 1) * SIDE / 4,
-                    center[1] + (quarter as i32 / 2 * 2 - 1) * SIDE / 4,
-                    point[2],
-                ];
-                let height = u128::from(point[2].abs_diff(origin.z).min(256));
-                let walls = u128::from((FLAG_ALL & !node.nswe).count_ones());
-                let penalty =
-                    // Для обзорной точки предпочитаем уровень старта во всём секторе.
-                    // При отсутствии альтернативы нижний этаж остаётся доступен.
-                    u128::from(height > 80) * 640 * 640
-                    + height.pow(2) + walls * 64 * 64 + u128::from(OPEN_STEPS - gap) * 64 * 64;
-                let candidates = sectors.entry((x, y)).or_insert([None; 5]);
-                for (index, reference) in [(0, center), (quarter + 1, corner)] {
-                    let score = (distance_squared(point, reference) + penalty, point);
-                    if candidates[index].is_none_or(|best| score < best) {
-                        candidates[index] = Some(score);
-                    }
-                }
-            }
-        }
-        let mut points = Vec::with_capacity(sectors.len());
-        for candidates in sectors.into_values() {
-            let (_, primary) = candidates[0].expect("У района есть хотя бы одна клетка");
-            let mut backups: Vec<_> = candidates[1..]
-                .iter()
-                .flatten()
-                .filter(|(_, point)| distance_squared(*point, primary) >= 192 * 192)
-                .filter(|(_, point)| point[2] >= primary[2] - 80)
-                .copied()
-                .collect();
-            backups.sort_unstable();
-            let mut previous = primary;
-            for (_, point) in backups {
-                if distance_squared(previous, point) >= 192 * 192 {
-                    self.sector_backups.insert(previous, point);
-                    previous = point;
-                }
-            }
-            points.push(primary);
-        }
-        Ok(points)
-    }
-
-    #[cfg(any(windows, test))]
-    pub(crate) fn take_sector_backup(&mut self, primary: Position) -> Option<Position> {
-        let backup = self.sector_backups.remove(&primary)?;
-        let now = Instant::now();
-        self.sector_obstacles.retain(|_, areas| {
-            areas.retain(|area| now < area.until);
-            !areas.is_empty()
-        });
-        if !self.obstructions.is_empty() {
-            self.sector_obstacles
-                .insert(backup, self.obstructions.clone());
-        }
-        Some(backup)
-    }
-
-    pub(crate) fn begin_sector(&mut self, point: Position) {
-        if let Some(areas) = self.sector_obstacles.remove(&point) {
-            self.obstructions = areas;
-            self.expire_obstruction();
-        }
-    }
-
-    #[cfg(any(windows, test))]
-    pub(crate) fn on_city_floor(&mut self, point: Position) -> Result<bool, String> {
-        let Some(node) = self.node_at(point)? else {
-            return Ok(false);
-        };
-        Ok(self
-            .returnable
-            .as_ref()
-            .and_then(|map| map.get(&node))
-            .is_some_and(|&gap| gap != RETURN_ONLY))
     }
 
     pub(crate) fn has_start_layer(&mut self, position: Position) -> Result<bool, String> {
@@ -459,396 +289,6 @@ impl Navigator {
             CellState::Surface(floor) => Some(floor.height),
             _ => None,
         })
-    }
-
-    // Только для обратного хода по двум отчётам одной команды. Слой ниже
-    // Pawn проверяем на препятствия, но не используем как высоту назначения.
-    pub(crate) fn can_reverse_trace(
-        &mut self,
-        current: Position,
-        back: Position,
-    ) -> Result<bool, String> {
-        if !(16 * 16..=320 * 320).contains(&distance_squared(current, back))
-            || current[2].abs_diff(back[2]) > 12
-            || self
-                .bounds
-                .is_none_or(|b| !b.contains(current) || !b.contains(back))
-            || !self.actors_clear(current, back)
-            || !self.doors.clear(current, back)
-            || self.passage_to(back).is_some()
-        {
-            return Ok(false);
-        }
-        let Some(anchor) = self.node_at(back)? else {
-            return Ok(false);
-        };
-        if anchor.z.abs_diff(back[2]) > 96 {
-            return Ok(false);
-        }
-        let mut node = anchor;
-        for (dx, dy) in line_steps(back, current) {
-            // След должен совпадать с проходимым направлением исходного
-            // движения. При пересечении угла проверяем обе стороны.
-            let Some(next) = self.step(node, dx, dy, &mut false)? else {
-                return Ok(false);
-            };
-            let drop = current[2].saturating_sub(next.z);
-            if !(-32..=352).contains(&drop) {
-                return Ok(false);
-            }
-            if self.step(next, -dx, -dy, &mut false)? != Some(node) {
-                // На ровном клиентском следе карта иногда показывает спуск
-                // с односторонними ступенями далеко под ногами персонажа.
-                if dx != 0 && dy != 0
-                    || next.z >= node.z
-                    || current[2].saturating_sub(node.z) < MAX_CLIMB
-                    || self.exit_blocked(next, (-dx, -dy))
-                    || !self.doors.clear(world_position(next), world_position(node))
-                {
-                    return Ok(false);
-                }
-            }
-            node = next;
-        }
-        if current[2].saturating_sub(node.z) <= FLOOR_TOLERANCE {
-            return Ok(false);
-        }
-        Ok(anchor.nswe == FLAG_ALL)
-    }
-
-    // Только соседние фактические отметки. Когда обе оказались над
-    // просадкой, проверяем нижний рельеф, не подменяя им высоту Pawn.
-    pub(crate) fn traced_step(&mut self, here: Position, back: Position) -> Result<bool, String> {
-        if here[2].abs_diff(back[2]) > 12
-            || distance_squared(here, back) > 320 * 320
-            || !self.actors_clear(here, back)
-            || self
-                .bounds
-                .is_some_and(|b| !b.contains(here) || !b.contains(back))
-            || self.passage_to(back).is_some()
-        {
-            return Ok(false);
-        }
-        if self.has_start_layer(here)? && self.has_start_layer(back)? {
-            return self.can_walk(here, back);
-        }
-        let CellState::Surface(surface) = self.surface_at(here, Level::Nearest)? else {
-            return Ok(false);
-        };
-        let mut node = Node::new(geo_x(here[0]), geo_y(here[1]), surface);
-        if !(-32..=352).contains(&here[2].saturating_sub(node.z)) {
-            return Ok(false);
-        }
-        for (dx, dy) in line_steps(here, back) {
-            let Some(next) = self.step(node, dx, dy, &mut false)? else {
-                return Ok(false);
-            };
-            if !(-32..=352).contains(&here[2].saturating_sub(next.z))
-                || self.step(next, -dx, -dy, &mut false)? != Some(node)
-            {
-                return Ok(false);
-            }
-            node = next;
-        }
-        Ok(self.nearest_height(back)? == Some(node.z))
-    }
-
-    // У разрыва нет ребра A* из текущей клетки. Разрешён только короткий
-    // возврат к недавней позиции на той же физической высоте.
-    pub(crate) fn can_retrace_threshold(
-        &mut self,
-        position: Position,
-        previous: Position,
-    ) -> Result<bool, String> {
-        if !(16 * 16..=48 * 48).contains(&distance_squared(position, previous))
-            || position[2].abs_diff(previous[2]) > 16
-            || !self.actors_clear(position, previous)
-            || self.bounds.is_some_and(|bounds| !bounds.contains(previous))
-        {
-            return Ok(false);
-        }
-        let Some(node) = self.node_at(previous)? else {
-            return Ok(false);
-        };
-        if node.z.abs_diff(previous[2]) >= MAX_CLIMB as u32 {
-            return Ok(false);
-        }
-        let mut x = geo_x(position[0]);
-        let mut y = geo_y(position[1]);
-        if (x, y) == (node.geo_x, node.geo_y) {
-            return Ok(false);
-        }
-        for (dx, dy) in line_steps(position, previous) {
-            let CellState::Surface(floor) = self.lookup(x, y, position[2], Level::Nearest)? else {
-                return Ok(false);
-            };
-            // Проверяем всю полосу просадки, включая направления выхода.
-            // Стена, лестница и более глубокий обрыв под исключение не попадают.
-            let drop = position[2].saturating_sub(floor.height);
-            let required = match (dx, dy) {
-                (1, 0) => FLAG_E,
-                (-1, 0) => FLAG_W,
-                (0, 1) => FLAG_S,
-                (0, -1) => FLAG_N,
-                _ => return Ok(false),
-            };
-            if !(FLOOR_TOLERANCE + 1..=FLOOR_TOLERANCE + 2 * CELL_SIZE).contains(&drop)
-                || floor.nswe & required == 0
-            {
-                return Ok(false);
-            }
-            x += dx;
-            y += dy;
-        }
-        for &(dx, dy) in &DIRECTIONS[..4] {
-            if self.step(node, dx, dy, &mut false)?.is_some() {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
-    // Для глубокой просадки нужны две опоры и непрерывный обход по обоим
-    // краям разрыва. Изолированный нижний этаж не разрешает пробное движение.
-    fn gap_exit(
-        &mut self,
-        start: Position,
-        bounds: CityBounds,
-    ) -> Result<Option<Position>, String> {
-        let CellState::Surface(floor) = self.surface_at(start, Level::Nearest)? else {
-            return Ok(None);
-        };
-        if floor.nswe != FLAG_ALL || start[2].saturating_sub(floor.height) <= 160 {
-            return Ok(None);
-        }
-        self.verified_probes.expire();
-        let mut best = None;
-        for axis in 0..2 {
-            let offset = |along: i32, across: i32| {
-                let mut point = start;
-                point[axis] += along * CELL_SIZE;
-                point[1 - axis] += across * CELL_SIZE;
-                point
-            };
-            let mut banks = [offset(-1, 0), offset(1, 0)];
-            let mut supported = true;
-            for bank in &mut banks {
-                let Some(node) = self.node_at(*bank)? else {
-                    supported = false;
-                    break;
-                };
-                if !bounds.contains(*bank) || node.z.abs_diff(start[2]) > 32 {
-                    supported = false;
-                    break;
-                }
-                bank[2] = node.z;
-            }
-            if !supported || banks[0][2].abs_diff(banks[1][2]) > 24 {
-                continue;
-            }
-            // Расширяем только поперечные полосы, без загрузки всего квадрата.
-            for sign in [-1, 1] {
-                let mut bridged = false;
-                for width in [1, 2, 4, 8] {
-                    let a = offset(-1, sign * width);
-                    let b = offset(1, sign * width);
-                    if !bounds.contains(a)
-                        || !bounds.contains(b)
-                        || !self.can_walk(banks[0], a)?
-                        || !self.can_walk(banks[1], b)?
-                    {
-                        break;
-                    }
-                    if self.can_walk(a, b)?
-                        && self.can_walk(b, a)?
-                        && self
-                            .node_at(offset(0, sign * width))?
-                            .is_some_and(|n| n.z.abs_diff(start[2]) <= 32)
-                    {
-                        bridged = true;
-                        break;
-                    }
-                }
-                if !bridged {
-                    supported = false;
-                    break;
-                }
-            }
-            if !supported {
-                continue;
-            }
-            for (sign, bank) in [-1, 1].into_iter().zip(banks) {
-                let mut exit = offset(2 * sign, 0);
-                let ahead = offset(3 * sign, 0);
-                let Some(node) = self.node_at(exit)? else {
-                    continue;
-                };
-                exit[2] = node.z;
-                if !bounds.contains(ahead)
-                    || node.z.abs_diff(start[2]) > 32
-                    || node.z.abs_diff(bank[2]) > 24
-                    || !self.actors_clear(start, exit)
-                    || !self.can_walk(bank, exit)?
-                    || !self.can_walk(exit, bank)?
-                    || !self.can_walk(exit, ahead)?
-                    || self
-                        .node_at(ahead)?
-                        .is_none_or(|n| n.z.abs_diff(start[2]) > 32)
-                {
-                    continue;
-                }
-                let score = (
-                    !self.verified_probes.contains(&(start, exit)),
-                    node.z.abs_diff(start[2]),
-                    exit,
-                );
-                best = Some(best.map_or(score, |old| std::cmp::min(old, score)));
-            }
-        }
-        Ok(best.map(|(_, _, exit)| exit))
-    }
-
-    pub(crate) fn record_probe(&mut self, start: Position, exit: Position, confirmed: bool) {
-        if confirmed {
-            self.verified_probes.insert((start, exit));
-        } else {
-            self.verified_probes.remove(&(start, exit));
-        }
-    }
-
-    // Если под улицей виден только нижний слой, высоту Pawn берём из наблюдения.
-    // Это разовая проверка выхода, без добавления переходов между этажами в A*.
-    fn observed_level_exit(
-        &mut self,
-        start: Position,
-        bounds: CityBounds,
-    ) -> Result<Option<Position>, String> {
-        let CellState::Surface(lower) = self.surface_at(start, Level::Nearest)? else {
-            return Ok(None);
-        };
-        let depth = start[2].saturating_sub(lower.height);
-        if !(FLOOR_TOLERANCE + 1..=352).contains(&depth) || lower.nswe != FLAG_ALL {
-            return Ok(None);
-        }
-
-        let mut best = None;
-        for &(dx, dy) in &DIRECTIONS[..4] {
-            let at = |along: i32, side: i32| {
-                [
-                    start[0] + (along * dx - side * dy) * CELL_SIZE,
-                    start[1] + (along * dy + side * dx) * CELL_SIZE,
-                    start[2],
-                ]
-            };
-            // До 192 единиц до края площадки. Не перескакиваем через
-            // неизвестную клетку, стену или смену рельефа под персонажем.
-            for cells in 1..=12 {
-                let edge = at(cells, 0);
-                if !bounds.contains(edge) {
-                    break;
-                }
-                let CellState::Surface(surface) = self.surface_at(edge, Level::Nearest)? else {
-                    break;
-                };
-                if surface.height.abs_diff(lower.height) <= 16 && surface.nswe == FLAG_ALL {
-                    continue;
-                }
-
-                let landing = at(cells + 1, 0);
-                let ahead = at(cells + 2, 0);
-                if surface.height.abs_diff(start[2]) <= 16
-                    && bounds.contains(ahead)
-                    && self.actors_clear(start, landing)
-                    && self.passage_to(landing).is_none()
-                    && self.level_landing(edge, landing, ahead, lower.height, (dx, dy))?
-                {
-                    let score = (cells, landing);
-                    best = Some(best.map_or(score, |old| std::cmp::min(old, score)));
-                }
-                break;
-            }
-        }
-        Ok(best.map(|(_, point)| point))
-    }
-
-    fn level_landing(
-        &mut self,
-        edge: Position,
-        landing: Position,
-        ahead: Position,
-        lower: i32,
-        (dx, dy): (i32, i32),
-    ) -> Result<bool, String> {
-        // Нижний слой должен продолжаться под краем отдельной площадки.
-        // Один перепад высоты у уступа недостаточен для такого выхода.
-        let CellState::Surface(under) =
-            self.surface_below(geo_x(edge[0]), geo_y(edge[1]), lower + MAX_CLIMB)?
-        else {
-            return Ok(false);
-        };
-        if under.height.abs_diff(lower) > 16 || under.nswe != FLAG_ALL {
-            return Ok(false);
-        }
-        for side in [-1, 0, 1] {
-            let point = [
-                landing[0] - side * dy * CELL_SIZE,
-                landing[1] + side * dx * CELL_SIZE,
-                landing[2],
-            ];
-            let Some(node) = self.node_at(point)? else {
-                return Ok(false);
-            };
-            if node.z.abs_diff(point[2]) > 16 || node.nswe != FLAG_ALL {
-                return Ok(false);
-            }
-        }
-        Ok(self.can_walk(edge, ahead)?
-            && self.can_walk(ahead, edge)?
-            && self
-                .node_at(ahead)?
-                .is_some_and(|node| node.z.abs_diff(ahead[2]) <= 16))
-    }
-
-    // При входе в мир истории ещё нет. Сначала проверяем неглубокий порог.
-    pub(crate) fn threshold_start(
-        &mut self,
-        start: Position,
-        bounds: CityBounds,
-    ) -> Result<Option<Position>, String> {
-        if !bounds.contains(start) || self.has_start_layer(start)? {
-            return Ok(None);
-        }
-        let mut best = None;
-        for &(dx, dy) in &DIRECTIONS[..4] {
-            for cells in 1..=3 {
-                let point = [
-                    start[0] + dx * cells * CELL_SIZE,
-                    start[1] + dy * cells * CELL_SIZE,
-                    start[2],
-                ];
-                if !bounds.contains(point) || !self.can_retrace_threshold(start, point)? {
-                    continue;
-                }
-                let ahead = [point[0] + dx * 32, point[1] + dy * 32, point[2]];
-                if !bounds.contains(ahead) || !self.can_merge(point, ahead)? {
-                    continue;
-                }
-                let Some(floor) = self.node_at(ahead)? else {
-                    continue;
-                };
-                if floor.z.abs_diff(start[2]) <= 32 {
-                    let score = ((FLAG_ALL & !floor.nswe).count_ones(), cells, point);
-                    best = Some(best.map_or(score, |old| std::cmp::min(old, score)));
-                }
-            }
-        }
-        if let Some((_, _, point)) = best {
-            return Ok(Some(point));
-        }
-        if let Some(exit) = self.gap_exit(start, bounds)? {
-            return Ok(Some(exit));
-        }
-        self.observed_level_exit(start, bounds)
     }
 
     pub(crate) fn city_route_failure(&mut self, goal: Position) -> Result<&'static str, String> {
@@ -925,114 +365,6 @@ impl Navigator {
     pub(crate) fn excessive_detour(from: Position, to: Position, points: &[Position]) -> bool {
         let direct = (distance_squared(from, to) as f64).sqrt();
         passages::route_cost(from, points) > (direct * 4.0).max(1536.0)
-    }
-
-    // До центра NPC проход может отсутствовать. Движение заканчивается
-    // на проверенном полу со стороны посетителя, дальше нужен ответ NPC.
-    pub(crate) fn dialog_approach(
-        &mut self,
-        from: Position,
-        to: Position,
-        retry: bool,
-    ) -> Result<Route, String> {
-        self.dialog_goal = None;
-        self.approach_guard = None;
-        self.passages.planned.clear();
-        if self.bounds.is_some_and(|bounds| !bounds.contains(to)) {
-            return Ok(Route::Unreachable);
-        }
-        if !retry && self.dialog_position(from, to)? {
-            self.dialog_goal = Some((to, from));
-            return Ok(Route::Found(Vec::new()));
-        }
-
-        if distance_squared(from, to) <= 512 * 512 {
-            if let Some(path) = self.local_dialog(from, to, retry)? {
-                self.dialog_goal = Some((to, *path.last().unwrap()));
-                return Ok(Route::Found(path));
-            }
-        }
-        let mut candidates = Vec::new();
-        let mut outer = None;
-        for (dx, dy) in DIRECTIONS {
-            for steps in 2..=9 {
-                let x = world_x(geo_x(to[0]) + steps * dx);
-                let y = world_y(geo_y(to[1]) + steps * dy);
-                let Some(node) = self.node_at([x, y, to[2]])? else {
-                    continue;
-                };
-                let point = world_position(node);
-                let travel = distance_squared(from, point);
-                if (retry && travel < 56 * 56)
-                    || self
-                        .returnable
-                        .as_ref()
-                        .is_some_and(|map| map.get(&node) == Some(&RETURN_ONLY))
-                    || !self.dialog_position(point, to)?
-                {
-                    continue;
-                }
-                // Сначала обычная дальность разговора, затем край прилавка.
-                let extended = distance_squared(point, to) > 80 * 80;
-                if extended {
-                    if outer.is_none_or(|(_, previous, _)| travel < previous) {
-                        outer = Some((extended, travel, point));
-                    }
-                } else {
-                    candidates.push((extended, travel, point));
-                }
-            }
-        }
-        candidates.sort_unstable();
-        // Внутренние клетки могут быть заперты за стойкой вместе с NPC.
-        // Оставляем одну из трёх проверок для внешней стороны.
-        if let Some(point) = outer {
-            candidates.truncate(2);
-            candidates.push(point);
-        }
-        let mut best = None;
-        let mut failure = Route::Unreachable;
-        for (_, _, point) in candidates.into_iter().take(3) {
-            match self.route_with_passages(from, point, 0, &mut |_| Ok(()))? {
-                Route::Found(points) => {
-                    let cost = passages::route_cost(from, &points);
-                    if best
-                        .as_ref()
-                        .is_none_or(|(previous, _, _)| cost < *previous)
-                    {
-                        best = Some((cost, points, self.passages.planned.clone()));
-                    }
-                }
-                Route::Unreachable => {}
-                error => failure = error,
-            }
-        }
-        if let Some((_, points, planned)) = best {
-            self.passages.planned = planned;
-            self.dialog_goal = Some((to, points.last().copied().unwrap_or(from)));
-            return Ok(Route::Found(points));
-        }
-        Ok(failure)
-    }
-
-    pub(crate) fn can_request_dialog(
-        &mut self,
-        from: Position,
-        to: Position,
-    ) -> Result<bool, String> {
-        Ok(self.dialog_goal.is_some_and(|(npc, _)| npc == to) && self.dialog_position(from, to)?)
-    }
-
-    pub(crate) fn dialog_position(&mut self, from: Position, to: Position) -> Result<bool, String> {
-        // 150 — предел пробы, а не доказательство досягаемости через препятствие.
-        Ok(from[2].abs_diff(to[2]) <= 40
-            && distance_squared(from, to) <= 150 * 150
-            && self.bounds.is_none_or(|bounds| bounds.contains(from))
-            && self.doors.clear(from, to)
-            && self.actors_clear(from, from)
-            && self
-                .node_at(from)?
-                .is_some_and(|floor| floor.z.abs_diff(to[2]) <= 40))
     }
 
     pub(crate) fn update_actors(&mut self, positions: impl Iterator<Item = Position>) {
@@ -2941,7 +2273,6 @@ fn line_steps(from: Position, to: Position) -> impl Iterator<Item = (i32, i32)> 
 }
 
 #[cfg(test)]
-#[path = "hierarchy.rs"]
 mod hierarchy;
 
 #[test]
@@ -3009,6 +2340,5 @@ fn temporary_areas_expire_independently_and_release_the_only_exit() {
     assert!(nav.actors_clear([176, 0, 0], [336, 0, 0]));
 }
 
-#[path = "navigation_tests.rs"]
 #[cfg(test)]
 mod tests;

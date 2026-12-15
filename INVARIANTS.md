@@ -13,19 +13,19 @@
 | Требования и обмен | [`docs/requirements`](docs/requirements/INVARIANTS.md) |
 | Схемы исследований Eidolon | [`docs/research`](docs/research/INVARIANTS.md) |
 | Источники | [`docs/sources`](docs/sources/INVARIANTS.md) |
-| Измерения Go | [`examples/go-core/cmd/measure`](examples/go-core/cmd/measure/INVARIANTS.md) |
-| Повтор Go | [`examples/go-core/cmd/replay`](examples/go-core/cmd/replay/INVARIANTS.md) |
-| Сравнение с Rust | [`examples/go-core/comparison`](examples/go-core/comparison/INVARIANTS.md) |
-| Кодек High Five | [`examples/go-core/internal/highfive`](examples/go-core/internal/highfive/INVARIANTS.md) |
-| Воспроизведение High Five | [`examples/go-core/internal/replay`](examples/go-core/internal/replay/INVARIANTS.md) |
-| Учебная модель | [`examples/go-core/internal/world`](examples/go-core/internal/world/INVARIANTS.md) |
-| Оболочка Go | [`ig/go`](ig/go/INVARIANTS.md) |
-| Запуск OOG | [`ig/go/cmd/oog`](ig/go/cmd/oog/INVARIANTS.md) |
-| Форматы Interlude | [`ig/go/interlude`](ig/go/interlude/INVARIANTS.md) |
-| Сетевая сессия Go | [`ig/go/oog`](ig/go/oog/INVARIANTS.md) |
-| Модель Go | [`ig/go/world`](ig/go/world/INVARIANTS.md) |
+| Сценарии OOG | [`oog`](oog/INVARIANTS.md) |
+| Проверки профиля Interlude | [`oog/fixtures`](oog/fixtures/INVARIANTS.md) |
+| Пример High Five | [`examples/rust-core`](examples/rust-core/INVARIANTS.md) |
 | Сборка и запуск Rust | [`ig/rust`](ig/rust/INVARIANTS.md) |
 | Сценарии, навигация и журналы | [`ig/rust/src`](ig/rust/src/INVARIANTS.md) |
+| Меню релиза | [`ig/rust/src/release_menu`](ig/rust/src/release_menu/INVARIANTS.md) |
+| Вход в игру | [`ig/rust/src/release_login`](ig/rust/src/release_login/INVARIANTS.md) |
+| Вывод и дочерние процессы | [`ig/rust/src/console`](ig/rust/src/console/INVARIANTS.md) |
+| Проверка состава поставки | [`ig/rust/src/integrity`](ig/rust/src/integrity/INVARIANTS.md) |
+| Автономный повтор | [`ig/rust/src/stage1`](ig/rust/src/stage1/INVARIANTS.md) |
+| Поиск пути | [`ig/rust/src/navigation`](ig/rust/src/navigation/INVARIANTS.md) |
+| Действия сессии | [`ig/rust/src/ig_api/live_actions`](ig/rust/src/ig_api/live_actions/INVARIANTS.md) |
+| Обход города | [`ig/rust/src/ig_api/live_actions/city`](ig/rust/src/ig_api/live_actions/city/INVARIANTS.md) |
 | Генерация и хранение геодаты | [`ig/rust/src/geodata`](ig/rust/src/geodata/INVARIANTS.md) |
 | Потребитель агента | [`ig/rust/src/ig_api`](ig/rust/src/ig_api/INVARIANTS.md) |
 | Схемы компонентов | [`docs/plans/component-interaction`](docs/plans/01-03-component-interaction/INVARIANTS.md) |

@@ -26,8 +26,11 @@ __pycache__/
 .DS_Store
 Thumbs.db
 
-### Локальные сборки Go и Rust ###
-/ig/go/ig-go.exe
+### Локальные сборки Rust ###
+/examples/rust-core/replay
+/examples/rust-core/replay-tests
+/examples/rust-core/replay.exe
+/examples/rust-core/replay-tests.exe
 /ig/rust/target/
 /builds/
 /logs/

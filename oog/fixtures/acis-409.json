@@ -1,0 +1,77 @@
+{
+  "profile": "acis-409",
+  "game_revision": 746,
+  "login": {
+    "bind": "127.0.0.1:0",
+    "server_id": 3,
+    "timeout_ms": 4000,
+    "expected_address": "127.0.0.1:7777",
+    "expected_login_keys": [
+      11,
+      12
+    ],
+    "expected_play_keys": [
+      21,
+      22
+    ]
+  },
+  "game": {
+    "character": "Scout",
+    "own_id": 42,
+    "initial_slots": 0,
+    "expected_slots": 1,
+    "start": [
+      0,
+      0,
+      0
+    ],
+    "step": [
+      9,
+      0,
+      0
+    ],
+    "objects": [
+      {
+        "id": 20,
+        "kind": "player",
+        "position": [
+          3,
+          0,
+          0
+        ]
+      },
+      {
+        "id": 10,
+        "kind": "npc",
+        "position": [
+          10,
+          0,
+          0
+        ]
+      },
+      {
+        "id": 30,
+        "kind": "item",
+        "position": [
+          9,
+          0,
+          0
+        ]
+      }
+    ],
+    "expected_command_types": [
+      8,
+      11,
+      13,
+      3,
+      1,
+      4
+    ],
+    "expected_position": [
+      9,
+      0,
+      0
+    ],
+    "expected_target": 10
+  }
+}

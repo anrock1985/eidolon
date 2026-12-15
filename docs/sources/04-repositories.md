@@ -1,8 +1,8 @@
 # 04. Репозитории и исходные файлы
 
-<!-- sources: 5bcd229686022ce89505a892c045fa73ad4f3ab2c06c213e064a0f83174ba39f -->
+<!-- sources: 3eb6c7212a79a36ca99929dc7f890077ee1a6de15beb278f28769ab66477f439 -->
 
-[Каталог источников](README.md) · Уникальных адресов — 609.
+[Каталог источников](README.md) · Уникальных адресов — 608.
 
 Указатель создаёт `sync.py`. Исправляйте ссылки в указанных материалах. Префикс `Каталог/` обозначает этот раздел, `Протокол/` — [справочник](../protocol/README.md). Остальные пути начинаются с названия проекта.
 
@@ -227,10 +227,10 @@
 |---|---|
 | [ignaciochemes/L2ex](https://github.com/ignaciochemes/L2ex) | `Eidolon/docs/attributions/09-attributions.md`, `Каталог/01-bots.md`, `Каталог/02-resources.md`, `Каталог/03-projects.md` |
 | [README L2ex](https://github.com/ignaciochemes/L2ex/blob/c028da9c7e32d3b274c2fcff8caaa9b55dbe5007/README.md) | `Eidolon/docs/guide/06-workshop.md` |
-| [декодерам L2ex](https://github.com/ignaciochemes/L2ex/blob/c028da9c7e32d3b274c2fcff8caaa9b55dbe5007/lib/l2e/packet/client/packets.ex) | `Eidolon/ig/go/README.md`, `Eidolon/ig/go/interlude/README.md`, `Протокол/client-reference/12-interlude.md` |
+| [декодерам L2ex](https://github.com/ignaciochemes/L2ex/blob/c028da9c7e32d3b274c2fcff8caaa9b55dbe5007/lib/l2e/packet/client/packets.ex) | `Протокол/client-reference/12-interlude.md` |
 | [Декодер RequestItemList в L2ex, фиксированная ревизия](https://github.com/ignaciochemes/L2ex/blob/c028da9c7e32d3b274c2fcff8caaa9b55dbe5007/lib/l2e/packet/client/request_item_list.ex) | `Eidolon/docs/research/04-sources.md` |
 | [Декодер запросов Interlude](https://github.com/ignaciochemes/L2ex/blob/c028da9c7e32d3b274c2fcff8caaa9b55dbe5007/lib/l2e/packet/decoder.ex) | `Eidolon/docs/guide/04-catalog.md` |
-| [L2E.Packet.Server.Attack.encode/1](https://github.com/ignaciochemes/L2ex/blob/c028da9c7e32d3b274c2fcff8caaa9b55dbe5007/lib/l2e/packet/server/packets.ex) | `Eidolon/docs/guide/04-catalog.md`, `Eidolon/docs/guide/07-packet-integration.md`, `Eidolon/ig/go/interlude/README.md`, `Протокол/client-reference/12-interlude.md`, `Протокол/client-reference/offline/interlude/05-l2ex-key-forms.md` |
+| [L2E.Packet.Server.Attack.encode/1](https://github.com/ignaciochemes/L2ex/blob/c028da9c7e32d3b274c2fcff8caaa9b55dbe5007/lib/l2e/packet/server/packets.ex) | `Eidolon/docs/guide/04-catalog.md`, `Eidolon/docs/guide/07-packet-integration.md`, `Протокол/client-reference/12-interlude.md`, `Протокол/client-reference/offline/interlude/05-l2ex-key-forms.md` |
 | [c028da9c7e32d3b274c2fcff8caaa9b55dbe5007](https://github.com/ignaciochemes/L2ex/tree/c028da9c7e32d3b274c2fcff8caaa9b55dbe5007) | `Протокол/client-reference/offline/interlude/README.md` |
 
 ## github.com/infinitygamestudioaps/swarmhive
@@ -581,12 +581,6 @@
 | Источник | Где упоминается |
 |---|---|
 | [Выпуск UTM 5.0.8](https://github.com/utmapp/UTM/releases/tag/v5.0.8) | `Eidolon/docs/development/34-windows-from-mac.md` |
-
-## github.com/VerTox/l2go
-
-| Источник | Где упоминается |
-|---|---|
-| [Реальный проект VerTox/l2go](https://github.com/VerTox/l2go) | `Eidolon/docs/guide/08-go-core.md` |
 
 ## github.com/vytautasBrundza/L2Helper
 

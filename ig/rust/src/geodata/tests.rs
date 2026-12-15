@@ -18,8 +18,7 @@ fn round_trip() {
     build(&root, &path, "17_22", |_| Ok(())).unwrap();
     assert!(build(&root, &path, "17_22 18_22", |_| Ok(())).is_err());
     let mut legacy = crate::navigation::Navigator::new(&root);
-    let mut tiled = crate::navigation::Navigator::new(&path);
-    tiled.database = Some(open(&path).unwrap());
+    let mut tiled = crate::navigation::Navigator::from_database(&path, open(&path).unwrap());
     for x in 0..8 {
         for y in 0..8 {
             let point = [-98304 + x * 4096 + 8, 131072 + y * 4096 + 8, -4096];
@@ -213,8 +212,7 @@ fn guild_threshold_of_0_2_58() {
         crate::run_log::create_run_directory(&std::env::temp_dir(), "guild-threshold").unwrap();
     let path = root.join(NAME);
     build(Path::new(&client), &path, "17_22", |_| Ok(())).unwrap();
-    let mut nav = crate::navigation::Navigator::new(&path);
-    nav.database = Some(open(&path).unwrap());
+    let mut nav = crate::navigation::Navigator::from_database(&path, open(&path).unwrap());
     // В пунктах 5 и 7 карта возврата города не строится.
     let mut straight = vec![[-80776, 150616, -3032]];
     let street_start = [-80776, 150824, -3024];
@@ -640,8 +638,7 @@ fn compare_client_to_l2j() {
     assert!(total.street > 150000);
     assert_eq!(total.street, total.street_equal);
     assert!(total.equal * 1000 >= total.cells * 999);
-    let mut tiled = crate::navigation::Navigator::new(&target);
-    tiled.database = Some(db);
+    let tiled = crate::navigation::Navigator::from_database(&target, db);
     check_narrow_exit(tiled);
     check_narrow_exit(crate::navigation::Navigator::new(reference));
     fs::remove_dir_all(root).unwrap();

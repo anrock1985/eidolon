@@ -1,7 +1,12 @@
-use crate::interlude::{hex_frame, Interlude, Output, Stream, FORMAT, PROFILE};
-use crate::preflight::{ClientIdentity, Incompatibility, BINDING};
-use crate::scenario::{Decision, Event, Evidence, Failure, Kind, Profile, Stage, INPUT};
-use crate::session::{Action, Delivery, Input, Session, SessionKey};
+mod interlude;
+mod preflight;
+mod scenario;
+mod session;
+
+use self::interlude::{hex_frame, Interlude, Output, Stream, FORMAT, PROFILE};
+use self::preflight::{ClientIdentity, Incompatibility, BINDING};
+use self::scenario::{Decision, Event, Evidence, Failure, Kind, Profile, Stage, INPUT};
+use self::session::{Action, Delivery, Input, Session, SessionKey};
 use crate::world::position;
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
@@ -797,5 +802,4 @@ fn event_from_fields(fields: &[&str]) -> Option<Event> {
 }
 
 #[cfg(test)]
-#[path = "stage1_tests.rs"]
 mod tests;

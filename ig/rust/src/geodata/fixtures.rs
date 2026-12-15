@@ -163,8 +163,7 @@ fn client_to_shared_database() {
         assert_eq!(data[1] & 1, 0);
         assert_eq!(data[17] & 2, 0);
         assert!(data.ends_with(&[0, 0xd8, 0xf3]));
-        let mut nav = crate::navigation::Navigator::new(&target);
-        nav.database = Some(db);
+        let mut nav = crate::navigation::Navigator::from_database(&target, db);
         assert!(nav.covers([8, 8, -3112]).unwrap());
     }
     // У второй карты нет пакета высот. Отказ от публикации сохраняет

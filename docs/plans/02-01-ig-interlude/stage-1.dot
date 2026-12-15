@@ -23,25 +23,23 @@ digraph StageOne {
     ]
 
     stand [label="Один стенд Interlude на Windows\nСборка клиента, профиль, сценарии и записи"]
-    go [label="Система на Go\nОдна самостоятельная сборка"]
-    rust [label="Система на Rust\nОдна самостоятельная сборка"]
+    rust [label="Сборка Eidolon на Rust\nВерсия и параметры сборки"]
+    live [label="Живая сессия\nПо очереди обе расстановки"]
+    replay [label="Повтор записи\nСверка состояний и решений"]
     series [
-        label="Приёмка и замеры по очереди\nЗапуск A → восстановление стенда → запуск B"
+        label="Повторные прогоны\nВосстановление стенда перед каждым запуском"
         fillcolor="#e5f2ed"
         color="#548674"
     ]
-    goReport [label="Отчёт Go\nЖивая сессия и повтор записи"]
-    rustReport [label="Отчёт Rust\nЖивая сессия и повтор записи"]
     decision [
-        label="Решение о языках\nКорректность, отклик, CPU и память"
+        label="Приёмка и отдельные отчёты\nКорректность, отклик, CPU и память"
         fillcolor="#e5f2ed"
         color="#548674"
     ]
 
-    { rank=same; go; rust }
-    { rank=same; goReport; rustReport }
-    stand -> {go rust}
-    {go rust} -> series
-    series -> {goReport rustReport}
-    {goReport rustReport} -> decision
+    { rank=same; live; replay }
+    stand -> rust
+    rust -> {live replay}
+    {live replay} -> series
+    series -> decision
 }
