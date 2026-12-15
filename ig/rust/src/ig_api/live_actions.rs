@@ -2365,6 +2365,7 @@ impl ActionRun {
                     }
                     _ => return Ok(()),
                 };
+                self.steering.trail.sample(tick, position);
                 self.client_tick = Some(tick);
                 self.route_position = Some(position);
                 return Ok(());

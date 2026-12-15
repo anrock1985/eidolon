@@ -113,6 +113,17 @@ impl Navigator {
         let key = (landing, (landing.z - origin.z).signum());
         if self.actors_clear(from, to) {
             self.memory.observe(origin, direction, false, true);
+            // Соседние подходы к той же ступени получают только временную цену.
+            for offset in [-2, -1, 1, 2] {
+                let mut point = super::world_position(origin);
+                point[0] -= direction.1 * 16 * offset;
+                point[1] += direction.0 * 16 * offset;
+                if let Some(side) = self.node_at(point)? {
+                    if side.z.abs_diff(origin.z) <= 16 {
+                        self.approaches.insert((side, direction));
+                    }
+                }
+            }
         }
         if !self.risky_landings.insert(key) {
             self.repeated_failures.insert((origin, direction));
@@ -311,6 +322,20 @@ impl Navigator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "Нужна геодата Gludin"]
+    fn gludin_083_penalty_only_affects_parallel_approaches() {
+        let mut nav = Navigator::new(std::env::var("EIDOLON_GEODATA_SAMPLE").unwrap());
+        let here = [-84808, 151953, -3129];
+        nav.failed_transition(here, [-84712, 152040, -3272])
+            .unwrap();
+        assert!(!nav.approaches.is_empty());
+        for (node, (dx, dy)) in nav.approaches.0.keys() {
+            assert!(*dx >= 0 && *dy >= 0);
+            assert!(!nav.exit_blocked(*node, (*dx, *dy)));
+        }
+    }
 
     #[test]
     fn boundary_needs_two_nearby_failures_on_the_same_layer_and_direction() {

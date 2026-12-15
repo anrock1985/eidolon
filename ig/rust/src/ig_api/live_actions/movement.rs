@@ -13,6 +13,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 pub(super) enum Maneuver {
+    ClientExit,
     Local(u32),
     Shortcut,
     ObservedReturn,
@@ -305,6 +306,19 @@ impl ActionRun {
         self.check_crossing(origin, back);
         self.refresh_doors(stream, &mut Evidence::Idle, origin, record)?;
         let radius = match mode {
+            Maneuver::ClientExit => {
+                if self.route_position != Some(origin)
+                    || !self.steering.trail.stable_height(origin)
+                    || !self
+                        .navigator
+                        .as_mut()
+                        .unwrap()
+                        .client_exit_valid(origin, back)?
+                {
+                    return Err(TRAPPED.into());
+                }
+                RECOVERY_RADIUS
+            }
             Maneuver::Local(radius) => radius,
             Maneuver::Shortcut | Maneuver::ObservedReturn => {
                 let nav = self.navigator.as_mut().unwrap();

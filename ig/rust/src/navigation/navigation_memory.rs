@@ -35,7 +35,11 @@ impl Memory {
             "CREATE TABLE IF NOT EXISTS edges(
             profile TEXT NOT NULL, x INTEGER, y INTEGER, z INTEGER, dx INTEGER, dy INTEGER,
             score INTEGER NOT NULL, updated INTEGER NOT NULL,
-            PRIMARY KEY(profile,x,y,z,dx,dy)) WITHOUT ROWID;",
+            PRIMARY KEY(profile,x,y,z,dx,dy)) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS recent_positions(
+            profile TEXT NOT NULL, server INTEGER, actor INTEGER, seq INTEGER,
+            x INTEGER, y INTEGER, z INTEGER, updated INTEGER NOT NULL,
+            PRIMARY KEY(profile,server,actor,seq)) WITHOUT ROWID;",
         )?;
         let mut saved = HashMap::new();
         {
@@ -152,6 +156,63 @@ impl Memory {
 }
 
 impl super::Navigator {
+    pub(crate) fn load_positions(
+        &self,
+        server: u8,
+        actor: u32,
+        here: Position,
+    ) -> rusqlite::Result<Vec<Position>> {
+        let Some((db, profile)) = &self.memory.store else {
+            return Ok(Vec::new());
+        };
+        let mut query=db.prepare("SELECT x,y,z FROM recent_positions
+            WHERE profile=?1 AND server=?2 AND actor=?3 AND updated BETWEEN unixepoch()-900 AND unixepoch()
+            ORDER BY seq DESC LIMIT 30")?;
+        let mut rows = query.query(params![profile, server, actor])?;
+        let mut points = Vec::new();
+        let mut previous = here;
+        while let Some(row) = rows.next()? {
+            let point: Position = [row.get(0)?, row.get(1)?, row.get(2)?];
+            let limit = if points.is_empty() { 64u128 } else { 256 };
+            if previous[2].abs_diff(point[2]) > 24
+                || super::distance_squared([previous[0], previous[1], point[2]], point)
+                    > limit.pow(2)
+            {
+                break;
+            }
+            points.push(point);
+            previous = point;
+        }
+        Ok(points)
+    }
+
+    pub(crate) fn save_positions(
+        &mut self,
+        server: u8,
+        actor: u32,
+        positions: impl Iterator<Item = Position>,
+    ) -> rusqlite::Result<usize> {
+        let Some((db, profile)) = &mut self.memory.store else {
+            return Ok(0);
+        };
+        let tx = db.transaction()?;
+        tx.execute(
+            "DELETE FROM recent_positions WHERE updated < unixepoch()-900
+                OR (profile=?1 AND server=?2 AND actor=?3)",
+            params![profile.as_str(), server, actor],
+        )?;
+        let mut count = 0;
+        for (seq, [x, y, z]) in positions.take(30).enumerate() {
+            tx.execute(
+                "INSERT INTO recent_positions VALUES(?1,?2,?3,?4,?5,?6,?7,unixepoch())",
+                params![profile.as_str(), server, actor, seq, x, y, z],
+            )?;
+            count += 1;
+        }
+        tx.commit()?;
+        Ok(count)
+    }
+
     pub(crate) fn open_memory(
         &mut self,
         record: &mut impl FnMut(&str) -> Result<(), String>,
@@ -189,6 +250,38 @@ impl Drop for Memory {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn restart_hints_require_same_world_actor_map_time_and_position() {
+        let mut nav = super::super::Navigator::new(String::new());
+        let map = Connection::open_in_memory().unwrap();
+        map.execute_batch("CREATE TABLE regions(id,size,crc)")
+            .unwrap();
+        nav.memory
+            .open(&map, Connection::open_in_memory().unwrap())
+            .unwrap();
+        let here = [-84808, 151953, -3129];
+        let back = [-84833, 151958, -3129];
+        nav.save_positions(1, 2, [back, here].into_iter()).unwrap();
+        assert_eq!(nav.load_positions(1, 2, here).unwrap(), [here, back]);
+        for (server, actor, pos) in [
+            (2, 2, here),
+            (1, 3, here),
+            (1, 2, [0; 3]),
+            (1, 2, [-84808, 151953, -3184]),
+        ] {
+            assert!(nav.load_positions(server, actor, pos).unwrap().is_empty());
+        }
+        let (db, _) = nav.memory.store.as_ref().unwrap();
+        db.execute("UPDATE recent_positions SET updated=0", [])
+            .unwrap();
+        assert!(nav.load_positions(1, 2, here).unwrap().is_empty());
+        db.execute(
+            "UPDATE recent_positions SET updated=unixepoch(),profile='other'",
+            [],
+        )
+        .unwrap();
+        assert!(nav.load_positions(1, 2, here).unwrap().is_empty());
+    }
     #[test]
     fn memory_keeps_only_repeated_failures_and_forgets_them_after_success() {
         let map = Connection::open_in_memory().unwrap();

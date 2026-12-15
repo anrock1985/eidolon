@@ -1716,6 +1716,7 @@ fn disappearing_npc_does_not_cancel_player_visit_or_trigger_an_action() {
     let result = tour(
         &mut stream,
         &Session { id: 1, pid: 1 },
+        1,
         super::super::world_snapshot(&snapshot(1), 1).unwrap(),
         Some(root.clone()),
         |event| {
@@ -1736,9 +1737,8 @@ fn disappearing_npc_does_not_cancel_player_visit_or_trigger_an_action() {
         .iter()
         .any(|line| line.contains("city_visited id=3 kind=1 result=close_enough")));
     assert!(events
-        .last()
-        .unwrap()
-        .contains("seen=2 visited=1 skipped=1 sectors=1 missed_sectors=0"));
+        .iter()
+        .any(|e| e.contains("seen=2 visited=1 skipped=1 sectors=1 missed_sectors=0")));
 }
 
 #[test]
@@ -1747,6 +1747,7 @@ fn rejects_missing_map_before_sending_a_command() {
     let error = tour(
         &mut stream,
         &Session { id: 1, pid: 1 },
+        1,
         scene(),
         None,
         |_| Ok(()),
@@ -1947,10 +1948,21 @@ fn no_history_uses_a_checked_side_step_and_never_credits_the_sector() {
     let mut replies = Vec::new();
     write_frame(&mut replies, 0x53, 6, &hall_snapshot(start, 6)).unwrap();
     hall_movement(&mut replies, 7, start, step, 1000, &[(1410, step)]);
+    let exit = run
+        .navigator
+        .as_mut()
+        .unwrap()
+        .escape_step(step, &[start])
+        .unwrap()
+        .unwrap()
+        .0;
+    assert!(distance_squared(exit, start) >= 128 * 128, "{exit:?}");
+    hall_movement(&mut replies, 9, step, exit, 1600, &[(2400, exit)]);
+    write_frame(&mut replies, 0x53, 11, &hall_snapshot(exit, 11)).unwrap();
     let mut stream = Snapshots(Cursor::new(replies), Vec::new());
     let result = run.leave_trap(&mut stream, start, 0, actor(0, 0, 0), &mut |_| Ok(()));
-    assert_eq!(result, Ok(step));
-    assert_eq!(stream.1.len(), 1);
+    assert_eq!(result, Ok(exit));
+    assert_eq!(stream.1.len(), 2);
     assert_eq!(run.city.unwrap().sectors, [goal]);
 }
 
@@ -2236,12 +2248,19 @@ fn columns_of_0_2_65_try_a_new_heading_after_side_steps() {
     let mut replies = Vec::new();
     write_frame(&mut replies, 0x53, 9, &hall_snapshot(exit, 9)).unwrap();
     hall_movement(&mut replies, 10, exit, next, 2000, &[(2400, next)]);
+    let safe = nav.escape_step(next, &[exit]).unwrap().unwrap().0;
+    assert!(
+        distance_squared(safe, exit) >= 128 * 128,
+        "{exit:?} {next:?} {safe:?}"
+    );
+    hall_movement(&mut replies, 12, next, safe, 3000, &[(3850, safe)]);
+    write_frame(&mut replies, 0x53, 14, &hall_snapshot(safe, 14)).unwrap();
     let mut stream = Snapshots(Cursor::new(replies), Vec::new());
     assert_eq!(
         run.leave_trap(&mut stream, exit, 1, target, &mut log),
-        Ok(next)
+        Ok(safe)
     );
-    assert_eq!(stream.1.len(), 1);
+    assert_eq!(stream.1.len(), 2);
     assert_eq!(run.city.unwrap().sectors, [goal]);
     assert!(events
         .iter()

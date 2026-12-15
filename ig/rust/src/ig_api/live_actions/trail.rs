@@ -15,14 +15,14 @@ const TTL_MS: u32 = 900_000;
 pub(super) const EXIT_CLEARANCE: u128 = 128;
 
 #[derive(Clone, Copy)]
-struct ReturnGoal {
-    trap: Position,
-    origin: Position,
-    steps: usize,
+pub(super) struct ReturnGoal {
+    pub(super) trap: Position,
+    pub(super) origin: Position,
+    pub(super) steps: usize,
 }
 
 impl ReturnGoal {
-    fn minimum_xy(self) -> u128 {
+    pub(super) fn minimum_xy(self) -> u128 {
         if self.steps == 1 {
             return 0;
         }
@@ -32,7 +32,7 @@ impl ReturnGoal {
 
     // После сноса нельзя пройти мимо исходной ловушки и засчитать
     // удаление только от точки, где началась очередная попытка.
-    fn clearance_xy(self, actual: Position) -> u128 {
+    pub(super) fn clearance_xy(self, actual: Position) -> u128 {
         xy(self.trap, actual).min(xy(self.origin, actual)).isqrt()
     }
 }
@@ -61,6 +61,8 @@ struct Mark {
 
 #[derive(Default)]
 pub(super) struct Trail {
+    pub(super) hints: Vec<Position>,
+    pub(super) samples: VecDeque<(u64, Position)>,
     epoch: Option<Instant>,
     marks: VecDeque<Mark>,
     pending: VecDeque<Report>,
@@ -98,7 +100,37 @@ pub(super) fn advanced(origin: Position, point: Position, goal: Position) -> boo
 }
 
 impl Trail {
+    pub(super) fn sample(&mut self, tick: u64, point: Position) {
+        if self.samples.back() == Some(&(tick, point)) {
+            return;
+        }
+        if self.samples.back().is_some_and(|&(time, p)| {
+            tick <= time || tick - time > 10_000 || xy(point, p) > 256 * 256
+        }) {
+            self.samples.clear();
+            self.hints.clear();
+        }
+        if self.samples.len() == 30 {
+            self.samples.pop_front();
+        }
+        self.samples.push_back((tick, point));
+    }
+
+    pub(super) fn stable_height(&self, here: Position) -> bool {
+        let mut recent = self.samples.iter().rev();
+        let (Some(&(tick, current)), Some(&(before, previous))) = (recent.next(), recent.next())
+        else {
+            return false;
+        };
+        current == here
+            && tick - before <= 3000
+            && xy(current, previous) <= 64 * 64
+            && current[2].abs_diff(previous[2]) <= 16
+    }
+
     pub(super) fn disconnect(&mut self) {
+        self.hints.clear();
+        self.samples.clear();
         self.last_report = None;
         self.recent_pair = None;
         self.pending.clear();

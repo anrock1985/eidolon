@@ -49,6 +49,71 @@ fn client_report(replies: &mut Vec<u8>, tick: u64, point: Position) {
 
 #[test]
 #[ignore = "нужен внешний набор геодаты: EIDOLON_GEODATA_SAMPLE"]
+fn gludin_083_keeps_escaping_after_a_short_client_step() {
+    let mut run = session(TARGET);
+    let trap = [-84808, 151953, -3129];
+    let west = [-84840, 151953, -3129];
+    let actual = [-84833, 151958, -3129];
+    let mut nav = Navigator::new(std::env::var("EIDOLON_GEODATA_SAMPLE").unwrap());
+    nav.city_sectors([-84808, 151944, -3128], GLUDIN).unwrap();
+    nav.failed_transition(trap, [-84712, 152040, -3272])
+        .unwrap();
+    run.navigator = Some(nav);
+    run.city = Some(Survey::new(GLUDIN, vec![]));
+    run.route_position = Some(trap);
+    run.steering.trail.sample(80, [-84808, 151944, -3128]);
+    run.steering.trail.sample(100, trap);
+    let goal = ReturnGoal {
+        trap,
+        origin: trap,
+        steps: 5,
+    };
+    run.city.as_mut().unwrap().rollback.require_exit(goal);
+    run.snapshot_position = trap;
+    let mut replies = Vec::new();
+    hall_movement(&mut replies, 6, trap, west, 1000, &[(1400, actual)]);
+    let mut stream = Snapshots(Cursor::new(replies), Vec::new());
+    let mut events = Vec::new();
+    let mut log = |line: &str| {
+        events.push(line.to_owned());
+        Ok(())
+    };
+    leave_trap(&mut run, &mut stream, &mut log).unwrap();
+    assert_eq!(run.route_position, Some(actual));
+    assert!(run.city.as_ref().unwrap().rollback.pending.is_some());
+    let mut here = actual;
+    for seq in (8..20).step_by(2) {
+        let mut replies = Vec::new();
+        if goal.clearance_xy(here) < 128 {
+            let mut tried = run.city.as_ref().unwrap().rollback.exits.clone();
+            tried.retain(|&p| distance_squared(here, p) > 12 * 12);
+            tried.push(trap);
+            let nav = run.navigator.as_mut().unwrap();
+            let point = nav
+                .escape_step(here, &tried)
+                .unwrap()
+                .map(|p| p.0)
+                .or_else(|| nav.recheck_exit(here, &tried).unwrap())
+                .unwrap();
+            let tick = u64::from(seq) * 1000;
+            hall_movement(&mut replies, seq, here, point, tick, &[(tick + 900, point)]);
+        }
+        let mut stream = Snapshots(Cursor::new(replies), Vec::new());
+        leave_trap(&mut run, &mut stream, &mut log).unwrap();
+        here = run.route_position.unwrap();
+        if run.city.as_ref().unwrap().rollback.pending.is_none() {
+            break;
+        }
+    }
+    assert!(goal.clearance_xy(here) >= 128, "{events:?}");
+    assert!(events
+        .iter()
+        .any(|e| e.contains("event=recovery_client_exit")));
+    assert!(events.last().unwrap().contains("recovery_completed"));
+}
+
+#[test]
+#[ignore = "нужен внешний набор геодаты: EIDOLON_GEODATA_SAMPLE"]
 fn guild_and_cliff_of_0_2_78_replan_the_sector_from_the_client_on_gludin_map() {
     let cases = [
         (
@@ -588,6 +653,30 @@ fn short_trail_inside_the_problem_area_is_not_a_completed_return() {
 }
 
 #[test]
+fn short_move_after_rollback_keeps_the_original_clearance() {
+    let mut run = session(TARGET);
+    let trap = [-84808, 151953, -3129];
+    let origin = [-84833, 151958, -3129];
+    let actual = [-84839, 152017, -3129];
+    let goal = ReturnGoal {
+        trap,
+        origin,
+        steps: 5,
+    };
+    assert_eq!(goal.clearance_xy(actual), 59);
+    assert!(goal.clearance_xy(actual) < goal.minimum_xy());
+    let trail = &mut run.steering.trail;
+    trail.hints.push(origin);
+    trail.sample(100, trap);
+    assert!(!trail.stable_height(trap));
+    trail.sample(200, origin);
+    assert!(trail.stable_height(origin));
+    trail.disconnect();
+    assert!(trail.hints.is_empty());
+    assert!(!trail.stable_height(origin));
+}
+
+#[test]
 fn repeated_returns_without_progress_share_depth_and_stop_growing_at_thirty() {
     let mut run = session(TARGET);
     let mut stream = Snapshots(Cursor::new(vec![]), vec![]);
@@ -606,6 +695,46 @@ fn repeated_returns_without_progress_share_depth_and_stop_growing_at_thirty() {
         recovery.advance(position, goal, &mut |_| Ok(())).unwrap();
     }
     assert_eq!(recovery.next_return_depth(1), 5);
+    assert!(stream.1.is_empty());
+}
+
+#[test]
+fn exhausted_target_budget_still_requires_a_confirmed_exit() {
+    let mut run = session(TARGET);
+    for _ in 0..MAX_RETURNS {
+        run.city
+            .as_mut()
+            .unwrap()
+            .rollback
+            .next_depth(TARGET)
+            .unwrap();
+    }
+    let mut replies = Vec::new();
+    snapshot(&mut replies, 6, ORIGIN);
+    let mut stream = Snapshots(Cursor::new(replies), Vec::new());
+    let mut error = NavFailure::Fatal(TRAPPED.into());
+    let mut events = Vec::new();
+    assert!(!recover(
+        &mut run,
+        &mut stream,
+        TARGET,
+        "walk",
+        &mut error,
+        &mut |event| {
+            events.push(event.to_owned());
+            Ok(())
+        }
+    )
+    .unwrap());
+    assert!(matches!(error, NavFailure::Exhausted(_)));
+    assert_eq!(
+        run.city.unwrap().rollback.pending.unwrap().minimum_xy(),
+        448
+    );
+    assert!(events
+        .last()
+        .unwrap()
+        .contains("reason=goal_limit next=escape"));
     assert!(stream.1.is_empty());
 }
 
@@ -719,7 +848,9 @@ fn cliff_0_2_79_checks_the_reverse_step_after_a_deflection() {
     assert!(events
         .last()
         .unwrap()
-        .contains("strategy=retreat next=survey"));
+        .contains("strategy=retreat next=escape"));
+    let pending = run.city.as_ref().unwrap().rollback.pending.unwrap();
+    assert!(pending.clearance_xy(exit) < pending.minimum_xy());
     assert_eq!(run.city.unwrap().sectors, vec![district.position]);
 }
 
@@ -757,7 +888,10 @@ fn local_dead_end_with_valid_position_requires_escape_before_new_goal() {
         .last()
         .unwrap()
         .contains("strategy=defer next=escape"));
-    assert_eq!(run.city.as_ref().unwrap().rollback.pending, Some(ORIGIN));
+    assert_eq!(
+        run.city.as_ref().unwrap().rollback.pending.map(|g| g.trap),
+        Some(ORIGIN)
+    );
     assert!(stream.1.is_empty());
     let survey = run.city.unwrap();
     assert_eq!(survey.rollback.defer_actor_once, Some(TARGET.id));

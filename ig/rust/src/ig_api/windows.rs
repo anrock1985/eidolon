@@ -62,6 +62,7 @@ pub(super) fn login(
     }
     let worker_log = Arc::clone(&log);
     let automatic = world_check.is_some();
+    let server = world_check.as_ref().map(|check| check.server_id);
     let actions = world_check.as_ref().and_then(|check| check.actions);
     if actions.is_some_and(|plan| !matches!(plan, ActionPlan::Capture))
         && agent.capabilities & live_actions::CLIENT_MOVEMENT_CAPABILITY == 0
@@ -204,6 +205,7 @@ pub(super) fn login(
                     ActionPlan::CityTour => live_actions::city::tour(
                         &mut stream,
                         &session,
+                        server.expect("городской обход после проверки мира"),
                         snapshot,
                         release,
                         |event| log.record(event),

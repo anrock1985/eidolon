@@ -6,6 +6,9 @@ mod client_info;
 mod client_path;
 #[cfg(windows)]
 mod credential_store;
+#[cfg(any(test, windows))]
+#[cfg_attr(not(windows), allow(dead_code))]
+mod series;
 #[cfg(windows)]
 mod windows;
 
@@ -25,6 +28,7 @@ pub(crate) enum LoginMode {
     RouteAndChat,
     CityTour,
     CityTourLegacy,
+    CitySeries,
     Capture,
 }
 

@@ -25,7 +25,8 @@ const MENU: &str = "\nEidolon\n1. Verify release files\n2. Run offline scenarios
                     8. Launch game and capture events while playing manually\n\
                     9. Offline logs\n10. Visit reachable NPCs and players in town\n\
                     11. Prepare or connect geodata\n\
-                    12. Visit town with legacy door frames (control)\n0. Exit\nSelect a scenario and press Enter: ";
+                    12. Visit town with legacy door frames (control)\n\
+                    99. Repeat scenario 10 (1 run + 100 repeats, Enter to stop)\n0. Exit\nSelect a scenario and press Enter: ";
 
 const FIXTURES: &[(&str, &[u8])] = &[
     (
@@ -195,6 +196,8 @@ fn menu(log: &RunLog, launch_id: &str) -> Result<(), String> {
             #[cfg(not(feature = "standalone"))]
             "city_tour_legacy" => release_login::start(&release, log, LoginMode::CityTourLegacy),
             #[cfg(not(feature = "standalone"))]
+            "city_series" => release_login::start(&release, log, LoginMode::CitySeries),
+            #[cfg(not(feature = "standalone"))]
             "geodata" => crate::geodata::menu(&release, log),
             #[cfg(not(feature = "standalone"))]
             "capture" => release_login::start(&release, log, LoginMode::Capture),
@@ -243,6 +246,8 @@ fn action_for(choice: &str) -> &'static str {
         "11" => "geodata",
         #[cfg(not(feature = "standalone"))]
         "12" => "city_tour_legacy",
+        #[cfg(not(feature = "standalone"))]
+        "99" => "city_series",
         _ => "invalid",
     }
 }
@@ -578,7 +583,7 @@ mod tests {
     fn standalone_offers_only_local_checks() {
         assert_eq!(action_for("3"), "plans");
         assert!(super::MENU.contains("3. Plan scenarios"));
-        for choice in ["4", "5", "6", "7", "8", "10", "11", "12"] {
+        for choice in ["4", "5", "6", "7", "8", "10", "11", "12", "99"] {
             assert_eq!(action_for(choice), "invalid");
             assert!(!super::MENU.contains(&format!("\n{choice}. ")));
         }
@@ -594,6 +599,8 @@ mod tests {
         assert_eq!(action_for("10"), "city_tour");
         assert_eq!(action_for("11"), "geodata");
         assert_eq!(action_for("12"), "city_tour_legacy");
+        assert_eq!(action_for("99"), "city_series");
+        assert!(super::MENU.contains("\n99. Repeat scenario 10"));
         assert!(super::MENU.contains("\n12. Visit town with legacy door frames"));
         assert_eq!(action_for("7"), "route_and_chat");
         assert_eq!(action_for("8"), "capture");

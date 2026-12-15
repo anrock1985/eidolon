@@ -468,7 +468,16 @@ impl ActionRun {
         } else {
             1
         };
-        self.return_by_or_step(stream, here, steps, record)
+        let actual = self.return_by_or_step(stream, here, steps, record)?;
+        if self.city.is_none() {
+            return Ok(actual);
+        }
+        let goal = trail::ReturnGoal {
+            trap: self.steering.recovery.trap_origin().unwrap_or(here),
+            origin: here,
+            steps,
+        };
+        city::rollback::finish_inline(self, stream, goal, record)
     }
 
     pub(super) fn return_by_or_step(

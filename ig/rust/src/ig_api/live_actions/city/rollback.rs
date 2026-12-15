@@ -1,5 +1,6 @@
 //! Выход из ловушки и передача управления обычному планировщику обхода.
 use super::super::recovery::{needs_client_report, MAX_ROLLBACK, ROLLBACK_STEP};
+use super::super::trail::ReturnGoal;
 use super::super::{DOOR_BLOCKED, LEG_BLOCKED, NAVIGATION_TIMEOUT, TIMEOUT, TRAPPED};
 use super::*;
 
@@ -8,7 +9,7 @@ const POSITION_POLLS: usize = 8;
 
 #[derive(Default)]
 pub(super) struct Rollback {
-    pub(super) pending: Option<Position>,
+    pub(super) pending: Option<ReturnGoal>,
     exits: Vec<Position>,
     goals: HashMap<(u32, Position), GoalHistory>,
     pub(super) defer_actor_once: Option<u32>,
@@ -21,6 +22,10 @@ struct GoalHistory {
 }
 
 impl Rollback {
+    pub(super) fn require_exit(&mut self, goal: ReturnGoal) {
+        self.pending = Some(goal);
+    }
+
     pub(super) fn clear_pending(&mut self) {
         self.pending = None;
         self.exits.clear();
@@ -112,6 +117,22 @@ fn await_position(
     }
 }
 
+pub(in crate::ig_api::live_actions) fn finish_inline(
+    run: &mut ActionRun,
+    stream: &mut (impl Read + Write),
+    goal: ReturnGoal,
+    record: &mut impl FnMut(&str) -> Result<(), String>,
+) -> Result<Position, String> {
+    run.city.as_mut().unwrap().rollback.require_exit(goal);
+    while run.city.as_ref().unwrap().rollback.pending.is_some() {
+        leave_trap(run, stream, record)?;
+        if run.city.as_ref().unwrap().rollback.pending.is_some() {
+            refresh(run, stream, false, record)?;
+        }
+    }
+    run.route_position.ok_or_else(|| TRAPPED.into())
+}
+
 // Отдельный этап восстановления. Смена района не обновляет набор направлений.
 pub(super) fn leave_trap(
     run: &mut ActionRun,
@@ -121,24 +142,44 @@ pub(super) fn leave_trap(
     use super::super::{movement::Maneuver, trail};
     let here = run.route_position.ok_or(TRAPPED)?;
     let state = &mut run.city.as_mut().unwrap().rollback;
-    let origin = state.pending.unwrap();
-    let distance = trail::xy(origin, here);
+    let goal = state.pending.unwrap();
+    let origin = goal.trap;
+    let distance = goal.clearance_xy(here);
     let nav = run.navigator.as_mut().unwrap();
-    if distance >= trail::EXIT_CLEARANCE.pow(2) && nav.has_start_layer(here)? {
-        state.pending = None;
-        state.exits.clear();
+    if distance >= goal.minimum_xy() && run.client_tick.is_some() && nav.has_start_layer(here)? {
+        state.clear_pending();
         record(&format!(
-            "event=recovery_completed origin={origin:?} position={here:?}"
+            "event=recovery_completed origin={origin:?} position={here:?} clearance_xy={distance} minimum_xy={}",goal.minimum_xy()
         ))?;
         return Ok(());
     }
-    let mut excluded = state.exits.clone();
-    if distance > 16 * 16 {
+    // Успешный шаг не запрещает продолжать движение в ту же сторону.
+    let mut excluded: Vec<_> = state
+        .exits
+        .iter()
+        .copied()
+        .filter(|&p| trail::xy(here, p) > 12 * 12)
+        .collect();
+    if distance > 16 {
         excluded.push(origin);
+        excluded.push(goal.origin);
     }
-    let next = match nav.escape_step(here, &excluded)? {
-        Some((point, _)) => Some(point),
-        None => nav.recheck_exit(here, &excluded)?,
+    let history = &run.steering.trail;
+    let probe = if history.stable_height(here) {
+        nav.client_exit(here, &excluded, &history.hints)?
+    } else {
+        None
+    };
+    let next = if let Some(point) = probe {
+        record(&format!(
+            "event=recovery_client_exit position={here:?} point={point:?}"
+        ))?;
+        Some(point)
+    } else {
+        match nav.escape_step(here, &excluded)? {
+            Some((point, _)) => Some(point),
+            None => nav.recheck_exit(here, &excluded)?,
+        }
     };
     let Some(point) = next else {
         record(&format!(
@@ -148,6 +189,10 @@ pub(super) fn leave_trap(
         return Err(TRAPPED.into());
     };
     if state.exits.len() >= 24 || state.exits.contains(&point) {
+        record(&format!(
+            "event=recovery_exhausted position={here:?} attempts={} reason=exit_cycle",
+            state.exits.len()
+        ))?;
         return Err(TRAPPED.into());
     }
     state.exits.push(point);
@@ -156,7 +201,18 @@ pub(super) fn leave_trap(
         state.exits.len()
     ))?;
     let before = run.client_tick;
-    match run.maneuver(stream, here, point, Maneuver::Local(8), record) {
+    let mode = if probe.is_some() {
+        Maneuver::ClientExit
+    } else {
+        Maneuver::Local(8)
+    };
+    match run.maneuver(stream, here, point, mode, record) {
+        Err(reason) if matches!(reason.as_str(), TRAPPED | LEG_BLOCKED | DOOR_BLOCKED) => {
+            record(&format!(
+                "event=city_attempt_failed stage=exit point={point:?} error={reason:?}"
+            ))?;
+            return Ok(());
+        }
         Err(reason) if needs_client_report(&reason) || reason == TIMEOUT => {
             record(&format!(
                 "event=city_attempt_failed stage=exit error={reason:?}"
@@ -172,9 +228,18 @@ pub(super) fn leave_trap(
         return Ok(());
     }
     let actual = run.route_position.ok_or(TRAPPED)?;
+    if trail::xy(here, actual) < 8 * 8 {
+        return record(&format!("event=recovery_stalled origin={here:?} point={point:?} position={actual:?} reason=no_progress"));
+    }
+    if probe.is_some() && trail::advanced(here, actual, point) {
+        run.navigator
+            .as_mut()
+            .unwrap()
+            .observe_floor(here, actual)?;
+    }
     record(&format!(
-        "event=recovery_progress origin={origin:?} position={actual:?} clearance_xy={:.0}",
-        (trail::xy(origin, actual) as f64).sqrt()
+        "event=recovery_progress origin={origin:?} position={actual:?} clearance_xy={} minimum_xy={}",
+        goal.clearance_xy(actual),goal.minimum_xy()
     ))
 }
 
@@ -241,11 +306,22 @@ pub(super) fn recover(
         await_position(run, stream, record)?
     };
     let Some(minimum) = depth else {
-        if needs_report
-            || (trapped
-                && run.client_tick.is_some()
-                && run.navigator.as_mut().unwrap().has_start_layer(here)?)
+        if trapped
+            && run.client_tick.is_some()
+            && run.navigator.as_mut().unwrap().has_start_layer(here)?
         {
+            // Лимит относится к цели. Завершить выход всё равно необходимо.
+            let rollback = &mut run.city.as_mut().unwrap().rollback;
+            if rollback.pending.is_none() {
+                rollback.require_exit(ReturnGoal {
+                    trap: run.steering.recovery.trap_origin().unwrap_or(here),
+                    origin: here,
+                    steps: MAX_ROLLBACK,
+                });
+            }
+            *error = NavFailure::Exhausted(message);
+            record(&format!("event=city_rollback_deferred id={id} position={here:?} reason=goal_limit next=escape"))?;
+        } else if needs_report {
             *error = NavFailure::Exhausted(message);
             record(&format!("event=city_rollback_deferred id={id} position={here:?} reason=goal_limit next=survey"))?;
         }
@@ -278,7 +354,6 @@ pub(super) fn recover(
                     {
                         return Err(reason);
                     }
-                    run.city.as_mut().unwrap().rollback.pending = Some(point);
                     record(&format!("event=city_rollback_deferred id={id} position={point:?} reason=no_local_exit next=escape"))?;
                     (point, "defer")
                 } else {
@@ -293,6 +368,19 @@ pub(super) fn recover(
     run.steering.travel = None;
     let survey = run.city.as_mut().unwrap();
     survey.reset_motion();
+    if can_return || trapped {
+        let goal = ReturnGoal {
+            trap: run.steering.recovery.trap_origin().unwrap_or(here),
+            origin: here,
+            steps,
+        };
+        if goal.clearance_xy(actual) < goal.minimum_xy()
+            || !run.navigator.as_mut().unwrap().has_start_layer(actual)?
+        {
+            survey.rollback.require_exit(goal);
+            record(&format!("event=city_rollback_shortfall position={actual:?} clearance_xy={} minimum_xy={} next=escape",goal.clearance_xy(actual),goal.minimum_xy()))?;
+        }
+    }
     if id == 0 {
         run.navigator
             .as_mut()

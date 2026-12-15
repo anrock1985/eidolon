@@ -1,4 +1,4 @@
-use super::{client_info, client_path, credential_store, LoginMode};
+use super::{client_info, client_path, credential_store, series, LoginMode};
 use crate::console::{run_child, show};
 use crate::ig_api::{self, ActionPlan, Backend, LoginSettings};
 use crate::run_log::{self, RunLog};
@@ -58,6 +58,7 @@ pub(crate) fn start(release: &Path, log: &RunLog, mode: LoginMode) -> Result<(),
         LoginMode::Approach => ("stage1-login", "engine-packet"),
         LoginMode::RouteAndChat => ("stage1-login", "route-and-chat"),
         LoginMode::CityTour | LoginMode::CityTourLegacy => ("stage1-login", "city-tour"),
+        LoginMode::CitySeries => ("city-series", "city-series"),
         LoginMode::Capture => ("stage1-capture", "capture"),
     };
     let directory = run_log::create_run_directory(&release.join("logs"), run_prefix)
@@ -89,6 +90,8 @@ pub(crate) fn start(release: &Path, log: &RunLog, mode: LoginMode) -> Result<(),
 }
 
 pub(crate) fn run(id: &OsStr, mode: &OsStr) -> Result<(), String> {
+    let series_controller = mode == "city-series";
+    let series_attempt = mode == "city-tour-auto";
     let (backend, actions) = match mode.to_str() {
         Some("agent-default") => (
             Backend::AgentDefault,
@@ -107,16 +110,21 @@ pub(crate) fn run(id: &OsStr, mode: &OsStr) -> Result<(), String> {
             }),
         ),
         Some("capture") => (Backend::EnginePacket, Some(ActionPlan::Capture)),
-        Some("city-tour") => (Backend::EnginePacket, Some(ActionPlan::CityTour)),
+        Some("city-tour" | "city-tour-auto" | "city-series") => {
+            (Backend::EnginePacket, Some(ActionPlan::CityTour))
+        }
         _ => return Err("Неизвестный режим подключения сервиса IG".into()),
     };
     let id = id
         .to_str()
         .filter(|value| {
-            (value.starts_with("stage1-login-") || value.starts_with("stage1-capture-"))
-                && value
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+            (if series_controller {
+                value.starts_with("city-series-")
+            } else {
+                value.starts_with("stage1-login-") || value.starts_with("stage1-capture-")
+            }) && value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
         })
         .ok_or("Некорректный ID прогона")?;
     let release = std::env::current_exe().map_err(|error| error.to_string())?;
@@ -125,9 +133,20 @@ pub(crate) fn run(id: &OsStr, mode: &OsStr) -> Result<(), String> {
     if !directory.join("startup.log").is_file() {
         return Err("Меню не подготовило каталог живого входа".into());
     }
+    if series_controller {
+        return series::run(release, &directory);
+    }
     let log = RunLog::create(&directory.join("launcher.log"))
         .map_err(|error| format!("Не удалось открыть журнал живого входа: {error}"))?;
-    let result = login(release, &directory, id, backend, actions, &log);
+    let result = login(
+        release,
+        &directory,
+        id,
+        backend,
+        actions,
+        &log,
+        series_attempt,
+    );
     match &result {
         Ok(Completion::Finished) => log.finish("result=success")?,
         Ok(Completion::Partial) => log.finish("result=partial")?,
@@ -152,15 +171,13 @@ fn login(
     backend: Backend,
     actions: Option<ActionPlan>,
     log: &RunLog,
+    series_attempt: bool,
 ) -> Result<Completion, String> {
     let automatic = actions.is_some();
-    show(
-        log,
-        &format!(
-            "Журналы: {}\nЗакройте ранее открытый игровой клиент.\n",
-            directory.display()
-        ),
-    )?;
+    show(log, &format!("Журналы: {}\n", directory.display()))?;
+    if !series_attempt {
+        show(log, "Закройте ранее открытый игровой клиент.\n")?;
+    }
     let agent_path = release.join(super::AGENT_EXECUTABLE);
     if !agent_path.is_file() {
         return Err(format!(
@@ -219,24 +236,32 @@ fn login(
         show(log, "Агент запущен. Ожидаем открытие игрового клиента…\n")?;
     }
 
-    show(
+    if !series_attempt {
+        show(
+            log,
+            "Нажмите Enter в этой консоли, чтобы остановить прогон даже до подтверждения входа.\n",
+        )?;
+    }
+    monitor_login(
+        &mut agent,
         log,
-        "Нажмите Enter в этой консоли, чтобы остановить прогон даже до подтверждения входа.\n",
-    )?;
-    monitor_login(&mut agent, log, capture, |cancelled| {
-        let settings = LoginSettings {
-            game_path,
-            backend,
-            server_id: LS_SERVER_ID,
-            character: LS_CHARACTER,
-            credentials: account
-                .as_ref()
-                .map(|account| (account.user.as_str(), account.password.as_str())),
-            actions,
-            pipe: &pipe,
-        };
-        ig_api::login_from_release(directory, settings, cancelled)
-    })
+        capture,
+        series_attempt.then_some(directory),
+        |cancelled| {
+            let settings = LoginSettings {
+                game_path,
+                backend,
+                server_id: LS_SERVER_ID,
+                character: LS_CHARACTER,
+                credentials: account
+                    .as_ref()
+                    .map(|account| (account.user.as_str(), account.password.as_str())),
+                actions,
+                pipe: &pipe,
+            };
+            ig_api::login_from_release(directory, settings, cancelled)
+        },
+    )
 }
 
 enum LiveEvent {
@@ -248,16 +273,24 @@ fn monitor_login(
     agent: &mut Agent,
     log: &RunLog,
     capture: bool,
+    series_directory: Option<&Path>,
     login: impl FnOnce(&AtomicBool) -> Result<String, String> + Send,
 ) -> Result<Completion, String> {
     let cancelled = AtomicBool::new(false);
     let (events, incoming) = mpsc::channel();
     thread::scope(|scope| {
         let input_events = events.clone();
-        scope.spawn(move || {
+        // Процесс входа одноразовый. При ошибке журнала он должен выйти
+        // даже если управляющий канал серии всё ещё открыт.
+        let read_stop = move || {
             let read = io::stdin().read_line(&mut String::new());
             let _ = input_events.send(LiveEvent::Stop(read));
-        });
+        };
+        if series_directory.is_some() {
+            thread::spawn(read_stop);
+        } else {
+            scope.spawn(read_stop);
+        }
         let state = &cancelled;
         scope.spawn(move || {
             let _ = events.send(LiveEvent::Finished(login(state)));
@@ -275,8 +308,13 @@ fn monitor_login(
                 match &result {
                     Ok(summary) => {
                         show(log, &format!("{summary}\n"))?;
-                        if summary.ends_with(" city_tour=partial") {
+                        let partial = summary.ends_with(" city_tour=partial");
+                        if partial {
                             completion = Completion::Partial;
+                        }
+                        if let Some(directory) = series_directory {
+                            series::signal(directory, if partial { "partial" } else { "success" })?;
+                        } else if partial {
                             show(log, "Обход Gludin завершён с пропусками. Нажмите Enter, чтобы завершить прогон.\n")?;
                         } else if capture {
                             show(
@@ -289,6 +327,10 @@ fn monitor_login(
                                 "Проверка прошла. Нажмите Enter, чтобы завершить прогон.\n",
                             )?;
                         }
+                    }
+                    Err(error) if series_directory.is_some() => {
+                        show(log, &format!("FAIL: {error}\n"))?;
+                        series::signal(series_directory.unwrap(), "failed")?;
                     }
                     Err(error) if error.starts_with(crate::navigation::LEG_TIMEOUT_PREFIX) => {
                         log.record("event=route_capture_until_enter")?;
@@ -320,7 +362,9 @@ fn monitor_login(
         let count = input.map_err(|error| error.to_string())?;
         log.record(format_args!(
             "event=stop_requested source={}",
-            if count == 0 {
+            if series_directory.is_some() && count > 0 {
+                "series_timer"
+            } else if count == 0 {
                 "input_closed"
             } else {
                 "operator"

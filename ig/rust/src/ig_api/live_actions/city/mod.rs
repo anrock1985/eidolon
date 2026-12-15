@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 mod coverage;
 mod districts;
 mod planning;
-mod rollback;
+pub(super) mod rollback;
 pub(super) const NPC_FOUND: &str = "city_npc_found";
 
 // Приближение по наблюдениям Pawn, а не серверная граница мирной зоны.
@@ -829,6 +829,7 @@ fn leave_initial_room(
 pub(in crate::ig_api) fn tour(
     stream: &mut (impl Read + Write),
     session: &Session,
+    server: u8,
     initial: WorldSnapshot,
     release: Option<PathBuf>,
     mut record: impl FnMut(&str) -> Result<(), String>,
@@ -837,6 +838,20 @@ pub(in crate::ig_api) fn tour(
     let mut survey = Survey::new(GLUDIN, Vec::new());
     survey.observe(&initial);
     let mut run = ActionRun::new(session, initial, release, &mut record)?;
+    if let Some(nav) = &run.navigator {
+        match nav.load_positions(server, run.own_id, start) {
+            Ok(points) => {
+                record(&format!(
+                    "event=city_exit_hints_loaded count={}",
+                    points.len()
+                ))?;
+                run.steering.trail.hints = points;
+            }
+            Err(error) => record(&format!(
+                "event=city_exit_hints_failed stage=load error={error:?}"
+            ))?,
+        }
+    }
     run.city = Some(survey);
     let mut origin = start;
     let mut progress = None;
@@ -860,6 +875,13 @@ pub(in crate::ig_api) fn tour(
         ))?;
     }
     if let Some(nav) = run.navigator.as_mut() {
+        let samples = run.steering.trail.samples.iter().map(|&(_, p)| p);
+        match nav.save_positions(server, run.own_id, samples) {
+            Ok(count) => record(&format!("event=city_exit_hints_saved count={count}"))?,
+            Err(error) => record(&format!(
+                "event=city_exit_hints_failed stage=save error={error:?}"
+            ))?,
+        }
         nav.save_memory(&mut record)?;
     }
     if let Some(api) = &run.door_api {

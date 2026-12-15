@@ -15,6 +15,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+mod client_floor;
 mod corridors;
 mod dialog;
 mod local_navigation;
