@@ -31,6 +31,7 @@ Thumbs.db
 /ig/rust/target/
 /builds/
 /logs/
+/runs/
 /ig/rust/logs/
 /runtime/
 

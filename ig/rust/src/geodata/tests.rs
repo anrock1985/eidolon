@@ -233,6 +233,19 @@ fn guild_threshold_of_0_2_58() {
         radius: 4096,
     };
     let temple = [-80792, 150920, -3040];
+    let street = [-84347, 152491, -3178];
+    let previous = [-84557, 152568, -3178];
+    // Оба старта 0.2.75 и потеря слоя после поворота на шаге 60.
+    for start in [
+        [-84296, 152472, -3168],
+        [-84216, 152536, -3168],
+        [-84317, 152536, -3178],
+    ] {
+        assert_eq!(nav.nearest_height(start).unwrap(), Some(-3360));
+        let exit = nav.threshold_start(start, bounds).unwrap().unwrap();
+        assert_eq!(exit, [start[0], 152632, start[2]]);
+        assert!(nav.has_start_layer(exit).unwrap());
+    }
     assert!(!nav.has_start_layer(temple).unwrap());
     let exit = nav
         .threshold_start(temple, bounds)
@@ -266,6 +279,16 @@ fn guild_threshold_of_0_2_58() {
         )
         .unwrap();
     use crate::navigation::Route;
+    let lost = [-84317, 152536, -3178];
+    let exit = nav.threshold_start(lost, bounds).unwrap().unwrap();
+    assert_eq!(exit, [-84317, 152632, -3178]);
+    assert!(nav.on_city_floor(exit).unwrap());
+    assert_eq!(nav.nearest_height(street).unwrap(), Some(-3360));
+    assert!(!nav.has_start_layer(street).unwrap());
+    assert!(nav.can_reverse_trace(street, previous).unwrap());
+    nav.update_actors(std::iter::once([-84450, 152529, -3178]));
+    assert!(!nav.can_reverse_trace(street, previous).unwrap());
+    nav.update_actors(std::iter::empty());
     // Три пропуска no_matching_layer в обходе 0.2.62.
     let visitor = [-81858, 153867, -3178];
     let vendors = [

@@ -111,10 +111,80 @@ impl Navigator {
             return Ok(None);
         };
         let key = (landing, (landing.z - origin.z).signum());
+        if self.actors_clear(from, to) {
+            self.memory.observe(origin, direction, false, true);
+        }
         if !self.risky_landings.insert(key) {
             self.repeated_failures.insert((origin, direction));
         }
         Ok(Some(super::world_position(landing)))
+    }
+
+    // Соседние спуски одной кромки могут вести в разные клетки.
+    // Два разных отказа дают штраф только в том же направлении по Z.
+    pub(super) fn risky_boundary(&self, from: super::Node, to: super::Node) -> bool {
+        if self.ignore_history || self.risky_landings.0.len() < 2 || from.z.abs_diff(to.z) < 16 {
+            return false;
+        }
+        let sign = (to.z - from.z).signum();
+        self.risky_landings
+            .0
+            .keys()
+            .filter(|(landing, direction)| {
+                *direction == sign
+                    && landing.z.abs_diff(to.z) <= 48
+                    && landing.geo_x.abs_diff(to.geo_x) <= 6
+                    && landing.geo_y.abs_diff(to.geo_y) <= 6
+            })
+            .nth(1)
+            .is_some()
+    }
+
+    pub(crate) fn repair_tail(
+        &mut self,
+        from: Position,
+        remaining: &[Position],
+    ) -> Result<Option<Vec<Position>>, String> {
+        if remaining.len() < 2 || self.has_passages() || self.dialog_goal.is_some() {
+            return Ok(None);
+        }
+        // Пропускаем проблемную вершину. Целый хвост перепроверяем
+        // по текущей геодате, занятости, дверям и временным штрафам.
+        for join in (1..remaining.len().min(4)).rev() {
+            let goal = remaining[join];
+            if distance_squared(from, goal) > 768 * 768 || from[2].abs_diff(goal[2]) > 96 {
+                continue;
+            }
+            let Some(mut path) = self.bounded_path(from, goal, 0)? else {
+                continue;
+            };
+            if path.last() != Some(&goal)
+                || path.first() == remaining.first()
+                || super::passages::route_cost(from, &path) > 1024.0
+            {
+                continue;
+            }
+            path.extend_from_slice(&remaining[join + 1..]);
+            let mut last = from;
+            let mut valid = self.blocking_door(from, &path).is_none();
+            for &point in &path {
+                let Some(node) = self.node_at(last)? else {
+                    valid = false;
+                    break;
+                };
+                if !self.can_walk(last, point)?
+                    || !self.shortcut_within_cost(last, node, point, 39)?
+                {
+                    valid = false;
+                    break;
+                }
+                last = point;
+            }
+            if valid {
+                return Ok(Some(path));
+            }
+        }
+        Ok(None)
     }
 
     pub(crate) fn remember_route(&mut self, points: Vec<Position>) {
@@ -145,6 +215,7 @@ impl Navigator {
             || distance_squared(from, to) <= limit
             || !self.blocked.is_empty()
             || !self.obstructions.is_empty()
+            || !self.approaches.is_empty()
         {
             return Ok(None);
         }
@@ -183,6 +254,7 @@ impl Navigator {
                 if !self.can_walk(previous, point)?
                     || ((!self.risky_landings.is_empty()
                         || !self.difficult_areas.is_empty()
+                        || !self.collisions.is_empty()
                         || self.corridors.has_penalties())
                         && !self.shortcut_within_cost(previous, start, point, 39)?)
                 {
@@ -205,13 +277,6 @@ impl Navigator {
         to: Position,
         record: &mut impl FnMut(&str) -> Result<(), String>,
     ) -> Result<(), String> {
-        if self.previous_failures.is_empty()
-            && self.repeated_failures.is_empty()
-            && self.blocked.is_empty()
-            && self.risky_landings.is_empty()
-        {
-            return Ok(());
-        }
         let before = self.repeated_failures.0.len();
         if let Some(mut node) = self.node_at(from)? {
             for (dx, dy) in super::line_steps(from, to) {
@@ -222,6 +287,12 @@ impl Navigator {
                 let Some(next) = self.step(node, dx, dy, &mut false)? else {
                     break;
                 };
+                self.memory.observe(
+                    node,
+                    (dx, dy),
+                    true,
+                    node.z.abs_diff(next.z) >= 16 || node.nswe != 15,
+                );
                 self.risky_landings
                     .remove(&(next, (next.z - node.z).signum()));
                 node = next;
@@ -242,6 +313,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn boundary_needs_two_nearby_failures_on_the_same_layer_and_direction() {
+        let mut nav = Navigator::new("");
+        let node = |x, z| super::super::Node {
+            geo_x: x,
+            geo_y: 1,
+            z,
+            nswe: 15,
+        };
+        let from = node(2, 0);
+        let to = node(2, -48);
+        nav.risky_landings.insert((node(1, -48), -1));
+        assert!(!nav.risky_boundary(from, to));
+        nav.risky_landings.insert((node(3, -64), -1));
+        assert!(nav.risky_boundary(from, to));
+        assert!(!nav.risky_boundary(to, from));
+        assert!(!nav.risky_boundary(from, node(20, -48)));
+        assert!(!nav.risky_boundary(node(2, 160), node(2, 112)));
+        nav.ignore_history = true;
+        assert!(!nav.risky_boundary(from, to));
+    }
+
+    #[test]
     fn remembered_segment_rechecks_dynamic_obstacles_on_its_floor() {
         let root =
             crate::run_log::create_run_directory(&std::env::temp_dir(), "route-cache").unwrap();
@@ -249,6 +342,13 @@ mod tests {
         let mut nav = Navigator::new(&root);
         let from = [152, 152, 0];
         let to = [552, 152, 0];
+        let tail = [[312, 152, 0], [552, 152, 0], [1432, 152, 0]];
+        nav.update_actors(std::iter::once(tail[0]));
+        let repaired = nav.repair_tail(from, &tail).unwrap().unwrap();
+        assert!(repaired.ends_with(&tail[1..]));
+        assert!(!repaired.contains(&tail[0]));
+        nav.update_actors(std::iter::once([1080, 152, 0]));
+        assert!(nav.repair_tail(from, &tail).unwrap().is_none());
         nav.remember_route(vec![from, to]);
         for (height, allowed) in [(256, true), (0, false), (256, true)] {
             nav.update_actors(std::iter::once([352, 152, height]));

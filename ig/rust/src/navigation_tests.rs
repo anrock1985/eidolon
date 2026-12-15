@@ -505,6 +505,205 @@ fn deep_drop_without_passage_has_no_route() {
     );
 }
 
+#[test]
+fn client_height_of_0_2_75_leads_to_a_wide_landing_without_joining_floors() {
+    let region = TestRegion::new();
+    region.write(|x, y| {
+        let lower = (FLOOR - 192, OPEN);
+        if y >= 110 {
+            if x >= 200 {
+                return vec![(FLOOR, OPEN)];
+            }
+            return vec![(FLOOR, OPEN), lower];
+        }
+        if x == 150 && y == 105 {
+            return vec![(lower.0, 0)];
+        }
+        vec![lower]
+    });
+    let mut nav = region.navigator();
+    let start = world_of(100, 101, FLOOR - 10);
+    let bounds = CityBounds {
+        center: [start[0], start[1]],
+        radius: 4096,
+    };
+    let landing = world_of(100, 111, start[2]);
+    assert_eq!(nav.threshold_start(start, bounds).unwrap(), Some(landing));
+    assert!(!nav.has_start_layer(start).unwrap());
+    assert!(!nav.can_walk(start, landing).unwrap());
+    assert!(nav.has_start_layer(landing).unwrap());
+
+    nav.update_actors(std::iter::once(world_of(100, 105, FLOOR)));
+    assert_eq!(nav.threshold_start(start, bounds).unwrap(), None);
+    nav.update_actors(std::iter::empty());
+    // Закрытая клетка, обрыв без продолжения нижнего слоя и неверная высота.
+    for blocked in [
+        world_of(150, 101, FLOOR),
+        world_of(210, 101, FLOOR),
+        world_of(100, 101, FLOOR + 80),
+        world_of(100, 101, FLOOR - 192),
+    ] {
+        assert_eq!(nav.threshold_start(blocked, bounds).unwrap(), None);
+    }
+}
+
+#[test]
+fn field_ramp_stays_straight_but_a_crest_needs_an_intermediate_command() {
+    let region = TestRegion::new();
+    region.write(|x, _| {
+        let rise = (16 - (116 - x).abs()).max(0) * 8;
+        vec![(FLOOR + rise, OPEN)]
+    });
+    let mut nav = region.navigator();
+    let start = world_of(100, 100, FLOOR);
+    let summit = world_of(116, 100, FLOOR + 128);
+    let end = world_of(132, 100, FLOOR);
+    assert_eq!(found(nav.route(start, summit, 0).unwrap()), [summit]);
+    assert_eq!(found(nav.route(summit, end, 0).unwrap()), [end]);
+    assert!(!nav.can_walk(start, end).unwrap());
+    assert!(!nav.can_merge(start, end).unwrap());
+    let path = found(nav.route(start, end, 0).unwrap());
+    assert!(path.iter().any(|point| point[2] >= FLOOR + 80), "{path:?}");
+    assert_eq!(path.last(), Some(&end));
+    let mut previous = start;
+    for point in path {
+        assert!(nav.can_walk(previous, point).unwrap());
+        previous = point;
+    }
+    nav.remember_route(vec![start, end]);
+    assert_eq!(nav.reuse_route(start, end, 0).unwrap(), None);
+}
+
+#[test]
+fn field_diagonal_cannot_combine_two_drops_or_climbs_into_one() {
+    let region = TestRegion::new();
+    region.write(|x, y| {
+        let start_y = if y < 150 { 100 } else { 160 };
+        let step = i32::from(x > 100) + i32::from(y > start_y);
+        let rise = if y < 150 { -64 } else { 32 };
+        vec![(FLOOR + step * rise, OPEN)]
+    });
+    let mut nav = region.navigator();
+    for (y, change) in [(100, -128), (160, 64)] {
+        let from = world_of(100, y, FLOOR);
+        let to = world_of(101, y + 1, FLOOR + change);
+        let node = nav.node_at(from).unwrap().unwrap();
+        assert!(nav.step(node, 1, 0, &mut false).unwrap().is_some());
+        assert!(nav.step(node, 0, 1, &mut false).unwrap().is_some());
+        assert!(nav.step(node, 1, 1, &mut false).unwrap().is_none());
+        assert!(!nav.can_walk(from, to).unwrap());
+        let path = found(nav.route(from, to, 0).unwrap());
+        assert_eq!(path.len(), 2, "{path:?}");
+        assert_eq!(path[1], to);
+        assert!(nav.can_walk(from, path[0]).unwrap());
+        assert!(nav.can_walk(path[0], to).unwrap());
+    }
+}
+
+#[test]
+fn field_route_prefers_room_beside_a_drop_but_keeps_the_only_ledge() {
+    let region = TestRegion::new();
+    region.write(|x, y| {
+        let cliff = (108..=124).contains(&x) && (y == 99 || y == 199 || y == 201);
+        let height = if cliff { FLOOR - 256 } else { FLOOR };
+        vec![(height, OPEN)]
+    });
+    let mut nav = region.navigator();
+    let start = world_of(100, 100, FLOOR);
+    let end = world_of(132, 100, FLOOR);
+    let path = found(nav.route(start, end, 0).unwrap());
+    assert!(path.iter().any(|p| p[1] > start[1]), "{path:?}");
+    assert!(!nav.can_straighten(start, end).unwrap());
+    assert!(!nav.can_merge(start, end).unwrap());
+    assert!(!nav.can_turn(start, path[0], end).unwrap());
+    let ledge = world_of(110, 200, FLOOR);
+    let exit = world_of(120, 200, FLOOR);
+    assert_eq!(found(nav.route(ledge, exit, 0).unwrap()), [exit]);
+}
+
+#[test]
+fn field_escape_can_climb_a_reversible_ramp_to_a_clearing() {
+    let region = TestRegion::new();
+    region.write(|x, y| {
+        let height = FLOOR + (x - 100).clamp(0, 8) * 8;
+        let mask = match (x, y) {
+            (100, 100) => FLAG_E,
+            (101..=107, 100) => FLAG_E | FLAG_W,
+            (108.., _) => OPEN,
+            _ => 0,
+        };
+        vec![(height, mask)]
+    });
+    let mut nav = region.navigator();
+    let start = world_of(100, 100, FLOOR);
+    assert_eq!(
+        nav.small_exit(start, &[]).unwrap(),
+        Some(world_of(104, 100, FLOOR + 32))
+    );
+    let (exit, _) = nav
+        .escape_step(start, &[])
+        .unwrap()
+        .expect("выход по пандусу");
+    assert_eq!(exit, world_of(108, 100, FLOOR + 64));
+    assert!(nav.can_walk(exit, start).unwrap());
+}
+
+#[test]
+fn field_route_takes_the_ramp_around_a_cliff_in_both_directions() {
+    let region = TestRegion::new();
+    region.write(|x, y| {
+        let drop = if (112..=116).contains(&y) {
+            (x - 110).clamp(0, 20) * 8
+        } else if x >= 120 {
+            160
+        } else {
+            0
+        };
+        vec![(FLOOR - drop, OPEN)]
+    });
+    let mut nav = region.navigator();
+    let top = world_of(100, 100, FLOOR);
+    let bottom = world_of(140, 100, FLOOR - 160);
+    for (from, to) in [(top, bottom), (bottom, top)] {
+        assert!(!nav.can_walk(from, to).unwrap());
+        let path = found(nav.route(from, to, 0).unwrap());
+        assert_eq!(path.last(), Some(&to));
+        assert!(path.iter().any(|p| p[1] >= world_of(100, 112, FLOOR)[1]));
+        let mut previous = from;
+        for point in path {
+            assert!(nav.can_walk(previous, point).unwrap());
+            previous = point;
+        }
+    }
+}
+
+#[test]
+fn field_route_avoids_a_blocked_trunk_and_a_rock_on_a_slope() {
+    let region = TestRegion::new();
+    region.write(|x, y| {
+        let ground = FLOOR + (x - 100).clamp(0, 32) * 8;
+        match (x, y) {
+            (108, 100) => vec![(ground, 0)],
+            (120..=122, 99..=101) => vec![(ground + 160, OPEN)],
+            _ => vec![(ground, OPEN)],
+        }
+    });
+    let mut nav = region.navigator();
+    let start = world_of(100, 100, FLOOR);
+    let end = world_of(132, 100, FLOOR + 256);
+    assert!(!nav.can_walk(start, end).unwrap());
+    assert!(!nav.can_walk(start, world_of(112, 100, FLOOR + 96)).unwrap());
+    assert!(!nav.can_walk(world_of(112, 100, FLOOR + 96), end).unwrap());
+    let path = found(nav.route(start, end, 0).unwrap());
+    assert_eq!(path.last(), Some(&end));
+    let mut previous = start;
+    for point in path {
+        assert!(nav.can_walk(previous, point).unwrap());
+        assert!(nav.can_walk(point, previous).unwrap());
+        previous = point;
+    }
+}
+
 // Проверка на наборе, собранном из клиента LS [x10] инструментом
 // l2-geodata-toolkit, по координатам живого прогона 0.2.32. Набор не входит
 // в репозиторий: укажите каталог с `17_22.l2j` в `EIDOLON_GEODATA_SAMPLE`.

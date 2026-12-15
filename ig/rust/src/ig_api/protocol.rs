@@ -825,11 +825,42 @@ mod tests {
         frame(0x31, seq, &payload)
     }
 
+    fn movement_reports(
+        seq: u32,
+        revision: u32,
+        origin: [i32; 3],
+        destination: [i32; 3],
+        actual: [i32; 3],
+    ) -> Vec<u8> {
+        let tick = u64::from(seq) * 10;
+        let mut requested = movement_header(revision, 8);
+        requested.extend(seq.to_le_bytes());
+        requested.extend(movement_epoch(tick));
+        let mut observed = movement_header(revision, 9);
+        observed.extend(movement_epoch(tick + 1));
+        observed.push(1);
+        for v in destination.into_iter().chain(origin) {
+            observed.extend(v.to_le_bytes());
+        }
+        let mut report = movement_header(revision, 10);
+        report.extend(movement_epoch(tick + 2));
+        for v in actual.into_iter().chain([0]) {
+            report.extend(v.to_le_bytes());
+        }
+        [requested, observed, report]
+            .into_iter()
+            .flat_map(|data| frame(0x40, 0, &data))
+            .collect()
+    }
+
     fn approach_input(position_event: u16) -> Vec<u8> {
         let mut input = frame(0x53, 6, &approach_snapshot("Pawn", 2, 0, 0));
         input.extend(action_ack(7)); // TargetSelect.
         input.extend(frame(0x53, 8, &approach_snapshot("Pawn", 3, 30, 0)));
         input.extend(movement_event(position_event, 20, 4, 190));
+        if position_event == 6 {
+            input.extend(movement_reports(9, 4, [0; 3], [200, 0, 0], [190, 0, 0]));
+        }
         input.extend(action_ack(9)); // MoveTo.
         input.extend(frame(0x53, 10, &approach_snapshot("Pawn", 4, 30, 190)));
         input
@@ -850,7 +881,7 @@ mod tests {
     }
 
     #[test]
-    fn pawn_targets_the_nearest_actor_and_confirms_arrival_by_stopped() {
+    fn pawn_targets_the_nearest_actor_and_confirms_arrival_by_client_report() {
         let initial_frame = approach_snapshot("Pawn", 1, 0, 0);
         let initial = world_snapshot(&initial_frame, 7).unwrap();
         let mut stream = FragmentedStream::new(approach_input(6));
@@ -872,7 +903,7 @@ mod tests {
         expected.extend(frame(
             0x30,
             9,
-            b"\x07\0\0\0\x09\0\0\0\x01\0\xc8\0\0\0\0\0\0\0\0\0\0\0",
+            b"\x07\0\0\0\x09\0\0\0\x18\0\0\0\0\0\0\0\0\0\0\0\0\0\xc8\0\0\0\0\0\0\0\0\0\0\0",
         ));
         expected.extend(frame(0x52, 10, &7u32.to_le_bytes()));
         assert_eq!(stream.outgoing, expected);
@@ -914,9 +945,17 @@ mod tests {
         input.extend(frame(0x53, 7, &approach_snapshot("Pawn", 3, 30, 0)));
         input.extend(action_ack(8));
         input.extend(movement_event(25, 20, 4, 90));
+        input.extend(movement_reports(8, 4, [0; 3], [152, 8, 0], [90, 0, 0]));
         input.extend(frame(0x53, 9, &approach_snapshot_at("Pawn", 4, 30, 0, 280)));
         input.extend(action_ack(10));
         input.extend(movement_event(6, 20, 5, 245));
+        input.extend(movement_reports(
+            10,
+            5,
+            [90, 0, 0],
+            [232, 8, 0],
+            [245, 0, 0],
+        ));
         input.extend(frame(
             0x53,
             11,
@@ -943,6 +982,13 @@ mod tests {
             let position = 10 + attempt as i32 * 10;
             input.extend(action_ack(seq));
             input.extend(movement_event(25, 20, revision, position));
+            input.extend(movement_reports(
+                seq,
+                revision,
+                [position - 10, 0, 0],
+                [[152, 152, 168, 168][attempt as usize], 8, 0],
+                [position, 0, 0],
+            ));
             let snapshot = approach_snapshot_at("Pawn", revision, 30, position, position + 200);
             input.extend(frame(0x53, seq + 1, &snapshot));
         }
@@ -964,7 +1010,7 @@ mod tests {
     }
 
     #[test]
-    fn confirmed_stop_avoids_the_blocked_exit_but_missing_observations_do_not_retry() {
+    fn server_stop_alone_cannot_trigger_retry() {
         for confirmed in [true, false] {
             let mut input = frame(0x53, 6, &approach_snapshot("Pawn", 2, 30, 0));
             input.extend(frame(0x53, 7, &approach_snapshot("Pawn", 3, 30, 0)));
@@ -981,16 +1027,8 @@ mod tests {
                 .iter()
                 .filter(|line| line.starts_with("event=move_requested"))
                 .collect();
-            if confirmed {
-                assert_eq!(commands.len(), 2);
-                assert_ne!(commands[0], commands[1]);
-                assert!(log
-                    .iter()
-                    .any(|line| line.contains("reason=server_correction")));
-            } else {
-                assert_eq!(commands.len(), 1);
-                assert!(!log.iter().any(|line| line.contains("route_replan")));
-            }
+            assert_eq!(commands.len(), 1);
+            assert!(!log.iter().any(|line| line.contains("route_replan")));
         }
     }
 
@@ -1020,7 +1058,7 @@ mod tests {
     }
 
     #[test]
-    fn mapped_approach_follows_shared_geodata_and_requires_server_positions() {
+    fn mapped_approach_follows_shared_geodata_using_only_client_positions() {
         use crate::navigation::{Navigator, Route};
         use std::fs;
 
@@ -1064,19 +1102,23 @@ mod tests {
             let seq = 8 + 2 * index as u32;
             let mut command = 7u32.to_le_bytes().to_vec();
             command.extend(seq.to_le_bytes());
-            command.extend(1u16.to_le_bytes());
-            let mut stopped = movement_header(seq, 2);
-            stopped.extend(6u16.to_le_bytes());
-            stopped.extend(20u32.to_le_bytes());
+            command.extend(24u16.to_le_bytes());
+            let origin = if index == 0 {
+                [0; 3]
+            } else {
+                points[index - 1]
+            };
+            for coordinate in origin {
+                command.extend(coordinate.to_le_bytes());
+            }
             for coordinate in point {
                 command.extend(coordinate.to_le_bytes());
-                stopped.extend(coordinate.to_le_bytes());
             }
-            stopped.extend([0; 4]);
+
             expected.extend(frame(0x30, seq, &command));
             expected.extend(frame(0x52, seq + 1, &7u32.to_le_bytes()));
             input.extend(action_ack(seq));
-            input.extend(frame(0x40, 0, &stopped));
+            input.extend(movement_reports(seq, seq, origin, *point, *point));
             input.extend(frame(
                 0x53,
                 seq + 1,
@@ -1100,7 +1142,10 @@ mod tests {
         result.unwrap();
         assert_eq!(stream.outgoing, expected);
         assert!(log.contains(&format!("event=geodata_ready directory={shared:?}")));
-        assert!(log.last().unwrap().contains("source=Stopped"));
+        assert!(log
+            .last()
+            .unwrap()
+            .contains("source=ClientPositionReported"));
     }
 
     #[test]
@@ -1110,7 +1155,7 @@ mod tests {
         input.extend(frame(0x53, 7, &approach_snapshot("Pawn", 3, 30, 0)));
         input.extend(action_ack(8));
         input.extend(movement_event(5, 20, 4, 0));
-        for seq in 9..=30 {
+        for seq in 9..=10 {
             input.extend(frame(0x53, seq, &approach_snapshot("Pawn", 4, 30, 0)));
         }
         let mut log = Vec::new();
@@ -1126,16 +1171,10 @@ mod tests {
             },
         );
         let error = result.unwrap_err();
-        assert!(
-            error.starts_with("ERR-IG-025: сервер вернул исходную точку"),
-            "{error}"
-        );
-        assert_eq!(
-            log.iter()
-                .filter(|line| line.starts_with("event=move_zero_distance "))
-                .count(),
-            1
-        );
+        assert!(error.starts_with("ERR-IG-023"), "{error}");
+        assert!(log
+            .iter()
+            .any(|line| line.starts_with("event=route_server_observed ")));
         assert!(!log.iter().any(|line| line.contains("approach_confirmed")));
     }
 
@@ -1160,13 +1199,13 @@ mod tests {
         assert!(log.iter().any(|entry| entry.contains("event=move_ack")));
         assert!(log.iter().any(|entry| {
             entry.contains("event=movement_observation")
-                && entry.contains("snapshot_position=[190, 0, 0]")
+                && entry.contains("navigation_position=[0, 0, 0]")
                 && entry.contains("actual=None")
         }));
     }
 
     #[test]
-    fn stopped_can_confirm_position_after_a_snapshot_of_the_same_revision() {
+    fn late_server_stop_cannot_confirm_movement() {
         let initial = world_snapshot(&approach_snapshot("Pawn", 1, 0, 0), 7).unwrap();
         let mut input = approach_input(5);
         let mut stopped = vec![7, 0, 0, 0, 4, 0, 0, 0, 2, 0, 6, 0];
@@ -1177,7 +1216,7 @@ mod tests {
         input.extend(frame(0x53, 11, &approach_snapshot("Pawn", 4, 30, 190)));
         let mut stream = FragmentedStream::new(input);
         let mut log = Vec::new();
-        approach_nearest(
+        let result = approach_nearest(
             &mut stream,
             &Session { id: 7, pid: 42 },
             initial,
@@ -1188,16 +1227,16 @@ mod tests {
                 Ok(())
             },
         )
-        .unwrap();
-        assert!(log.last().unwrap().contains("source=Stopped"));
+        .unwrap_err();
+        assert!(result.starts_with("ERR-IG-023"));
     }
 
     #[test]
-    fn position_validated_confirms_approach_without_stopped() {
+    fn server_validation_alone_cannot_confirm_approach() {
         let initial = world_snapshot(&approach_snapshot("Pawn", 1, 0, 0), 7).unwrap();
         let mut stream = FragmentedStream::new(approach_input(25));
         let mut log = Vec::new();
-        approach_nearest(
+        let result = approach_nearest(
             &mut stream,
             &Session { id: 7, pid: 42 },
             initial,
@@ -1208,10 +1247,8 @@ mod tests {
                 Ok(())
             },
         )
-        .unwrap();
-        let arrival = log.last().unwrap();
-        assert!(arrival.contains("source=PositionValidated"));
-        assert!(arrival.contains("distance_squared=100 radius=80 moved=true"));
+        .unwrap_err();
+        assert!(result.starts_with("ERR-IG-023"));
     }
 
     #[test]

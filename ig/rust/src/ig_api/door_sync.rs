@@ -365,7 +365,20 @@ impl ActionRun {
                 );
             }
         }
+        self.check_teleport()?;
         let changes = self.door_api.as_mut().unwrap().changes();
+        if let (Some(_), Some(position), Some(nav)) =
+            (&self.city, self.route_position, &self.navigator)
+        {
+            for &(id, state) in &changes {
+                if let Some(point) = nav.doors.center(id) {
+                    let delta =
+                        std::array::from_fn::<_, 3, _>(|i| point[i].saturating_sub(position[i]));
+                    let present = self.door_api.as_ref().unwrap().published.contains_key(&id);
+                    record(&format!("event=city_door_aoi id={id} state={state:?} present={present} position={position:?} delta={delta:?}"))?;
+                }
+            }
+        }
         self.navigator
             .as_mut()
             .unwrap()
@@ -580,6 +593,7 @@ mod tests {
         let mut doors = crate::doors::Doors::load(&root, &root, 1, 42, &mut record).unwrap();
         let from = [-83880, 153656, -3168];
         let to = [-83880, 153540, -3168];
+        run.snapshot_position = from;
         let id = doors.crossing(from, to, false).unwrap();
         doors.apply([(id, State::Open)], &mut record).unwrap();
         run.navigator.as_mut().unwrap().doors = doors;

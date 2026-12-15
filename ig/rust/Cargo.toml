@@ -1,6 +1,6 @@
 [package]
 name = "lineage2-ig"
-version = "0.2.66"
+version = "0.2.76"
 edition = "2021"
 
 [features]

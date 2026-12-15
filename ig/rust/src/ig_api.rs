@@ -92,7 +92,7 @@ pub(crate) fn login_from_release(
     cancelled: &AtomicBool,
 ) -> Result<String, String> {
     logged_login(directory, cancelled, |log| {
-        login_configured(directory, settings, log)
+        login_configured(directory, settings, log, cancelled)
     })
 }
 
@@ -152,7 +152,36 @@ fn login_on_platform(
             pipe,
         },
         log,
+        &AtomicBool::new(false),
     )
+}
+
+// Оператор может прервать в том числе паузу после переноса. При выходе
+// из windows::login владелец канала отменяет ввод и вывод рабочего потока.
+#[cfg(any(test, windows))]
+fn wait_for_action(
+    result: std::sync::mpsc::Receiver<Result<&'static str, String>>,
+    timeout: std::time::Duration,
+    cancelled: &AtomicBool,
+) -> Result<&'static str, String> {
+    use std::sync::mpsc::RecvTimeoutError;
+    use std::time::{Duration, Instant};
+
+    let deadline = Instant::now() + timeout;
+    while !cancelled.load(Ordering::Acquire) {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err("ERR-IG-025: истёк срок игрового сценария".into());
+        }
+        match result.recv_timeout(remaining.min(Duration::from_millis(100))) {
+            Ok(value) => return value,
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err("ERR-IG-023: сценарий прерван".into())
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+    }
+    Err("ERR-IG-025: сценарий остановлен оператором".into())
 }
 
 #[cfg(windows)]
@@ -160,6 +189,7 @@ fn login_configured(
     directory: &Path,
     settings: LoginSettings<'_>,
     log: &Arc<RunLog>,
+    cancelled: &AtomicBool,
 ) -> Result<String, String> {
     let agent_log_dir = directory
         .to_str()
@@ -187,6 +217,7 @@ fn login_configured(
             agent_log_dir,
         )?,
         Arc::clone(log),
+        cancelled,
     )
 }
 
@@ -202,6 +233,15 @@ fn credential(name: &str) -> Result<String, String> {
 mod tests {
     use super::{create_run_directory, logged_login, AtomicBool, Ordering};
     use std::fs;
+
+    #[test]
+    fn operator_can_cancel_while_movement_is_paused() {
+        let (_sender, receiver) = std::sync::mpsc::channel();
+        let cancelled = AtomicBool::new(true);
+        let result =
+            super::wait_for_action(receiver, std::time::Duration::from_secs(15), &cancelled);
+        assert!(result.unwrap_err().contains("оператором"));
+    }
 
     #[test]
     fn transport_stop_after_operator_cancel_is_logged_as_cancelled() {

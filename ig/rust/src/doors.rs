@@ -400,6 +400,11 @@ pub(crate) struct Doors {
     pub(crate) blocked: Cell<Option<u32>>,
 }
 impl Doors {
+    pub(crate) fn center(&self, id: u32) -> Option<Position> {
+        let door = self.objects.get(&id)?;
+        Some(std::array::from_fn(|i| (door.low[i] + door.high[i]) / 2))
+    }
+
     pub(crate) fn load(
         folder: &Path,
         run: &Path,

@@ -30,6 +30,7 @@ pub(super) fn login(
     world_check: Option<WorldCheck>,
     payload: Vec<u8>,
     log: Arc<RunLog>,
+    cancelled: &std::sync::atomic::AtomicBool,
 ) -> Result<String, String> {
     let mapped = matches!(
         world_check.as_ref().and_then(|check| check.actions),
@@ -62,7 +63,9 @@ pub(super) fn login(
     let worker_log = Arc::clone(&log);
     let automatic = world_check.is_some();
     let actions = world_check.as_ref().and_then(|check| check.actions);
-    if mapped && agent.capabilities & live_actions::CLIENT_MOVEMENT_CAPABILITY == 0 {
+    if actions.is_some_and(|plan| !matches!(plan, ActionPlan::Capture))
+        && agent.capabilities & live_actions::CLIENT_MOVEMENT_CAPABILITY == 0
+    {
         return Err("ERR-IG-032: сервис IG не поддерживает AGENT_CAP_CLIENT_MOVEMENT".into());
     }
     let (result_sender, result_receiver) = mpsc::channel();
@@ -213,9 +216,8 @@ pub(super) fn login(
                 let _ = result_sender.send(result);
             })
             .map_err(|error| format!("ERR-IG-023: не удалось начать игровой сценарий: {error}"))?;
-        let outcome = result_receiver
-            .recv_timeout(timeout + Duration::from_secs(1))
-            .map_err(|_| "ERR-IG-025: истёк срок игрового сценария")??;
+        let outcome =
+            super::wait_for_action(result_receiver, timeout + Duration::from_secs(1), cancelled)?;
         return Ok(format!("{summary} {outcome}"));
     }
     Ok(summary)
