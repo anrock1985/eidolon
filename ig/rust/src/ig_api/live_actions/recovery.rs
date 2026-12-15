@@ -412,6 +412,21 @@ impl ActionRun {
                 }
                 LegOutcome::Replan {
                     position, reason, ..
+                } if self.city.is_some()
+                    && self.steering.fresh_samples > reports
+                    && self.route_position == Some(position)
+                    && position[2].abs_diff(here[2]) > 32
+                    && self.navigator.as_mut().unwrap().has_start_layer(position)? =>
+                {
+                    record(&format!(
+                        "event=recovery_floor_recheck position={position:?} reason={reason:?}"
+                    ))?;
+                    here = position;
+                    preferred = None;
+                    continue;
+                }
+                LegOutcome::Replan {
+                    position, reason, ..
                 } if self.steering.fresh_samples > reports
                     && (self.city.is_none() || self.route_position == Some(position))
                     && position[2].abs_diff(here[2]) <= 32 =>
@@ -465,7 +480,10 @@ impl ActionRun {
     ) -> Result<Position, String> {
         self.steering.recovery.begin(here, "return", record)?;
         self.steering.recovery.return_depth = steps;
-        match self.backtrack_by(stream, here, steps, record) {
+        self.steering.returning = true;
+        let result = self.backtrack_by(stream, here, steps, record);
+        self.steering.returning = false;
+        match result {
             Ok(actual)
                 if self.city.is_some()
                     && trail::xy(here, actual) >= trail::EXIT_CLEARANCE.pow(2) =>

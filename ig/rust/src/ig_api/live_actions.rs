@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 pub(super) mod city;
 mod door_sync;
 mod interaction;
+mod manual;
 mod movement;
 #[cfg(test)]
 mod navigation_replay;
@@ -63,7 +64,10 @@ pub(super) fn approach_nearest(
     mut record: impl FnMut(&str) -> Result<(), String>,
 ) -> Result<(), String> {
     let mut run = ActionRun::new(session, initial, release, &mut record)?;
-    run.approach(stream, radius, None, record).map(|_| ())
+    run.with_override(stream, &mut record, |run, io, log| {
+        run.approach(io, radius, None, log)
+    })
+    .map(|_| ())
 }
 
 pub(super) const DIALOG_WAIT: Duration = Duration::from_secs(2);
@@ -78,9 +82,12 @@ pub(super) fn visit_npc(
 ) -> Result<&'static str, String> {
     let release = release.ok_or("ERR-IG-034: не задан каталог для поиска геодаты")?;
     let mut run = ActionRun::new(session, initial, Some(release), &mut record)?;
-    let id = run.approach(stream, radius, None, &mut record)?;
-    let opened = run.interaction_target == Some(id)
-        || run.try_dialog(stream, id, radius, None, &mut record)?;
+    let (id, opened) = run.with_override(stream, &mut record, |run, io, log| {
+        let id = run.approach(io, radius, None, &mut *log)?;
+        let opened =
+            run.interaction_target == Some(id) || run.try_dialog(io, id, radius, None, log)?;
+        Ok((id, opened))
+    })?;
     let result = if opened {
         "dialog_opened"
     } else {
@@ -112,7 +119,9 @@ pub(super) fn route_then_chat(
         record(&format!(
             "event=route_step_started step={step} total={ROUTE_TARGETS}"
         ))?;
-        let target = run.approach(stream, radius, Some(&visited), &mut record)?;
+        let target = run.with_override(stream, &mut record, |run, io, log| {
+            run.approach(io, radius, Some(&visited), log)
+        })?;
         visited.push(target);
         let result = if run.interaction_target == Some(target) {
             " result=dialog_opened"
@@ -599,6 +608,7 @@ impl Progress {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct MovementObservation {
+    returning: bool,
     before_command: u32,
     latest_revision: u32,
     destination: Option<Position>,
@@ -834,11 +844,17 @@ impl MovementObservation {
             return false;
         };
         let waypoint = client.destination;
+        // На обратном пути опора уже известна. Окончательный допуск дополнительно
+        // проверяет проходимость остатка до неё по текущей геодате.
+        let close_to_mark = self.returning
+            && distance_squared(position, waypoint) <= 16 * 16
+            && position[2].abs_diff(waypoint[2]) <= 8
+            && position[2].abs_diff(end[2]) <= 40;
         if tick <= sent
             || trail::xy(end, waypoint) > 24 * 24
             || end[2].abs_diff(waypoint[2]) > 32
             || trail::xy(position, end) > 12 * 12
-            || position[2].abs_diff(end[2]) > 16
+            || (position[2].abs_diff(end[2]) > 16 && !close_to_mark)
             || position[2].abs_diff(waypoint[2]) > 40
             || trail::xy(position, waypoint) >= trail::xy(client.origin, waypoint)
         {
@@ -868,6 +884,7 @@ impl MovementObservation {
 
     fn new(revision: u32) -> Self {
         Self {
+            returning: false,
             before_command: revision,
             latest_revision: revision,
             destination: None,
@@ -969,6 +986,8 @@ impl Transfer {
 
 #[derive(Default)]
 struct Steering {
+    returning: bool,
+    manual: manual::ManualOverride,
     teleport: Option<Transfer>,
     trail: trail::Trail,
     local_motion: LocalMotion,
@@ -1373,6 +1392,18 @@ impl ActionRun {
             };
             if let Some(nav) = self.navigator.as_mut() {
                 nav.align_corridors(position, &mut waypoints, record)?;
+                if sector
+                    && self.city.is_some()
+                    && !nav.survey_path_safe(
+                        position,
+                        target.position,
+                        &waypoints,
+                        self.city.as_ref().is_some_and(city::Survey::retrying),
+                        record,
+                    )?
+                {
+                    return Err(NavFailure::SectorEscaped);
+                }
             }
             if let Some(timer) = &mut target_budget {
                 timer.account_search(search_started.elapsed());
@@ -1779,6 +1810,10 @@ impl ActionRun {
                         }
                         if blocked_exit {
                             if let Some(nav) = &mut self.navigator {
+                                if self.city.is_some() && nav.actors_clear(observed, waypoint) {
+                                    nav.penalize_approach(observed, waypoint)?;
+                                    record(&format!("event=route_failed_direction origin={observed:?} destination={waypoint:?}"))?;
+                                }
                                 nav.observe_corridor(waypoint, observed, false, record)?;
                                 if observed == leg.origin && observed[2].abs_diff(waypoint[2]) <= 48
                                 {
@@ -2017,7 +2052,9 @@ impl ActionRun {
     ) -> Result<(), String> {
         self.deadline = Instant::now() + CHAT_TIMEOUT;
         // Проверяем, что после подхода персонаж всё ещё в той же сцене.
-        self.snapshot(stream, &mut Evidence::Idle)?;
+        self.with_override(stream, &mut record, |run, io, _| {
+            run.snapshot(io, &mut Evidence::Idle)
+        })?;
         let mut payload = 0i32.to_le_bytes().to_vec(); // Общий чат.
         put_string(&mut payload, CHAT_TEXT)?;
         put_string(&mut payload, "")?; // Адресат нужен только для шёпота.
@@ -2028,6 +2065,9 @@ impl ActionRun {
         self.command(stream, 4, &payload, &mut evidence)?;
         record("event=chat_ack channel=general")?;
         while !matches!(evidence, Evidence::Chat { confirmed: true }) {
+            if self.steering.manual.interrupted() {
+                self.wait_for_player(stream, &mut record)?;
+            }
             if Instant::now() >= self.deadline {
                 return Err("ERR-IG-025: сервер не подтвердил сообщение в общем чате".into());
             }
@@ -2061,6 +2101,9 @@ impl ActionRun {
             // (например, при отправке чата) команду повторять нельзя.
             thread::sleep(event.pause.saturating_sub(event.received.elapsed()));
             return Err(city::TELEPORTED.into());
+        }
+        if self.steering.manual.interrupted() {
+            return Err(manual::PAUSED.into());
         }
         Ok(())
     }
@@ -2099,6 +2142,7 @@ impl ActionRun {
         self.steering.recovery.reset();
         self.steering.travel = None;
         if let Some(survey) = &mut self.city {
+            survey.reset_escape();
             survey.after_transfer();
         }
         if let Some(nav) = &mut self.navigator {
@@ -2187,6 +2231,13 @@ impl ActionRun {
         snapshot.own.position = self.route_position.unwrap_or(self.snapshot_position);
         if let Some(city) = &mut self.city {
             city.observe_progress(&snapshot);
+            if matches!(evidence, Evidence::Movement(obs) if obs.client.is_some_and(|client| client.report.is_some()))
+                && !self.steering.returning
+                && self.steering.recovery.trap_origin().is_none()
+                && city.yield_sector(&snapshot)
+            {
+                return Err(city::NPC_FOUND.into());
+            }
         }
         Ok(snapshot)
     }
@@ -2214,7 +2265,10 @@ impl ActionRun {
         if !reply.is_empty() || session_id != self.session_id || command_id != seq {
             return Err(INVALID_FRAME.into());
         }
-        self.check_teleport()?;
+        // Уже отправленное сообщение нельзя повторять после ручного движения.
+        if kind != 4 || self.steering.teleport.is_some() {
+            self.check_teleport()?;
+        }
         if status != 0 {
             return Err(format!(
                 "ERR-IG-022: сервис IG отклонил команду {kind}, status={status}"
@@ -2252,12 +2306,28 @@ impl ActionRun {
                 if generation != self.generation || object != self.own_id {
                     return Ok(());
                 }
+                if event == 9 && payload.first() == Some(&0) {
+                    take::<1>(&mut payload)?;
+                    let destination = read_position(&mut payload)?;
+                    let origin = read_position(&mut payload)?;
+                    if !payload.is_empty() {
+                        return Err(INVALID_FRAME.into());
+                    }
+                    self.steering
+                        .manual
+                        .observe(tick, origin, destination, Instant::now());
+                    return Ok(());
+                }
+                if self.steering.manual.active() && matches!(evidence, Evidence::Movement(_)) {
+                    *evidence = Evidence::Idle;
+                }
                 if event == 10 && self.client_tick.is_some_and(|last| tick < last) {
                     return Ok(());
                 }
 
                 let position = match evidence {
                     Evidence::Movement(observation) => {
+                        observation.returning = self.steering.returning;
                         let Some(client) = &mut observation.client else {
                             return Ok(());
                         };

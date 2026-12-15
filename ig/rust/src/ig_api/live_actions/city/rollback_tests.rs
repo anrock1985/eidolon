@@ -347,6 +347,9 @@ fn stale_world_does_not_authorize_a_blind_retreat() {
     for seq in 6..6 + POSITION_POLLS as u32 {
         snapshot(&mut replies, seq, [650, 520, 0]);
     }
+    let actual = [650, 520, 0];
+    client_report(&mut replies, 101, actual);
+    snapshot(&mut replies, 6 + POSITION_POLLS as u32, ORIGIN);
     let mut stream = Snapshots(Cursor::new(replies), Vec::new());
     let mut error = NavFailure::Fatal(TIMEOUT.into());
     let mut events = Vec::new();
@@ -361,10 +364,12 @@ fn stale_world_does_not_authorize_a_blind_retreat() {
             Ok(())
         },
     );
-    assert_eq!(result, Err(TIMEOUT.into()));
-    assert!(events.last().unwrap().contains("no_fresh_position"));
+    assert_eq!(result, Ok(true));
+    assert!(events.iter().any(|e| e.contains("city_position_wait")));
+    assert!(events.iter().any(|e| e.contains("city_position_resumed")));
+    assert!(run.city.as_ref().unwrap().interrupted.is_none());
+    assert_eq!(run.route_position, Some(actual));
     assert!(stream.1.is_empty());
-    assert_eq!(run.city.unwrap().interrupted.unwrap().id, TARGET.id);
 }
 
 #[test]
@@ -719,7 +724,7 @@ fn cliff_0_2_79_checks_the_reverse_step_after_a_deflection() {
 }
 
 #[test]
-fn local_dead_end_with_valid_position_returns_control_to_survey() {
+fn local_dead_end_with_valid_position_requires_escape_before_new_goal() {
     let mut run = session(TARGET);
     let nav = run.navigator.as_mut().unwrap();
     for point in [[536, 600, 0], [664, 600, 0], [600, 536, 0], [600, 664, 0]] {
@@ -751,9 +756,41 @@ fn local_dead_end_with_valid_position_returns_control_to_survey() {
     assert!(events
         .last()
         .unwrap()
-        .contains("strategy=defer next=survey"));
+        .contains("strategy=defer next=escape"));
+    assert_eq!(run.city.as_ref().unwrap().rollback.pending, Some(ORIGIN));
     assert!(stream.1.is_empty());
     let survey = run.city.unwrap();
     assert_eq!(survey.rollback.defer_actor_once, Some(TARGET.id));
     assert!(!survey.visited.contains(&TARGET.id));
+}
+
+#[test]
+fn manual_override_releases_interrupted_target_and_keeps_confirmed_visits() {
+    let mut run = session(TARGET);
+    run.city.as_mut().unwrap().attempts.insert(TARGET.id, 1);
+    let actual = [730, 600, 0];
+    run.steering.manual.observe(
+        101,
+        ORIGIN,
+        actual,
+        Instant::now() - Duration::from_secs(31),
+    );
+    let mut replies = Vec::new();
+    client_report(&mut replies, 102, actual);
+    snapshot(&mut replies, 6, ORIGIN);
+    let mut stream = Snapshots(Cursor::new(replies), Vec::new());
+    let mut events = Vec::new();
+    run.wait_for_player(&mut stream, &mut |event| {
+        events.push(event.to_string());
+        Ok(())
+    })
+    .unwrap();
+    assert!(stream.1.is_empty());
+    assert_eq!(run.route_position, Some(actual));
+    assert!(!run.steering.manual.active());
+    let survey = run.city.unwrap();
+    assert!(survey.interrupted.is_none());
+    assert_eq!(survey.attempts[&TARGET.id], 0);
+    assert!(survey.visited.contains(&3));
+    assert!(events.last().unwrap().contains("manual_override_finished"));
 }

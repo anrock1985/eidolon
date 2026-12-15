@@ -8,6 +8,9 @@ use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 const SIDE: i32 = 640;
+#[cfg(any(test, windows))]
+#[path = "safety.rs"]
+mod safety;
 
 impl Navigator {
     /// До начала обхода выбираем опорную клетку в каждом доступном секторе.
@@ -238,14 +241,29 @@ impl Navigator {
 
     // У района сохраняется исходная опора. После отказа заново рассматриваем
     // клетки области возврата, включая те, которых нет в четырёх резервах.
+    #[cfg(test)]
     pub(crate) fn sector_alternative(
         &mut self,
         from: Position,
         primary: Position,
         tried: &[Position],
     ) -> Result<Option<Position>, String> {
+        Ok(self
+            .sector_candidates(from, primary, tried, 1, false)?
+            .first()
+            .copied())
+    }
+
+    pub(crate) fn sector_candidates(
+        &mut self,
+        from: Position,
+        primary: Position,
+        tried: &[Position],
+        limit: usize,
+        expanded: bool,
+    ) -> Result<Vec<Position>, String> {
         let Some(bounds) = self.bounds else {
-            return Ok(None);
+            return Ok(Vec::new());
         };
         let center = |axis: usize| {
             let min = bounds.center[axis] - bounds.radius as i32;
@@ -254,7 +272,7 @@ impl Navigator {
         let middle = [center(0), center(1), primary[2]];
         let mut candidates = Vec::new();
         let Some(area) = &self.returnable else {
-            return Ok(None);
+            return Ok(Vec::new());
         };
         for (&node, &gap) in area {
             let point = world_position(node);
@@ -268,15 +286,18 @@ impl Navigator {
             {
                 continue;
             }
-            // Далёкий край квадрата не заменяет обследование его середины.
+            // На повторном проходе разрешаем край того же квадрата,
+            // если он остаётся на уровне района и имеет запас до стен.
             let central = distance_squared(middle, point);
-            if central > distance_squared(middle, primary).max(224 * 224) {
+            if expanded && gap < 4
+                || !expanded && central > distance_squared(middle, primary).max(224 * 224)
+            {
                 continue;
             }
             let walls = (FLAG_ALL & !node.nswe).count_ones();
             let risk = u128::from(self.collision_cost(point)) * 1024
                 + u128::from(self.difficult_area(node)) * 160 * 160;
-            let score = central
+            let score = (if expanded { central / 8 } else { central })
                 + risk
                 + u128::from(walls + u32::from(OPEN_STEPS - gap)) * 4096
                 + u128::from(point[2].abs_diff(from[2])) * 256
@@ -285,7 +306,14 @@ impl Navigator {
             candidates.push((score, !reserve, point, node));
         }
         candidates.sort_unstable();
+        let mut selected = Vec::new();
         for (_, _, point, node) in candidates {
+            if selected
+                .iter()
+                .any(|&old| distance_squared(old, point) < 96 * 96)
+            {
+                continue;
+            }
             // Карта возврата статична. Выход с площадки должен оставаться
             // проходимым в обе стороны с текущими дверями и персонажами.
             for (dx, dy) in DIRECTIONS[..4].iter().copied() {
@@ -297,11 +325,15 @@ impl Navigator {
                     && self.actors_clear(point, other)
                     && self.actors_clear(other, point)
                 {
-                    return Ok(Some(point));
+                    selected.push(point);
+                    if selected.len() >= limit {
+                        return Ok(selected);
+                    }
+                    break;
                 }
             }
         }
-        Ok(None)
+        Ok(selected)
     }
 
     pub(crate) fn begin_sector(&mut self, point: Position) {

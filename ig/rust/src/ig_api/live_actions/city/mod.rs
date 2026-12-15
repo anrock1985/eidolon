@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 mod coverage;
 mod districts;
 mod rollback;
+pub(super) const NPC_FOUND: &str = "city_npc_found";
 
 // Приближение по наблюдениям Pawn, а не серверная граница мирной зоны.
 const GLUDIN: CityBounds = CityBounds {
@@ -214,6 +215,35 @@ impl Motion {
 }
 
 impl Survey {
+    pub(super) fn reset_escape(&mut self) {
+        self.rollback.clear_pending();
+    }
+
+    pub(super) fn extend_pause(&mut self, elapsed: Duration) {
+        self.deadline += elapsed;
+    }
+
+    fn pending_actor(&self, actor: &ActorSummary, own: u32) -> bool {
+        self.eligible(actor, own)
+            && !self.visited.contains(&actor.id)
+            && !self.inaccessible.contains_key(&actor.id)
+            && self.attempts.get(&actor.id).copied().unwrap_or(0)
+                < if self.sectors.is_empty() && self.interrupted.is_none() {
+                    2
+                } else {
+                    1
+                }
+    }
+
+    pub(super) fn yield_sector(&self, world: &WorldSnapshot) -> bool {
+        self.initial_exit.is_none()
+            && self.interrupted.is_some_and(|target| target.id == 0)
+            && world
+                .actors
+                .iter()
+                .any(|actor| actor.kind == 2 && self.pending_actor(actor, world.own.id))
+    }
+
     pub(super) fn initial_exit(&self) -> Option<Passage> {
         self.initial_exit
     }
@@ -228,6 +258,10 @@ impl Survey {
 
     pub(super) fn active_destination(&self) -> bool {
         self.interrupted.is_some()
+    }
+
+    pub(super) fn retrying(&self) -> bool {
+        self.retrying_sectors
     }
 
     pub(super) fn observe_progress(&mut self, world: &WorldSnapshot) {
@@ -457,19 +491,10 @@ impl Survey {
         navigator: &mut Navigator,
     ) -> Result<Option<ActorSummary>, String> {
         // Один повтор после исследования районов: проход мог освободиться.
-        let limit = if self.sectors.is_empty() { 2 } else { 1 };
         let mut candidates = world
             .actors
             .iter()
-            .filter(|actor| self.eligible(actor, world.own.id))
-            .filter(|actor| {
-                !self.visited.contains(&actor.id) && !self.inaccessible.contains_key(&actor.id)
-            })
-            .filter(|actor| self.attempts.get(&actor.id).copied().unwrap_or(0) < limit)
-            .filter(|actor| {
-                self.sectors.is_empty()
-                    || distance_squared(position, actor.position) <= MAPPED_DISTANCE.pow(2)
-            })
+            .filter(|actor| self.pending_actor(actor, world.own.id))
             .map(|actor| (*actor, actor.position, actor.id))
             .collect::<Vec<_>>();
         // После отхода ближайший NPC часто ведёт в ту же ловушку.
@@ -478,6 +503,9 @@ impl Survey {
             if candidates.len() > 1 || !self.sectors.is_empty() {
                 candidates.retain(|entry| entry.2 != id);
             }
+        }
+        if candidates.iter().any(|entry| entry.0.kind == 2) {
+            candidates.retain(|entry| entry.0.kind == 2);
         }
         self.selection = None;
         self.deferred = None;
@@ -812,7 +840,10 @@ pub(in crate::ig_api) fn tour(
     let mut origin = start;
     let mut progress = None;
     let result = loop {
-        let result = visit_city(&mut run, stream, origin, &mut progress, &mut record);
+        let result = run.with_override(stream, &mut record, |run, io, log| {
+            let start = run.route_position.unwrap_or(origin);
+            visit_city(run, io, start, &mut progress, log)
+        });
         if !matches!(&result, Err(error) if error == TELEPORTED) {
             break result;
         }
@@ -974,6 +1005,11 @@ fn visit_city(
         run.refresh_doors(stream, &mut Evidence::Idle, position, &mut record)?;
         let survey = run.city.as_mut().unwrap();
         let navigator = run.navigator.as_mut().unwrap();
+        if survey.rollback.pending.is_some() {
+            run.update_actors(&world, 0);
+            rollback::leave_trap(run, stream, &mut record)?;
+            continue;
+        }
         navigator.reset_obstacles();
         // При потере стартового слоя Unreachable ничего не говорит о цели.
         // До восстановления не извлекаем из очереди ни район, ни персонажа.
@@ -1026,18 +1062,49 @@ fn visit_city(
         survey.interrupted = Some(target);
         if id == 0 {
             navigator.begin_sector(primary);
-            if let Some(tried) = survey.districts.tried(primary) {
-                if let Some(point) = navigator.sector_alternative(position, primary, tried)? {
-                    target.position = point;
-                    survey.districts.changed += 1;
-                } else if survey.retrying_sectors && survey.districts.take_deferred_route(primary) {
-                    record(&format!("event=city_sector_recheck point={primary:?} origin={position:?} reason=terrain"))?;
-                } else {
-                    navigator.save_sector_obstacles(primary);
-                    survey.defer_district(primary, position, "no_alternative", &mut record)?;
-                    continue;
-                }
+            if distance_squared(position, primary) <= u128::from(SECTOR_RADIUS).pow(2)
+                && navigator.clear_to_target(position, primary)?
+            {
+                survey.districts.reached(primary);
+                record(&format!("event=city_sector_reached point={primary:?} source=already_here position={position:?}"))?;
+                continue;
             }
+            navigator.update_actors(super::obstacles(&world, 0));
+            let mut tried = survey.districts.tried(primary).unwrap_or_default().to_vec();
+            let mut choices = Vec::new();
+            if tried.is_empty()
+                || (survey.retrying_sectors && survey.districts.take_deferred_route(primary))
+            {
+                choices.push(primary);
+                tried.push(primary);
+            }
+            choices.extend(navigator.sector_candidates(
+                position,
+                primary,
+                &tried,
+                6 - choices.len(),
+                survey.retrying_sectors,
+            )?);
+            let Some(chosen) = navigator.rated_sector(
+                position,
+                primary,
+                &choices,
+                &survey.sectors,
+                survey.retrying_sectors,
+                &mut record,
+            )?
+            else {
+                if !survey.retrying_sectors {
+                    record(&format!(
+                        "event=city_sector_expand point={primary:?} next=retry"
+                    ))?;
+                }
+                navigator.save_sector_obstacles(primary);
+                survey.defer_district(primary, position, "unsafe_site", &mut record)?;
+                continue;
+            };
+            target.position = chosen;
+            survey.districts.changed += usize::from(primary != chosen);
         }
         let point = target.position;
         survey.step += 1;
@@ -1058,6 +1125,12 @@ fn visit_city(
             "nearby_actor"
         };
         let mut record = |event: &str| record(&format!("{event} city_step={step}"));
+        if target.kind == 2 {
+            record(&format!(
+                "event=city_actor_priority id={id} remaining_sectors={}",
+                survey.sectors.len()
+            ))?;
+        }
         if id == 0 && primary != point {
             record(&format!("event=city_sector_alternative point={primary:?} backup={point:?} origin={position:?}"))?;
         }
@@ -1117,6 +1190,19 @@ fn visit_city(
         ))?;
         let mut dialog = false;
         let reached = match route {
+            Route::Found(ref points)
+                if id == 0
+                    && !navigator.survey_path_safe(
+                        position,
+                        point,
+                        points,
+                        survey.retrying_sectors,
+                        &mut record,
+                    )? =>
+            {
+                skip_reason = "unsafe_approach";
+                false
+            }
             Route::Found(ref points)
                 if id == 0
                     && !survey.retrying_sectors
@@ -1180,7 +1266,20 @@ fn visit_city(
                     println!("Gludin #{step} — {kind} {id}, цель {point:?}");
                 }
                 let mut outcome = walk_to(run, stream, &world, candidate, radius, &mut record);
+                if matches!(&outcome, Err(NavFailure::Fatal(reason)) if reason == NPC_FOUND) {
+                    let survey = run.city.as_mut().unwrap();
+                    survey.sectors.push(primary);
+                    survey.interrupted = None;
+                    record(&format!(
+                        "event=city_actor_priority interrupted_sector={primary:?}"
+                    ))?;
+                    continue;
+                }
                 if let Err(error) = &mut outcome {
+                    if matches!(error, NavFailure::Fatal(reason) if reason == super::manual::PAUSED || reason == TELEPORTED)
+                    {
+                        return Err(String::from(error.clone()));
+                    }
                     if rollback::recover(run, stream, target, "walk", error, &mut record)? {
                         continue;
                     }

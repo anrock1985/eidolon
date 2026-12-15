@@ -238,7 +238,7 @@ fn city_choice_reuses_static_edges_but_rechecks_obstacles_and_visits() {
         },
         ActorSummary {
             position: [552, 664, 0],
-            ..actor(3, 1, 0)
+            ..actor(3, 2, 0)
         },
     ];
     let initial = nav.analysis_stats();
@@ -277,7 +277,7 @@ fn prefers_a_comparable_open_goal_without_losing_the_deferred_visit() {
         },
         ActorSummary {
             position: [677, 552, 0],
-            ..actor(3, 1, 0)
+            ..actor(3, 2, 0)
         },
     ];
     assert_eq!(
@@ -317,6 +317,31 @@ fn prefers_a_comparable_open_goal_without_losing_the_deferred_visit() {
 }
 
 #[test]
+fn open_sector_allows_a_real_path_and_keeps_clearance() {
+    let mut nav = super::super::tests::flat_navigation().navigator.unwrap();
+    let position = [1000, 1000, 0];
+    let goal = [1480, 1000, 0];
+    let bounds = CityBounds {
+        center: [1000, 1000],
+        radius: 896,
+    };
+    let sectors = nav.city_sectors(position, bounds).unwrap();
+    let mut log = |_: &str| Ok(());
+    assert_eq!(
+        nav.rated_sector(position, goal, &[goal], &sectors, false, &mut log)
+            .unwrap(),
+        Some(goal)
+    );
+    assert!(nav
+        .survey_path_safe(position, goal, &[goal], false, &mut log)
+        .unwrap());
+    nav.update_actors([[1240, 1032, 0]].into_iter());
+    assert!(!nav
+        .survey_path_safe(position, goal, &[goal], false, &mut log)
+        .unwrap());
+}
+
+#[test]
 fn discovers_both_kinds_and_retries_only_unvisited_ids() {
     let mut nav = Navigator::new(std::env::temp_dir());
     let mut world = scene();
@@ -324,21 +349,26 @@ fn discovers_both_kinds_and_retries_only_unvisited_ids() {
     let mut survey = Survey::new(GLUDIN, vec![position]);
     survey.observe(&world);
     assert_eq!(survey.seen, HashSet::from([2, 3]));
+    world.actors[2].position[0] = -84000;
+    assert_eq!(
+        survey.next(&world, position, &mut nav).unwrap().unwrap().id,
+        3
+    );
+    world.actors[1].position = position;
     assert_eq!(
         survey.next(&world, position, &mut nav).unwrap().unwrap().id,
         2
     );
     survey.visited.insert(2);
-    world.actors[1].position = position;
-    assert_eq!(
-        survey.next(&world, position, &mut nav).unwrap().unwrap().id,
-        3
-    );
     assert_eq!(
         survey.next(&world, position, &mut nav).unwrap().unwrap().id,
         0
     );
+    survey.interrupted = Some(actor(0, 0, -82000));
+    assert!(!survey.yield_sector(&world));
     world.actors.push(actor(7, 2, -82020));
+    assert!(survey.yield_sector(&world));
+    survey.interrupted = None;
     survey.observe(&world);
     assert_eq!(
         survey.next(&world, position, &mut nav).unwrap().unwrap().id,

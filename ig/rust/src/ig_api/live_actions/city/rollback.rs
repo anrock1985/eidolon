@@ -8,6 +8,8 @@ const POSITION_POLLS: usize = 8;
 
 #[derive(Default)]
 pub(super) struct Rollback {
+    pub(super) pending: Option<Position>,
+    exits: Vec<Position>,
     goals: HashMap<(u32, Position), GoalHistory>,
     pub(super) defer_actor_once: Option<u32>,
 }
@@ -19,6 +21,10 @@ struct GoalHistory {
 }
 
 impl Rollback {
+    pub(super) fn clear_pending(&mut self) {
+        self.pending = None;
+        self.exits.clear();
+    }
     // Перемещение NPC и смена площадки внутри района не дают нового бюджета.
     fn history(&mut self, id: u32, primary: Position) -> &mut GoalHistory {
         let point = if id == 0 { primary } else { [0; 3] };
@@ -86,6 +92,92 @@ fn refresh(
     Ok(None)
 }
 
+// Пока сервер отвечает, но клиент молчит, не посылаем команды из старой позиции.
+fn await_position(
+    run: &mut ActionRun,
+    stream: &mut (impl Read + Write),
+    record: &mut impl FnMut(&str) -> Result<(), String>,
+) -> Result<Position, String> {
+    record("event=city_position_wait reason=no_fresh_position")?;
+    println!("Ожидаю свежую позицию клиента. Движение приостановлено.");
+    loop {
+        run.deadline = Instant::now() + NAVIGATION_TIMEOUT;
+        if let Some(position) = refresh(run, stream, true, record)? {
+            record(&format!(
+                "event=city_position_resumed position={position:?}"
+            ))?;
+            return Ok(position);
+        }
+        thread::sleep(POLL_INTERVAL);
+    }
+}
+
+// Отдельный этап восстановления. Смена района не обновляет набор направлений.
+pub(super) fn leave_trap(
+    run: &mut ActionRun,
+    stream: &mut (impl Read + Write),
+    record: &mut impl FnMut(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    use super::super::{movement::Maneuver, trail};
+    let here = run.route_position.ok_or(TRAPPED)?;
+    let state = &mut run.city.as_mut().unwrap().rollback;
+    let origin = state.pending.unwrap();
+    let distance = trail::xy(origin, here);
+    let nav = run.navigator.as_mut().unwrap();
+    if distance >= trail::EXIT_CLEARANCE.pow(2) && nav.has_start_layer(here)? {
+        state.pending = None;
+        state.exits.clear();
+        record(&format!(
+            "event=recovery_completed origin={origin:?} position={here:?}"
+        ))?;
+        return Ok(());
+    }
+    let mut excluded = state.exits.clone();
+    if distance > 16 * 16 {
+        excluded.push(origin);
+    }
+    let next = match nav.escape_step(here, &excluded)? {
+        Some((point, _)) => Some(point),
+        None => nav.recheck_exit(here, &excluded)?,
+    };
+    let Some(point) = next else {
+        record(&format!(
+            "event=recovery_exhausted position={here:?} attempts={} reason=no_local_exit",
+            state.exits.len()
+        ))?;
+        return Err(TRAPPED.into());
+    };
+    if state.exits.len() >= 24 || state.exits.contains(&point) {
+        return Err(TRAPPED.into());
+    }
+    state.exits.push(point);
+    record(&format!(
+        "event=recovery_escalated position={here:?} point={point:?} attempt={}",
+        state.exits.len()
+    ))?;
+    let before = run.client_tick;
+    match run.maneuver(stream, here, point, Maneuver::Local(8), record) {
+        Err(reason) if needs_client_report(&reason) || reason == TIMEOUT => {
+            record(&format!(
+                "event=city_attempt_failed stage=exit error={reason:?}"
+            ))?;
+            await_position(run, stream, record)?;
+            return Ok(());
+        }
+        Err(reason) => return Err(reason),
+        Ok(_) => {}
+    }
+    if run.client_tick <= before {
+        await_position(run, stream, record)?;
+        return Ok(());
+    }
+    let actual = run.route_position.ok_or(TRAPPED)?;
+    record(&format!(
+        "event=recovery_progress origin={origin:?} position={actual:?} clearance_xy={:.0}",
+        (trail::xy(origin, actual) as f64).sqrt()
+    ))
+}
+
 pub(super) fn recover(
     run: &mut ActionRun,
     stream: &mut (impl Read + Write),
@@ -140,11 +232,13 @@ pub(super) fn recover(
         }
     }
     run.deadline = Instant::now() + NAVIGATION_TIMEOUT;
-    let Some(here) = refresh(run, stream, needs_report, record)? else {
+    let here = if let Some(position) = refresh(run, stream, needs_report, record)? {
+        position
+    } else {
         record(&format!(
             "event=city_rollback_failed id={id} reason=no_fresh_position polls={POSITION_POLLS}"
         ))?;
-        return Err(message);
+        await_position(run, stream, record)?
     };
     let Some(minimum) = depth else {
         if needs_report
@@ -170,9 +264,11 @@ pub(super) fn recover(
                 ))?;
                 if needs_client_report(&reason) || reason == TIMEOUT {
                     run.deadline = Instant::now() + ACTION_TIMEOUT;
-                    let Some(point) = refresh(run, stream, true, record)? else {
+                    let point = if let Some(position) = refresh(run, stream, true, record)? {
+                        position
+                    } else {
                         record(&format!("event=city_rollback_failed id={id} reason=no_fresh_position polls={POSITION_POLLS}"))?;
-                        return Err(reason);
+                        await_position(run, stream, record)?
                     };
                     (point, "replan")
                 } else if reason == TRAPPED {
@@ -182,7 +278,8 @@ pub(super) fn recover(
                     {
                         return Err(reason);
                     }
-                    record(&format!("event=city_rollback_deferred id={id} position={point:?} reason=no_local_exit next=survey"))?;
+                    run.city.as_mut().unwrap().rollback.pending = Some(point);
+                    record(&format!("event=city_rollback_deferred id={id} position={point:?} reason=no_local_exit next=escape"))?;
                     (point, "defer")
                 } else {
                     return Err(reason);
@@ -215,8 +312,13 @@ pub(super) fn recover(
         }
     }
     survey.interrupted = None;
+    let next = if survey.rollback.pending.is_some() {
+        "escape"
+    } else {
+        "survey"
+    };
     record(&format!(
-        "event=city_rollback_completed id={id} primary={:?} position={actual:?} strategy={strategy} next=survey defer_actor_once={:?}",
+        "event=city_rollback_completed id={id} primary={:?} position={actual:?} strategy={strategy} next={next} defer_actor_once={:?}",
         primary.position, survey.rollback.defer_actor_once
     ))?;
     Ok(true)
