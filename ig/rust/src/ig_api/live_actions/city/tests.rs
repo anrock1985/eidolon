@@ -1199,7 +1199,7 @@ pub(super) fn hall_movement(
     movement_frames(replies, seq, origin, destination, tick, reports, None);
 }
 
-fn movement_frames(
+pub(super) fn movement_frames(
     replies: &mut Vec<u8>,
     seq: u32,
     origin: Position,

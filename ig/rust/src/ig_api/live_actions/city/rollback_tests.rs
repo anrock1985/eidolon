@@ -1,4 +1,5 @@
-use super::super::tests::{hall_movement, hall_snapshot, Snapshots};
+use super::super::super::{CorrectionHistory, LegOutcome, ReplanReason, RouteLeg};
+use super::super::tests::{hall_movement, hall_snapshot, movement_frames, Snapshots};
 use super::*;
 use crate::ig_api::protocol::write_frame;
 use std::io::Cursor;
@@ -47,7 +48,132 @@ fn client_report(replies: &mut Vec<u8>, tick: u64, point: Position) {
 }
 
 #[test]
-fn retreat_keeps_visits_and_lets_the_planner_choose_a_closer_actor() {
+#[ignore = "нужен внешний набор геодаты: EIDOLON_GEODATA_SAMPLE"]
+fn guild_and_cliff_of_0_2_78_replan_the_sector_from_the_client_on_gludin_map() {
+    let cases = [
+        (
+            [-84710, 150270, -3129],
+            [-84680, 150232, -3200],
+            [-84712, 150264, -3128],
+            [-82584, 152984, -3360],
+            vec![(1187, [-84710, 150270, -3129])],
+        ),
+        (
+            [-81189, 149004, -3096],
+            [-81080, 149032, -3032],
+            [-81128, 149016, -3088],
+            [-78888, 149288, -3016],
+            vec![
+                (1140, [-81150, 149014, -3087]),
+                (1265, [-81134, 149015, -3087]),
+            ],
+        ),
+    ];
+    for (origin, waypoint, end, goal, reports) in cases {
+        let actual = reports.last().unwrap().1;
+        let mut run = session(TARGET);
+        run.city = Some(Survey::new(GLUDIN, vec![]));
+        run.navigator = Some(Navigator::new(
+            std::env::var("EIDOLON_GEODATA_SAMPLE").unwrap(),
+        ));
+        run.route_position = Some(origin);
+        run.snapshot_position = origin;
+        let mut replies = Vec::new();
+        movement_frames(&mut replies, 6, origin, waypoint, 1000, &reports, Some(end));
+        for seq in 8..=64 {
+            snapshot(&mut replies, seq, actual);
+        }
+        let mut stream = Snapshots(Cursor::new(replies), Vec::new());
+        let mut events = Vec::new();
+        let outcome = run.walk_leg(
+            &mut stream,
+            &RouteLeg {
+                origin,
+                waypoint,
+                next: Some(goal),
+                source: WalkMode::Route,
+            },
+            ActorSummary {
+                id: 0,
+                kind: 0,
+                position: goal,
+                ..TARGET
+            },
+            SECTOR_RADIUS,
+            Some(&mut CorrectionHistory::default()),
+            &mut |event| {
+                events.push(event.to_owned());
+                Ok(())
+            },
+        );
+        assert!(
+            matches!(outcome, Ok(LegOutcome::Replan {
+                position, reason: ReplanReason::HeightCorrection, ..
+            }) if position == actual),
+            "{:?} {events:?}",
+            outcome.err()
+        );
+        assert_eq!(run.route_position, Some(actual));
+        assert!(events.iter().any(|e| e.contains("route_endpoint_replan")));
+    }
+}
+
+#[test]
+fn warehouse_of_0_2_78_escapes_in_another_direction_after_one_report() {
+    let mut run = session(TARGET);
+    let waypoint = [647, 624, 0];
+    let actual = [585, 597, 0];
+    let failed = [514, 629, 6];
+    let mut nav = super::super::super::tests::flat_navigation()
+        .navigator
+        .unwrap();
+    nav.observe_blockage(actual, waypoint).unwrap();
+    nav.block_exit(actual, waypoint).unwrap();
+    let (escape, _) = nav
+        .escape_step(actual, &[failed, waypoint])
+        .unwrap()
+        .unwrap();
+    assert!(!crate::navigation::same_heading(actual, waypoint, escape));
+
+    let mut replies = Vec::new();
+    snapshot(&mut replies, 6, ORIGIN);
+    movement_frames(
+        &mut replies,
+        7,
+        ORIGIN,
+        waypoint,
+        1000,
+        &[(1390, actual)],
+        Some([578, 597, 6]),
+    );
+    // Три опроса до конца окна и обновление мира перед другим манёвром.
+    for seq in 9..=12 {
+        snapshot(&mut replies, seq, actual);
+    }
+    hall_movement(&mut replies, 13, actual, escape, 2000, &[(2800, escape)]);
+    let mut stream = Snapshots(Cursor::new(replies), Vec::new());
+    let mut events = Vec::new();
+    let outcome = run.recover(
+        &mut stream,
+        ORIGIN,
+        Some(waypoint),
+        Some(failed),
+        &mut |event| {
+            events.push(event.to_owned());
+            Ok(())
+        },
+    );
+    assert_eq!(outcome, Ok(escape), "{events:?}");
+    assert_eq!(run.route_position, Some(escape));
+    assert_eq!(stream.1.len(), 2);
+    assert!(events.iter().any(|e| e.contains("route_endpoint_replan")));
+    assert!(events
+        .iter()
+        .any(|e| e.contains("recovery_blocked reason=NoProgress")));
+}
+
+#[test]
+fn retreat_of_0_2_78_defers_even_the_closest_actor_for_one_choice() {
     let mut run = session(TARGET);
     run.city.as_mut().unwrap().attempts.insert(TARGET.id, 1);
     let deadline = run.city.as_ref().unwrap().deadline;
@@ -93,12 +219,12 @@ fn retreat_keeps_visits_and_lets_the_planner_choose_a_closer_actor() {
     assert_eq!(stream.1.len(), 2);
     assert_eq!(run.route_position, Some(safe));
     let mut world = run.snapshot(&mut stream, &mut Evidence::Idle).unwrap();
-    let nearby = ActorSummary {
+    let other = ActorSummary {
         id: 4,
-        position: [200, 320, 0],
+        position: [1080, 520, 0],
         ..TARGET
     };
-    world.actors = vec![TARGET, nearby];
+    world.actors = vec![TARGET, other];
     let survey = run.city.as_mut().unwrap();
     assert_eq!(survey.deadline, deadline);
     assert_eq!(survey.visited, HashSet::from([3]));
@@ -107,7 +233,37 @@ fn retreat_keeps_visits_and_lets_the_planner_choose_a_closer_actor() {
         .next(&world, safe, run.navigator.as_mut().unwrap())
         .unwrap()
         .unwrap();
-    assert_eq!(chosen.id, nearby.id);
+    assert_eq!(chosen.id, other.id);
+    survey.visited.insert(other.id);
+    let next = survey
+        .next(&world, safe, run.navigator.as_mut().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(next.id, TARGET.id);
+}
+
+#[test]
+fn after_retreat_a_district_is_an_alternative_but_a_lone_actor_stays_available() {
+    let mut run = session(TARGET);
+    let mut replies = Vec::new();
+    snapshot(&mut replies, 6, ORIGIN);
+    let mut stream = Snapshots(Cursor::new(replies), Vec::new());
+    let mut world = run.snapshot(&mut stream, &mut Evidence::Idle).unwrap();
+    world.actors = vec![TARGET];
+    let survey = run.city.as_mut().unwrap();
+    let nav = run.navigator.as_mut().unwrap();
+    let district = [880, 880, 0];
+    survey.sectors.push(district);
+    survey.rollback.defer_actor_once = Some(TARGET.id);
+    let next = survey.next(&world, ORIGIN, nav).unwrap().unwrap();
+    assert_eq!(next.id, 0);
+    assert_eq!(next.position, district);
+    assert!(survey.rollback.defer_actor_once.is_none());
+    survey.rollback.defer_actor_once = Some(TARGET.id);
+    assert_eq!(
+        survey.next(&world, ORIGIN, nav).unwrap().unwrap().id,
+        TARGET.id
+    );
 }
 
 #[test]

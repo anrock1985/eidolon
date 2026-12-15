@@ -8,6 +8,7 @@ const POSITION_POLLS: usize = 8;
 #[derive(Default)]
 pub(super) struct Rollback {
     goals: HashMap<(u32, Position), GoalHistory>,
+    pub(super) defer_actor_once: Option<u32>,
 }
 
 #[derive(Default)]
@@ -194,11 +195,14 @@ pub(super) fn recover(
         )?;
     } else {
         survey.release_actor(id);
+        if actual != here {
+            survey.rollback.defer_actor_once = Some(id);
+        }
     }
     survey.interrupted = None;
     record(&format!(
-        "event=city_rollback_completed id={id} primary={:?} position={actual:?} strategy={strategy} next=survey",
-        primary.position
+        "event=city_rollback_completed id={id} primary={:?} position={actual:?} strategy={strategy} next=survey defer_actor_once={:?}",
+        primary.position, survey.rollback.defer_actor_once
     ))?;
     Ok(true)
 }

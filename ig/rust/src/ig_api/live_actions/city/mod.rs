@@ -458,7 +458,7 @@ impl Survey {
     ) -> Result<Option<ActorSummary>, String> {
         // Один повтор после исследования районов: проход мог освободиться.
         let limit = if self.sectors.is_empty() { 2 } else { 1 };
-        let candidates = world
+        let mut candidates = world
             .actors
             .iter()
             .filter(|actor| self.eligible(actor, world.own.id))
@@ -472,6 +472,13 @@ impl Survey {
             })
             .map(|actor| (*actor, actor.position, actor.id))
             .collect::<Vec<_>>();
+        // После отхода ближайший NPC часто ведёт в ту же ловушку.
+        // Даём шанс другой цели, сохраняя единственный доступный вариант.
+        if let Some(id) = self.rollback.defer_actor_once.take() {
+            if candidates.len() > 1 || !self.sectors.is_empty() {
+                candidates.retain(|entry| entry.2 != id);
+            }
+        }
         self.selection = None;
         self.deferred = None;
         if candidates.len() > 1 {
@@ -857,6 +864,7 @@ impl Survey {
 
     pub(super) fn after_transfer(&mut self) {
         self.reset_motion();
+        self.rollback.defer_actor_once = None;
         self.initial_exit = None;
         self.refresh_area = true;
         if let Some(active) = self.interrupted.take() {

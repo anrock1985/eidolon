@@ -18,6 +18,7 @@ const SETTLE: Duration = Duration::from_millis(450);
 
 struct PendingEnd {
     since: Instant,
+    settle: Duration,
     report: (u64, Position),
     end: Position,
     stale: u32,
@@ -29,18 +30,28 @@ impl PendingEnd {
         let report = client.report?;
         let end = observation.destination?;
         let position = report.1;
+        // Клиент мог остановиться у препятствия или сместиться назад.
+        // Здесь проверяем согласие с Moved, а не достижение исходной цели.
         if report.0 <= client.observed_tick?
             || observation.actual.is_some()
             || super::trail::xy(position, end) > 12 * 12
             || position[2].abs_diff(end[2]) > 16
-            || super::trail::xy(position, client.destination) > 48 * 48
-            || super::trail::xy(position, client.destination)
-                > super::trail::xy(client.origin, client.destination)
         {
             return None;
         }
+        // На большом остатке или при сносе назад назначение ещё менялось
+        // через 528–532 мс в 0.2.77–78. Даём один дополнительный опрос.
+        let remaining = super::trail::xy(position, client.destination);
+        let settle = if remaining > 48 * 48
+            || remaining > super::trail::xy(client.origin, client.destination)
+        {
+            SETTLE + POLL_INTERVAL
+        } else {
+            SETTLE
+        };
         Some(Self {
             since: now,
+            settle,
             report,
             end,
             stale: observation.stale,
@@ -48,7 +59,7 @@ impl PendingEnd {
     }
 
     fn valid(&self, observation: MovementObservation, now: Instant) -> bool {
-        now.duration_since(self.since) <= SETTLE + POLL_INTERVAL
+        now.duration_since(self.since) <= self.settle + POLL_INTERVAL
             && observation.client.and_then(|client| client.report) == Some(self.report)
             && observation.destination == Some(self.end)
             && observation.actual.is_none()
@@ -56,13 +67,15 @@ impl PendingEnd {
     }
 
     fn ready(&self, now: Instant) -> bool {
-        now.duration_since(self.since) >= SETTLE
+        now.duration_since(self.since) >= self.settle
     }
 
     fn reason(&self, leg: &RouteLeg) -> ReplanReason {
         if self.report.1[2].abs_diff(leg.waypoint[2]) > 48 {
             ReplanReason::HeightCorrection
-        } else if self.report.1 == leg.origin {
+        } else if super::trail::xy(self.report.1, leg.waypoint)
+            >= super::trail::xy(leg.origin, leg.waypoint)
+        {
             ReplanReason::NoProgress
         } else {
             ReplanReason::TurnClearance
@@ -907,6 +920,7 @@ impl ActionRun {
             }
             if let Some(end) = &pending_end {
                 if !end.valid(observation, now)
+                    || discontinuous
                     || self.client_tick != Some(end.report.0)
                     || self.route_position != Some(end.report.1)
                     || actor.position != target.position
@@ -918,8 +932,8 @@ impl ActionRun {
                     let position = end.report.1;
                     self.steering.trail.settled += 1;
                     record(&format!(
-                        "event=route_endpoint_replan command={command} position={position:?} end={:?} reason={} wait_ms={}",
-                        end.end, reason.label(), now.duration_since(end.since).as_millis()
+                        "event=route_endpoint_replan command={command} position={position:?} end={:?} waypoint={:?} reason={} wait_ms={}",
+                        end.end, leg.waypoint, reason.label(), now.duration_since(end.since).as_millis()
                     ))?;
                     return Ok(LegOutcome::Replan {
                         position,
@@ -994,7 +1008,7 @@ impl ActionRun {
                 POLL_INTERVAL
             };
             let wait = pending_end.as_ref().map_or(interval, |end| {
-                interval.min(SETTLE.saturating_sub(end.since.elapsed()))
+                interval.min(end.settle.saturating_sub(end.since.elapsed()))
             });
             thread::sleep(wait);
         }
@@ -1410,6 +1424,83 @@ impl ActionRun {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interrupted_legs_of_0_2_78_require_stable_matching_evidence() {
+        let cases = [
+            (
+                1570,
+                [-84710, 150270, -3129],
+                [-84680, 150232, -3200],
+                [-84712, 150264, -3128],
+                [-84710, 150270, -3129],
+                ReplanReason::HeightCorrection,
+            ),
+            (
+                1978,
+                [-81858, 153467, -3174],
+                [-81811, 153491, -3174],
+                [-81880, 153464, -3168],
+                [-81873, 153464, -3174],
+                ReplanReason::NoProgress,
+            ),
+            (
+                4792,
+                [-81189, 149004, -3096],
+                [-81080, 149032, -3032],
+                [-81128, 149016, -3088],
+                [-81134, 149015, -3087],
+                ReplanReason::HeightCorrection,
+            ),
+        ];
+        let now = Instant::now();
+        for (command, origin, waypoint, end, position, reason) in cases {
+            let leg = RouteLeg {
+                origin,
+                waypoint,
+                next: None,
+                source: WalkMode::Route,
+            };
+            let mut obs = MovementObservation::for_leg(1, command, &leg);
+            obs.destination = Some(end);
+            let client = obs.client.as_mut().unwrap();
+            client.observed_tick = Some(100);
+            client.report = Some((100, position));
+            assert!(PendingEnd::candidate(obs, now).is_none());
+            obs.client.as_mut().unwrap().report = Some((300, position));
+            let pending = PendingEnd::candidate(obs, now).unwrap();
+            let check = now + SETTLE + POLL_INTERVAL;
+            assert!(!pending.ready(now + Duration::from_millis(532)));
+            assert!(pending.ready(check) && pending.valid(obs, check));
+            assert!(!pending.valid(obs, now + Duration::from_secs(1)));
+            assert_eq!(pending.reason(&leg), reason);
+            obs.destination = Some(waypoint);
+            assert!(!pending.valid(obs, now + SETTLE));
+            assert!(PendingEnd::candidate(obs, now).is_none());
+        }
+    }
+
+    #[test]
+    fn intermediate_destination_of_0_2_78_changes_after_the_short_window() {
+        let leg = RouteLeg {
+            origin: [-78616, 152913, -3169],
+            waypoint: [-78814, 152763, -3168],
+            next: None,
+            source: WalkMode::Route,
+        };
+        let now = Instant::now();
+        let mut obs = MovementObservation::for_leg(1, 3273, &leg);
+        obs.destination = Some([-78616, 152904, -3168]);
+        let client = obs.client.as_mut().unwrap();
+        client.observed_tick = Some(387950484);
+        client.report = Some((387950718, [-78616, 152910, -3169]));
+        let pending = PendingEnd::candidate(obs, now).unwrap();
+        let changed = now + Duration::from_millis(528);
+        assert!(!pending.ready(changed));
+        obs.destination = Some([-78792, 152760, -3176]);
+        assert!(!pending.valid(obs, changed));
+        assert!(PendingEnd::candidate(obs, changed).is_none());
+    }
 
     #[test]
     fn ambiguous_ends_of_0_2_77_allow_only_replanning_from_the_report() {
