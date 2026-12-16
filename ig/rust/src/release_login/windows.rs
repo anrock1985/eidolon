@@ -10,7 +10,7 @@ use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::Duration;
 use windows_sys::Win32::Foundation::HANDLE;
@@ -138,6 +138,7 @@ pub(crate) fn run(id: &OsStr, mode: &OsStr) -> Result<(), String> {
     }
     let log = RunLog::create(&directory.join("launcher.log"))
         .map_err(|error| format!("Не удалось открыть журнал живого входа: {error}"))?;
+    let log = Arc::new(log);
     let result = login(
         release,
         &directory,
@@ -170,7 +171,7 @@ fn login(
     id: &str,
     backend: Backend,
     actions: Option<ActionPlan>,
-    log: &RunLog,
+    log: &Arc<RunLog>,
     series_attempt: bool,
 ) -> Result<Completion, String> {
     let automatic = actions.is_some();
@@ -228,7 +229,7 @@ fn login(
         .map_err(|error| format!("Не удалось запустить сервис IG: {error}"))?;
     log.record(format_args!(
         "event=agent_started pid={} pipe={pipe:?} game_dump=true",
-        agent.0.id()
+        agent.child.id()
     ))?;
     if automatic {
         show(log, "Агент запущен. Ожидаем вход в мир…\n")?;
@@ -242,6 +243,7 @@ fn login(
             "Нажмите Enter в этой консоли, чтобы остановить прогон даже до подтверждения входа.\n",
         )?;
     }
+    let launched_session = Arc::clone(&agent.session);
     monitor_login(
         &mut agent,
         log,
@@ -258,6 +260,7 @@ fn login(
                     .map(|account| (account.user.as_str(), account.password.as_str())),
                 actions,
                 pipe: &pipe,
+                launched_session,
             };
             ig_api::login_from_release(directory, settings, cancelled)
         },
@@ -271,7 +274,7 @@ enum LiveEvent {
 
 fn monitor_login(
     agent: &mut Agent,
-    log: &RunLog,
+    log: &Arc<RunLog>,
     capture: bool,
     series_directory: Option<&Path>,
     login: impl FnOnce(&AtomicBool) -> Result<String, String> + Send,
@@ -387,7 +390,24 @@ fn monitor_login(
     })
 }
 
-fn stop_agent(agent: &mut Agent, log: &RunLog) -> Result<(), String> {
+fn stop_agent(agent: &mut Agent, log: &Arc<RunLog>) -> Result<(), String> {
+    let session_id = agent.session.load(Ordering::Acquire);
+    if session_id == 0 {
+        log.record("event=close_skipped reason=no_launch_ack")?;
+    } else {
+        log.record(format_args!(
+            "event=close_requested session_id={session_id}"
+        ))?;
+        match ig_api::close_release_session(&agent.pipe, session_id, Arc::clone(log)) {
+            Ok(status) => log.record(format_args!(
+                "event=close_ack session_id={session_id} status={status} summary_expected={}",
+                status != 1
+            ))?,
+            Err(error) => log.record(format_args!(
+                "event=close_unconfirmed session_id={session_id} error={error:?}"
+            ))?,
+        }
+    }
     let result = agent
         .stop()
         .map_err(|error| format!("Не удалось остановить агент: {error}"));
@@ -471,7 +491,11 @@ impl Drop for HiddenInput {
     }
 }
 
-struct Agent(Child);
+struct Agent {
+    child: Child,
+    pipe: String,
+    session: Arc<std::sync::atomic::AtomicU32>,
+}
 
 impl Agent {
     fn start(path: &Path, working_directory: &Path, logs: &Path, pipe: &str) -> io::Result<Self> {
@@ -492,13 +516,17 @@ impl Agent {
             .stderr(stderr)
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()
-            .map(Self)
+            .map(|child| Self {
+                child,
+                pipe: pipe.to_owned(),
+                session: Arc::default(),
+            })
     }
 
     fn stop(&mut self) -> io::Result<()> {
-        if self.0.try_wait()?.is_none() {
-            self.0.kill()?;
-            self.0.wait()?;
+        if self.child.try_wait()?.is_none() {
+            self.child.kill()?;
+            self.child.wait()?;
         }
         Ok(())
     }

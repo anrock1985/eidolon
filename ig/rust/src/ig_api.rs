@@ -4,6 +4,8 @@ mod channel;
 mod resources;
 #[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+pub(crate) use windows::close_release_session;
 
 #[cfg(any(test, windows))]
 mod live_actions;
@@ -88,6 +90,7 @@ pub(crate) struct LoginSettings<'a> {
     pub credentials: Option<(&'a str, &'a str)>,
     pub actions: Option<ActionPlan>,
     pub pipe: &'a str,
+    pub launched_session: Arc<std::sync::atomic::AtomicU32>,
 }
 
 #[cfg(windows)]
@@ -155,6 +158,7 @@ fn login_on_platform(
             credentials: Some((&user, &password)),
             actions: None,
             pipe,
+            launched_session: Arc::default(),
         },
         log,
         &AtomicBool::new(false),
@@ -223,6 +227,7 @@ fn login_configured(
         )?,
         Arc::clone(log),
         cancelled,
+        settings.launched_session,
     )
 }
 

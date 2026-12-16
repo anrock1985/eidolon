@@ -31,6 +31,7 @@ pub(super) fn login(
     payload: Vec<u8>,
     log: Arc<RunLog>,
     cancelled: &std::sync::atomic::AtomicBool,
+    launched_session: Arc<std::sync::atomic::AtomicU32>,
 ) -> Result<String, String> {
     let mapped = matches!(
         world_check.as_ref().and_then(|check| check.actions),
@@ -73,29 +74,35 @@ pub(super) fn login(
     // При выходе по дедлайну отменяем обе операции канала.
     thread::Builder::new()
         .spawn(move || {
-            let result =
-                protocol::launch_and_login(&mut stream, agent, payload, automatic, |event| {
-                    worker_log.record(event)
-                })
-                .and_then(|(agent, session)| {
-                    let snapshot = world_check
-                        .map(|check| {
-                            live_state::verify_in_game(
-                                &mut stream,
-                                &session,
-                                check.server_id,
-                                &check.character,
-                                extended,
-                                |event| worker_log.record(event),
-                            )
-                            .map(|mut snapshot| {
-                                snapshot.run_dir = Some((check.directory, doors));
-                                snapshot
-                            })
+            let result = protocol::launch_and_login(
+                &mut stream,
+                agent,
+                payload,
+                automatic,
+                |id| {
+                    launched_session.store(id, std::sync::atomic::Ordering::Release);
+                },
+                |event| worker_log.record(event),
+            )
+            .and_then(|(agent, session)| {
+                let snapshot = world_check
+                    .map(|check| {
+                        live_state::verify_in_game(
+                            &mut stream,
+                            &session,
+                            check.server_id,
+                            &check.character,
+                            extended,
+                            |event| worker_log.record(event),
+                        )
+                        .map(|mut snapshot| {
+                            snapshot.run_dir = Some((check.directory, doors));
+                            snapshot
                         })
-                        .transpose()?;
-                    Ok((stream, agent, session, snapshot))
-                });
+                    })
+                    .transpose()?;
+                Ok((stream, agent, session, snapshot))
+            });
             let _ = result_sender.send(result);
         })
         .map_err(|error| format!("ERR-IG-023: не удалось начать вход: {error}"))?;
@@ -223,6 +230,38 @@ pub(super) fn login(
         return Ok(format!("{summary} {outcome}"));
     }
     Ok(summary)
+}
+
+// Сценарий может уже освободить канал или ждать на нём ответ.
+// Закрытие имеет отдельный канал без подписок и единый срок на весь обмен.
+pub(crate) fn close_release_session(
+    pipe: &str,
+    session_id: u32,
+    log: Arc<RunLog>,
+) -> Result<u32, String> {
+    let stop = Arc::new(Stop::new().map_err(|e| format!("ERR-IG-023: событие закрытия IG: {e}"))?);
+    let _guard = CancelOnDrop(Arc::clone(&stop));
+    let pipe = pipe.to_owned();
+    let (sender, receiver) = mpsc::channel();
+    thread::Builder::new()
+        .name("ig-close".into())
+        .spawn(move || {
+            let result = connect(&pipe)
+                .and_then(|file| Pipe::new(file, stop, log.clone()))
+                .map_err(|e| format!("ERR-IG-023: канал закрытия IG: {e}"))
+                .and_then(|mut stream| {
+                    protocol::handshake(&mut stream, 0, |_| Ok(()))?;
+                    protocol::close_session(&mut stream, session_id)
+                });
+            let _ = sender.send(result);
+        })
+        .map_err(|e| format!("ERR-IG-023: поток закрытия IG: {e}"))?;
+    receiver
+        .recv_timeout(Duration::from_secs(10))
+        .map_err(|error| match error {
+            mpsc::RecvTimeoutError::Timeout => "ERR-IG-025: нет подтверждения закрытия IG за 10 с",
+            mpsc::RecvTimeoutError::Disconnected => "ERR-IG-023: ожидание закрытия IG прервано",
+        })?
 }
 
 fn connect_and_handshake(

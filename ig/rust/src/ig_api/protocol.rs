@@ -17,6 +17,8 @@ const HELLO_ACK: u16 = 0x0002;
 pub(super) const ERROR: u16 = 0x000f;
 const LAUNCH_CLIENT: u16 = 0x0010;
 const LAUNCH_ACK: u16 = 0x0011;
+const CLOSE_CLIENT: u16 = 0x0012;
+const CLOSE_ACK: u16 = 0x0013;
 pub(super) const SESSION_EVENT: u16 = 0x0040;
 const HELLO_SEQ: u32 = 1;
 const LAUNCH_SEQ: u32 = 2;
@@ -208,11 +210,45 @@ enum LoginEvent {
     Servers { selected: u32, available: Vec<u32> },
 }
 
+// Отдельное соединение закрытия начинает нумерацию после Hello.
+pub(super) fn close_session(
+    stream: &mut (impl Read + Write),
+    session_id: u32,
+) -> Result<u32, String> {
+    const CLOSE_SEQ: u32 = 2;
+    if session_id == 0 {
+        return Err(INVALID_FRAME.into());
+    }
+    write_frame(stream, CLOSE_CLIENT, CLOSE_SEQ, &session_id.to_le_bytes())?;
+    loop {
+        let (kind, seq, payload) = read_frame(stream)?;
+        match (kind, seq) {
+            (SESSION_EVENT, 0) => continue,
+            (CLOSE_ACK, CLOSE_SEQ) => {
+                let mut fields = payload.as_slice();
+                let id = u32::from_le_bytes(take(&mut fields)?);
+                let status = u32::from_le_bytes(take(&mut fields)?);
+                take_string(&mut fields)?;
+                if id != session_id || !fields.is_empty() || status > 7 {
+                    return Err(INVALID_FRAME.into());
+                }
+                return Ok(status);
+            }
+            (ERROR, 0 | CLOSE_SEQ) => {
+                let status = error_status(&payload)?;
+                return Err(format!("ERR-IG-022: отказ CloseClient, status={status}"));
+            }
+            _ => return Err(INVALID_FRAME.into()),
+        }
+    }
+}
+
 pub(super) fn launch_and_login(
     stream: &mut (impl Read + Write),
     agent: HelloAck,
     payload: Vec<u8>,
     automatic_login: bool,
+    on_launch: impl FnOnce(u32),
     mut record: impl FnMut(&str) -> Result<(), String>,
 ) -> Result<(HelloAck, Session), String> {
     record("event=launch_requested seq=2")?;
@@ -238,6 +274,8 @@ pub(super) fn launch_and_login(
             _ => return Err(INVALID_FRAME.into()),
         }
     };
+    // Сессия уже существует, даже если последующий вход завершится ошибкой.
+    on_launch(session.id);
     record(&format!(
         "event=launch_ack seq=2 session_id={} pid={}",
         session.id, session.pid
@@ -449,7 +487,10 @@ pub(super) fn take_string<'a>(payload: &mut &'a [u8]) -> Result<&'a str, &'stati
 mod tests {
     use super::super::live_actions::{approach_nearest, route_then_chat};
     use super::super::live_state::{verify_in_game, world_snapshot};
-    use super::{handshake, launch_payload, Backend, HelloAck, Session, HEADER_SIZE, MAX_PAYLOAD};
+    use super::{
+        close_session, handshake, launch_payload, put_string, Backend, HelloAck, Session,
+        HEADER_SIZE, MAX_PAYLOAD,
+    };
     use std::io::{self, Cursor, Read, Write};
     use std::time::Duration;
 
@@ -463,7 +504,7 @@ mod tests {
         mut record: impl FnMut(&str) -> Result<(), String>,
     ) -> Result<(HelloAck, Session), String> {
         let agent = handshake(stream, 0, &mut record)?;
-        super::launch_and_login(stream, agent, payload, true, record)
+        super::launch_and_login(stream, agent, payload, true, |_| {}, record)
     }
 
     struct FragmentedStream {
@@ -596,7 +637,7 @@ mod tests {
         let mut stream = FragmentedStream::new(input);
         let agent = handshake(&mut stream, 1, |_| Ok(())).unwrap();
         assert_eq!(stream.outgoing, frame(1, 1, &[2, 0, 1, 0, 1, 0, 0, 0]));
-        super::launch_and_login(&mut stream, agent, Vec::new(), true, |_| Ok(())).unwrap();
+        super::launch_and_login(&mut stream, agent, Vec::new(), true, |_| {}, |_| Ok(())).unwrap();
     }
 
     #[test]
@@ -1631,8 +1672,41 @@ mod tests {
 
         assert!(request.ends_with(&[0; 19]));
         let (_, session) =
-            super::launch_and_login(&mut stream, agent, request, false, |_| Ok(())).unwrap();
+            super::launch_and_login(&mut stream, agent, request, false, |_| {}, |_| Ok(()))
+                .unwrap();
         assert_eq!((session.id, session.pid), (7, 42));
+    }
+
+    #[test]
+    fn close_waits_for_matching_ack_and_sends_only_one_request() {
+        for status in [0u32, 1, 2, 5] {
+            let mut input = phase(7, 1);
+            let mut payload = 7u32.to_le_bytes().to_vec();
+            payload.extend(status.to_le_bytes());
+            put_string(&mut payload, "private").unwrap();
+            input.extend(frame(0x13, 2, &payload));
+            let mut stream = FragmentedStream::new(input);
+            assert_eq!(close_session(&mut stream, 7), Ok(status));
+            assert_eq!(stream.outgoing, frame(0x12, 2, &7u32.to_le_bytes()));
+        }
+    }
+
+    #[test]
+    fn close_rejects_unrelated_or_incomplete_replies() {
+        let valid = [7, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        for input in [
+            Vec::new(),
+            frame(0x13, 3, &valid),
+            frame(0x13, 2, &[0; 10]),
+            frame(0x13, 2, &valid[..9]),
+            frame(0x13, 2, &[7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]),
+            frame(0x11, 2, &valid),
+        ] {
+            assert!(close_session(&mut FragmentedStream::new(input), 7).is_err());
+        }
+        let mut stream = FragmentedStream::new(Vec::new());
+        assert!(close_session(&mut stream, 0).is_err());
+        assert!(stream.outgoing.is_empty());
     }
 
     #[test]
@@ -1645,8 +1719,19 @@ mod tests {
         ));
         input.extend(launch_ack());
 
-        let error = launch_and_login(&mut FragmentedStream::new(input), Vec::new(), |_| Ok(()))
-            .unwrap_err();
+        let mut stream = FragmentedStream::new(input);
+        let agent = hello(&mut stream).unwrap();
+        let mut launched = None;
+        let error = super::launch_and_login(
+            &mut stream,
+            agent,
+            Vec::new(),
+            true,
+            |id| launched = Some(id),
+            |_| Ok(()),
+        )
+        .unwrap_err();
+        assert_eq!(launched, Some(7));
         assert!(error.contains("status=4"));
         assert!(!error.contains("private"));
     }
