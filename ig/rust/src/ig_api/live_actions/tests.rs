@@ -288,6 +288,7 @@ pub(super) fn flat_navigation() -> ActionRun {
         route_position: None,
         snapshot_position: [152, 152, 0],
         client_tick: None,
+        client_report_at: None,
         interaction_target: None,
         city: None,
         navigator: Some(navigator),
@@ -696,6 +697,55 @@ fn hybrid_of_0_2_73_separates_shortened_commands_from_intermediate_points() {
             expected,
             "{origin:?}"
         );
+    }
+}
+
+#[test]
+fn gludin_084_endpoint_checks_command_layer_and_return_mode() {
+    for (origin, waypoint, end, position, returning) in [
+        (
+            [-83441, 148103, -3133],
+            [-83680, 148108, -3148],
+            [-83672, 148104, -3168],
+            [-83665, 148103, -3145],
+            true,
+        ),
+        (
+            [-80803, 150737, -3041],
+            [-80803, 150705, -3032],
+            [-80808, 150712, -3040],
+            [-80806, 150718, -3044],
+            false,
+        ),
+        (
+            [-80803, 150738, -3041],
+            [-80803, 150706, -3032],
+            [-80808, 150712, -3040],
+            [-80806, 150717, -3044],
+            false,
+        ),
+    ] {
+        let leg = RouteLeg {
+            origin,
+            waypoint,
+            next: None,
+            source: WalkMode::Route,
+        };
+        let mut sample = MovementObservation::for_leg(1, 2, &leg);
+        sample.destination = Some(end);
+        sample.returning = returning;
+        sample.client.as_mut().unwrap().observed_tick = Some(100);
+        sample.client.as_mut().unwrap().report = Some((100, position));
+        assert!(!sample.near_endpoint());
+        sample.client.as_mut().unwrap().report = Some((101, position));
+        assert!(sample.near_endpoint(), "{position:?}");
+        if returning {
+            sample.returning = false;
+            assert!(!sample.near_endpoint());
+        }
+        sample.client.as_mut().unwrap().report =
+            Some((102, [position[0], position[1], position[2] - 319]));
+        assert!(!sample.near_endpoint());
     }
 }
 

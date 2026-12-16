@@ -19,8 +19,19 @@ pub(super) struct Planning {
 }
 
 impl Planning {
+    fn obstacles(world: &WorldSnapshot) -> Vec<Position> {
+        let mut actors: Vec<_> = super::super::obstacles(world, 0).collect();
+        actors.sort_unstable();
+        actors.dedup();
+        actors
+    }
+
+    pub(super) fn obstacles_changed(&self, world: &WorldSnapshot) -> bool {
+        self.actors != Self::obstacles(world)
+    }
+
     pub(super) fn observe(&mut self, from: Position, world: &WorldSnapshot, now: Instant) {
-        let actors: Vec<_> = super::super::obstacles(world, 0).collect();
+        let actors = Self::obstacles(world);
         if self.origin != Some(from) || self.doors != world.doors_revision || self.actors != actors
         {
             self.rejected.clear();

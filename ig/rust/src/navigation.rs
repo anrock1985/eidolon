@@ -167,6 +167,8 @@ pub(crate) struct Navigator {
     // Координаты NPC и выбранная точка посетителя фиксируются до конца попытки.
     dialog_goal: Option<(Position, Position)>,
     #[cfg(any(windows, test))]
+    sector_nodes: HashMap<[i32; 2], Vec<Node>>,
+    #[cfg(any(windows, test))]
     sector_backups: std::collections::BTreeMap<Position, Position>,
     actors: Vec<Position>,
     approach_guard: Option<(Position, i32)>,
@@ -205,6 +207,8 @@ impl Navigator {
             ignore_history: false,
             preferred_floor: None,
             dialog_goal: None,
+            #[cfg(any(windows, test))]
+            sector_nodes: Default::default(),
             #[cfg(any(windows, test))]
             sector_backups: Default::default(),
             actors: Vec::new(),
@@ -255,7 +259,6 @@ impl Navigator {
         self.doors.clear(from, to)
     }
 
-    #[cfg(test)]
     pub(crate) fn doors(&self) -> &crate::doors::Doors {
         &self.doors
     }
@@ -1498,6 +1501,54 @@ impl Navigator {
         Ok(true)
     }
 
+    /// Центр именно того слоя, на котором находится точка маршрута.
+    pub(crate) fn floor_center(&mut self, point: Position) -> Result<Option<Position>, String> {
+        Ok(self.node_at(point)?.map(world_position))
+    }
+
+    pub(crate) fn safe_center(
+        &mut self,
+        from: Position,
+        center: Position,
+        next: Position,
+        target: Option<Position>,
+    ) -> Result<bool, String> {
+        if self.bounds.is_some_and(|bounds| !bounds.contains(center))
+            || self.passage_to(center).is_some()
+            || self.corridor_point(center)
+            || target.is_some_and(|point| crosses_actor(from, center, point, PREFERRED_CLEARANCE))
+        {
+            return Ok(false);
+        }
+        let Some(start) = self.node_at(from)? else {
+            return Ok(false);
+        };
+        Ok(self.can_merge(from, center)?
+            && self.can_merge(center, next)?
+            && self.shortcut_within_cost(from, start, center, 6)?)
+    }
+
+    /// Локальная карта запаса у поворота. Биты соответствуют +X, -X, +Y, -Y.
+    /// Учитываем движение в обе стороны, чтобы не принять край уступа за площадку.
+    pub(crate) fn arrival_clearance(&mut self, pivot: Position) -> Result<u8, String> {
+        let Some(node) = self.node_at(pivot)? else {
+            return Ok(0);
+        };
+        let mut mask = 0;
+        for (index, (dx, dy)) in [(1, 0), (-1, 0), (0, 1), (0, -1)].into_iter().enumerate() {
+            let Some(side) = self.step(node, dx, dy, &mut false)? else {
+                continue;
+            };
+            if side.z.abs_diff(node.z) <= 16
+                && self.actors_clear(pivot, world_position(side))
+                && self.step(side, -dx, -dy, &mut false)? == Some(node)
+            {
+                mask |= 1 << index;
+            }
+        }
+        Ok(mask)
+    }
+
     pub(crate) fn same_cell(
         &mut self,
         position: Position,
@@ -1631,6 +1682,7 @@ impl Navigator {
         };
         // Если рядом с NPC тесно, сохраняем возможность отойти от стены.
         let mut fallback = None;
+        let mut best = None;
         for (dx, dy) in DIRECTIONS {
             let Some(neighbor) = self.step(node, dx, dy, &mut false)? else {
                 continue;
@@ -1643,14 +1695,22 @@ impl Navigator {
                 && self.turn_clearance(point, next)?
             {
                 if self.actors_clear_at(point, next, PREFERRED_CLEARANCE) {
-                    return Ok(Some(point));
+                    // Сначала проверяем оба отрезка. Из годных обходов выбираем
+                    // самый просторный, сохраняя исходный порядок при равенстве.
+                    let room = self.arrival_clearance(point)?.count_ones();
+                    if room == 4 {
+                        return Ok(Some(point));
+                    }
+                    if best.is_none_or(|(score, _)| room > score) {
+                        best = Some((room, point));
+                    }
                 }
                 if !wall_clear && fallback.is_none() {
                     fallback = Some(point);
                 }
             }
         }
-        Ok(fallback)
+        Ok(best.map(|(_, point)| point).or(fallback))
     }
 
     // Долгая память меняет только цену ребра. Даже единственный выход остаётся доступен.

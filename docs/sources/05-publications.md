@@ -2,7 +2,7 @@
 
 <!-- sources: 3eb6c7212a79a36ca99929dc7f890077ee1a6de15beb278f28769ab66477f439 -->
 
-[Каталог источников](README.md) · Уникальных адресов — 136.
+[Каталог источников](README.md) · Уникальных адресов — 139.
 
 Указатель создаёт `sync.py`. Исправляйте ссылки в указанных материалах. Префикс `Каталог/` обозначает этот раздел, `Протокол/` — [справочник](../protocol/README.md). Остальные пути начинаются с названия проекта.
 
@@ -191,6 +191,9 @@
 | [Захват окон Windows](https://learn.microsoft.com/en-us/windows/apps/develop/media-authoring-processing/screen-capture) | `Eidolon/docs/architecture/06-architecture.md` |
 | [Скачать Windows SDK](https://learn.microsoft.com/en-us/windows/apps/windows-sdk/downloads) | `Каталог/06-implementation-references.md` |
 | [SmartScreen учитывает репутацию приложения и сертификата #benefits-of-microsoft-defender-smartscreen](https://learn.microsoft.com/en-us/windows/security/operating-system-security/virus-and-threat-protection/microsoft-defender-smartscreen/#benefits-of-microsoft-defender-smartscreen) | `Eidolon/docs/development/windows-release.md` |
+| [времени процесса](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesstimes) | `Eidolon/docs/architecture/process-resources.md` |
+| [памяти](https://learn.microsoft.com/en-us/windows/win32/api/psapi/ns-psapi-process_memory_counters_ex) | `Eidolon/docs/architecture/process-resources.md` |
+| [вводу-выводу](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-io_counters) | `Eidolon/docs/architecture/process-resources.md` |
 | [Поиск окон Windows](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enumwindows) | `Eidolon/docs/plans/02-01-ig-interlude/prototype.md` |
 | [Активное окно](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getforegroundwindow) | `Протокол/client-reference/11-client-interface.md` |
 | [Владелец окна](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getwindowthreadprocessid) | `Eidolon/docs/plans/02-01-ig-interlude/prototype.md`, `Протокол/client-reference/11-client-interface.md` |

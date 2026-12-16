@@ -1,5 +1,7 @@
 #[cfg(any(test, windows))]
 mod channel;
+#[cfg(any(windows, test))]
+mod resources;
 #[cfg(windows)]
 mod windows;
 
@@ -49,6 +51,9 @@ fn logged_login(
         env!("CARGO_PKG_VERSION"),
         std::process::id()
     ))?;
+    #[cfg(windows)]
+    let result = resources::monitor(&log, resources::sample, || login(&log));
+    #[cfg(not(windows))]
     let result = login(&log);
     if cancelled.load(Ordering::Acquire) {
         log.finish("result=cancelled reason=operator_stop")?;

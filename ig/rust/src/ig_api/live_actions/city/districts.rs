@@ -1,5 +1,7 @@
 //! Район сохраняет исходный идентификатор при смене точки подхода.
-use super::{distance_squared, HashMap, HashSet, Navigator, Position, Survey, SECTOR_RADIUS};
+use super::{
+    distance_squared, AreaRefresh, HashMap, HashSet, Navigator, Position, Survey, SECTOR_RADIUS,
+};
 use std::collections::BTreeMap;
 
 const ATTEMPTS_PER_PASS: usize = 3;
@@ -32,15 +34,37 @@ impl Districts {
     pub(super) fn reopen(
         &mut self,
         sectors: &mut Vec<Position>,
+        cause: &AreaRefresh,
         record: &mut impl FnMut(&str) -> Result<(), String>,
     ) -> Result<(), String> {
-        // После изменения связности прежняя проверка недоступности устарела.
-        for primary in std::mem::take(&mut self.unresolved).into_keys() {
+        let mut retained = 0;
+        let expired = matches!(cause, AreaRefresh::Expired(_));
+        for (primary, (origin, reason)) in std::mem::take(&mut self.unresolved) {
+            // Истечение наблюдения не подтверждает открытие двери. Проверяем
+            // подходы издалека, но сохраняем отказ удалённой площадки.
+            if let AreaRefresh::Expired(areas) = cause {
+                let nearby = areas.iter().any(|(low, high)| {
+                    (0..2).all(|axis| {
+                        let nearest = primary[axis].clamp(low[axis], high[axis]);
+                        primary[axis].abs_diff(nearest) <= 640 + 192
+                    })
+                });
+                if reason == "unsafe_site" && !nearby {
+                    self.unresolved.insert(primary, (origin, reason));
+                    retained += 1;
+                    continue;
+                }
+            }
             self.reached(primary);
             self.reopened += 1;
             sectors.push(primary);
-            record(&format!("event=city_sector_reopened point={primary:?}"))?;
+            record(&format!(
+                "event=city_sector_reopened point={primary:?} expired={expired}"
+            ))?;
         }
+        record(&format!(
+            "event=city_sector_recheck expired={expired} retained={retained}"
+        ))?;
         Ok(())
     }
 
@@ -182,6 +206,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn expired_doors_preserve_remote_site_failures_until_access_changes() {
+        let mut districts = Districts::default();
+        let mut sectors = Vec::new();
+        let far = [2000, 0, 0];
+        let near = [832, 0, 0];
+        let route = [3000, 0, 0];
+        districts.trials.insert(far, vec![far]);
+        for point in [near, far] {
+            districts.unresolved.insert(point, ([0; 3], "unsafe_site"));
+        }
+        districts
+            .unresolved
+            .insert(route, ([0; 3], "unsafe_approach"));
+        let mut cause = AreaRefresh::Idle;
+        cause.request(Some(vec![([-4000; 3], [-4000; 3])]));
+        cause.request(Some(vec![([0; 3], [0; 3])]));
+        districts
+            .reopen(&mut sectors, &cause, &mut |_| Ok(()))
+            .unwrap();
+        assert_eq!(sectors, [near, route]);
+        assert_eq!(districts.unresolved.len(), 1);
+        assert!(districts.tried(far).is_some());
+        cause.request(None);
+        cause.request(Some(vec![([0; 3], [0; 3])]));
+        districts
+            .reopen(&mut sectors, &cause, &mut |_| Ok(()))
+            .unwrap();
+        assert_eq!(sectors, [near, route, far]);
+        assert!(districts.tried(far).is_none());
+    }
+
+    #[test]
     fn new_origin_reopens_a_failed_approach_once_without_credit() {
         let mut districts = Districts::default();
         let mut sectors = vec![];
@@ -281,7 +337,7 @@ mod tests {
         assert_eq!(survey.districts.report(&mut record).unwrap(), 1);
         survey
             .districts
-            .reopen(&mut survey.sectors, &mut record)
+            .reopen(&mut survey.sectors, &AreaRefresh::Full, &mut record)
             .unwrap();
         assert_eq!(survey.sectors.pop(), Some(primary));
         assert!(survey.districts.tried(primary).is_none());

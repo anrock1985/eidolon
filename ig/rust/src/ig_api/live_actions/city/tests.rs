@@ -317,6 +317,27 @@ fn prefers_a_comparable_open_goal_without_losing_the_deferred_visit() {
 }
 
 #[test]
+fn gludin_084_after_exit_accepts_a_detour_but_recognizes_the_reverse_leg() {
+    let trap = [-84808, 151976, -3129];
+    let here = [-84749, 152373, -3129];
+    let first = [-84792, 152312, -3112];
+    let npc = [-84816, 151056, -3127];
+    assert!(Motion::returns_to_trap(trap, here, first, npc));
+    assert!(!Motion::returns_to_trap(
+        trap,
+        here,
+        [-84600, 152373, -3129],
+        npc
+    ));
+    assert!(!Motion::returns_to_trap(
+        trap,
+        here,
+        first,
+        [-84749, 152700, -3129]
+    ));
+}
+
+#[test]
 fn planning_rechecks_on_motion_door_or_actor_change_and_keeps_real_paths() {
     let mut state = planning::Planning::default();
     let mut world = scene();
@@ -328,6 +349,8 @@ fn planning_rechecks_on_motion_door_or_actor_change_and_keeps_real_paths() {
         assert!(state.allow_search(primary, false, false));
         state.reject([1480 + i * 96, 1000, 0]);
     }
+    world.actors.reverse();
+    assert!(!state.obstacles_changed(&world));
     state.observe(from, &world, now);
     assert!(!state.allow_search(primary, false, false));
     assert!(state.allow_search(primary, true, false));
@@ -339,6 +362,7 @@ fn planning_rechecks_on_motion_door_or_actor_change_and_keeps_real_paths() {
     state.observe(from, &world, now);
     assert!(state.allow_search(primary, false, false));
     world.actors.push(actor(999, 2, 900));
+    assert!(state.obstacles_changed(&world));
     state.observe(from, &world, now);
     assert!(state.allow_search(primary, false, false));
     state.observe([1400, 1000, 0], &world, now);
@@ -433,6 +457,84 @@ fn asymmetric_clearance_applies_only_until_the_street_opens() {
             .find_map(|field| field.strip_prefix("distance="))
             .and_then(|value| value.parse::<u32>().ok())
             .is_some_and(|distance| (208..=272).contains(&distance))));
+}
+
+#[test]
+#[ignore = "Нужна геодата Gludin"]
+fn gludin_085_compare_district_approaches() {
+    // Пересечение пропусков в четырёх частичных обходах 0.2.85. Оцениваем выбор
+    // площадки, без присвоения посещения по одной лишь геометрии.
+    let districts = [
+        [-78296, 149256, -2472],
+        [-78808, 148584, -2304],
+        [-79048, 148168, -1864],
+        [-79384, 147864, -1592],
+        [-79384, 148504, -2384],
+        [-79464, 154184, -3168],
+        [-80024, 148504, -2168],
+        [-80072, 147768, -1424],
+        [-80088, 147384, -1080],
+        [-80664, 148504, -2200],
+        [-80680, 147256, -656],
+        [-80680, 147896, -1488],
+        [-81192, 147272, -600],
+        [-81288, 147880, -1664],
+        [-81912, 147224, -1048],
+        [-81928, 147928, -2128],
+        [-82584, 147224, -1640],
+        [-83224, 147224, -2024],
+        [-83784, 147320, -2376],
+        [-83864, 152376, -3112],
+        [-80120, 154632, -3168],
+        [-83752, 154696, -3168],
+        [-84408, 154216, -3168],
+        [-84504, 152376, -3112],
+        [-84824, 153960, -3168],
+        [-84904, 148120, -3224],
+    ];
+    let mut nav = Navigator::new(std::env::var("EIDOLON_GEODATA_SAMPLE").unwrap());
+    let from = [-84632, 150840, -3120];
+    let sectors = nav.city_sectors(from, GLUDIN).unwrap();
+    let mut baseline = Vec::new();
+    for pass in 0..2 {
+        let mut times = Vec::new();
+        let mut results = Vec::new();
+        let mut alternatives = 0;
+        let mut candidate_us = 0;
+        for primary in districts {
+            let started = Instant::now();
+            nav.begin_sector(primary);
+            let mut candidates = vec![primary];
+            candidates.extend(
+                nav.sector_candidates(from, primary, &[primary], 5, true)
+                    .unwrap(),
+            );
+            candidate_us += started.elapsed().as_micros();
+            alternatives += candidates.len() - 1;
+            let choice = nav
+                .rated_sector(from, primary, &candidates, &sectors, true, &mut |_| Ok(()))
+                .unwrap();
+            times.push(started.elapsed().as_micros());
+            if let Some((point, _)) = choice.selected {
+                assert!(candidates.contains(&point) && GLUDIN.contains(point));
+            }
+            results.push((choice.selected, choice.reason.to_owned()));
+        }
+        times.sort_unstable();
+        let selected = results.iter().filter(|r| r.0.is_some()).count();
+        let percentile = |p: usize| times[(times.len() * p).div_ceil(100) - 1];
+        println!("pass={pass} alternatives={alternatives} selected={selected} candidate_us={candidate_us} p50_us={} p95_us={} max_us={}",percentile(50),percentile(95),percentile(100));
+        if pass == 0 {
+            for (district, result) in districts.iter().zip(&results) {
+                println!("{district:?} {result:?}");
+            }
+        }
+        if pass == 0 {
+            baseline = results;
+        } else {
+            assert_eq!(results, baseline);
+        }
+    }
 }
 
 #[test]

@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
+mod arrival;
 pub(super) mod city;
 mod door_sync;
 mod interaction;
@@ -847,7 +848,7 @@ impl MovementObservation {
         // На обратном пути опора уже известна. Окончательный допуск дополнительно
         // проверяет проходимость остатка до неё по текущей геодате.
         let close_to_mark = self.returning
-            && distance_squared(position, waypoint) <= 16 * 16
+            && trail::xy(position, waypoint) <= 16 * 16
             && position[2].abs_diff(waypoint[2]) <= 8
             && position[2].abs_diff(end[2]) <= 40;
         if tick <= sent
@@ -986,6 +987,8 @@ impl Transfer {
 
 #[derive(Default)]
 struct Steering {
+    calibration: arrival::Calibration,
+    arrival_stats: arrival::ArrivalStats,
     returning: bool,
     manual: manual::ManualOverride,
     teleport: Option<Transfer>,
@@ -1018,6 +1021,7 @@ impl Steering {
         &mut self,
         record: &mut impl FnMut(&str) -> Result<(), String>,
     ) -> Result<(), String> {
+        self.arrival_stats.log(record)?;
         record(&self.trail.stats())?;
         let mut line = format!(
             "event=ig_action_latency world_resyncs={}",
@@ -1076,6 +1080,7 @@ struct ActionRun {
     route_position: Option<Position>,
     snapshot_position: Position,
     client_tick: Option<u64>,
+    client_report_at: Option<Instant>,
     interaction_target: Option<u32>,
     city: Option<city::Survey>,
     navigator: Option<Navigator>,
@@ -1133,6 +1138,7 @@ impl ActionRun {
             route_position: None,
             snapshot_position: initial.own.position,
             client_tick: None,
+            client_report_at: None,
             interaction_target: None,
             city: None,
             navigator,
@@ -2134,7 +2140,9 @@ impl ActionRun {
         self.oldest_revision = self.oldest_revision.max(revision);
         self.route_position = None;
         self.snapshot_position = point;
+        self.steering.calibration = arrival::Calibration::default();
         self.client_tick = None;
+        self.client_report_at = None;
         self.interaction_target = None;
         self.deadline = Instant::now() + ACTION_TIMEOUT;
         self.steering.trail.disconnect();
@@ -2366,6 +2374,9 @@ impl ActionRun {
                     _ => return Ok(()),
                 };
                 self.steering.trail.sample(tick, position);
+                if self.client_tick < Some(tick) {
+                    self.client_report_at = Some(Instant::now());
+                }
                 self.client_tick = Some(tick);
                 self.route_position = Some(position);
                 return Ok(());

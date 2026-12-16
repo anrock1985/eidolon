@@ -1,4 +1,5 @@
 //! Выполнение отрезка и восстановление движения по наблюдениям текущей сессии.
+use super::arrival::Arrival;
 use super::{
     city, current_target, leg_timeout, ActionRun, ActorSummary, CorrectionHistory, Evidence,
     LegOutcome, LegSample, LocalMotion, MovementObservation, Progress, ReplanReason, RouteLeg,
@@ -11,6 +12,8 @@ use crate::world::{distance_squared, Position};
 use std::io::{Read, Write};
 use std::thread;
 use std::time::{Duration, Instant};
+
+const FLOOR_PROBE_RADIUS: u32 = 16;
 
 pub(super) enum Maneuver {
     ClientExit,
@@ -239,7 +242,13 @@ impl ActionRun {
         ))?;
         let nav = self.navigator.as_mut().unwrap();
         nav.record_probe(origin, back, false);
-        let actual = self.walk_back(stream, origin, back, 16, record)?;
+        let actual = match self.walk_back(stream, origin, back, FLOOR_PROBE_RADIUS, record) {
+            Err(error) if error == TRAPPED => {
+                record(&format!("event=geo_recovery_rejected position={:?} destination={back:?} reason=unconfirmed_floor_or_path next=recover", self.route_position))?;
+                return Err(error);
+            }
+            result => result?,
+        };
         let nav = self.navigator.as_mut().unwrap();
         if !nav.has_start_layer(actual)? || actual[2].abs_diff(origin[2]) > 48 {
             record(&format!("event=geo_recovery_partial position={actual:?}"))?;
@@ -454,11 +463,14 @@ impl ActionRun {
                 }
             }
         }
-        let reserve = if check_height {
-            0
-        } else {
-            self.steering.reserve(&planned)
-        };
+        let mut arrival = Arrival::plan(
+            self.navigator.as_mut(),
+            planned,
+            &self.steering.calibration,
+            corrections.is_none() && target.id == 0 && planned.next.is_none(),
+            check_height || crossing.is_some() || self.steering.returning,
+        )?;
+        let reserve = arrival.reserve(self.steering.reserve(&planned));
         if let (Some(nav), Some(next)) = (&mut self.navigator, planned.next) {
             let actor = (target.id != 0).then_some(target.position);
             if let Some(end) =
@@ -484,14 +496,28 @@ impl ActionRun {
         }
         // Подтверждение отправки, коррекция и тайм-аут относятся к реальному
         // назначению команды. Начало окна поворота остаётся привязано к плану.
+        let requested = movement.waypoint;
+        if let Some(nav) = self.navigator.as_mut() {
+            arrival.normalize(
+                nav,
+                &mut movement,
+                self.steering.calibration.ready(),
+                (target.id != 0).then_some(target.position),
+            )?;
+        }
         let leg = &movement;
         let probing = check_height && planned.waypoint != leg.waypoint;
-        let extension = if probing {
+        let extension = if probing || requested == planned.waypoint {
             0
         } else {
             (distance_squared(planned.waypoint, leg.waypoint) as f64).sqrt() as u32
         };
         let command = self.next_seq;
+        record(&format!(
+            "event=route_arrival_plan command={command} mode={:?} clearance={} margin={} calibrated={} pivot={:?} requested={requested:?} predicted={:?} sent={:?}",
+            arrival.precision, arrival.clearance, arrival.margin, self.steering.calibration.ready(),
+            planned.waypoint, arrival.predicted, leg.waypoint
+        ))?;
         let issued = Instant::now();
         let mut evidence = self.start_leg(stream, leg, target.id, record)?;
         let ack_ms = issued.elapsed().as_millis();
@@ -559,6 +585,18 @@ impl ActionRun {
                     .server_observations
                     .push(issued.elapsed().as_micros() as u64);
                 record(&format!("event=route_server_observed command={command} since_command_ms={elapsed_ms} query_ms={query_ms} destination={:?}", observation.destination))?;
+                if let (Some(server), Some(client), None) = (
+                    observation.destination,
+                    observation.client,
+                    observation.actual,
+                ) {
+                    if client.observed_tick.is_some()
+                        && client.destination == leg.waypoint
+                        && !reset_speed
+                    {
+                        self.steering.calibration.observe(leg.waypoint, server);
+                    }
+                }
                 destination_seen = true;
             }
 
@@ -676,7 +714,8 @@ impl ActionRun {
                     reset_speed = false;
                 }
                 self.steering.observe(progress.speed(), interval, ack_ms);
-                let turn_limit = progress.observed_turn_distance(&planned, interval, ack_ms);
+                let turn_limit =
+                    arrival.turn_limit(progress.observed_turn_distance(&planned, interval, ack_ms));
                 let remaining = (distance_squared(position, planned.waypoint) as f64).sqrt();
                 self.update_actors(&snapshot, target.id);
                 if self.steering.trail.returning
@@ -735,12 +774,29 @@ impl ActionRun {
                         observation.client.and_then(|client| client.progress_anchor)
                     ))?;
                 }
-                let near_endpoint = self.city.is_some()
-                    && crossing.is_none()
-                    && !probing
-                    && !lost
-                    && actor.position == target.position
-                    && observation.near_endpoint();
+                let unambiguous = !lost && !discontinuous && actor.position == target.position;
+                let regional_turn = match self.navigator.as_mut() {
+                    Some(nav) if unambiguous && self.city.is_some() && leg.next.is_some() => {
+                        arrival.allows_turn(nav, leg, &observation)?
+                    }
+                    _ => false,
+                };
+                let can_check_endpoint =
+                    self.city.is_some() && crossing.is_none() && !probing && unambiguous;
+                let mut near_endpoint = can_check_endpoint && observation.near_endpoint();
+                if can_check_endpoint
+                    && !near_endpoint
+                    && actor.id == 0
+                    && radius == FLOOR_PROBE_RADIUS
+                    && source == CLIENT_REPORT
+                {
+                    if let Some(nav) = self.navigator.as_mut() {
+                        near_endpoint = Arrival::floor_endpoint(nav, leg, &observation)?;
+                        if near_endpoint {
+                            record(&format!("event=geo_recovery_endpoint position={position:?} server={:?} waypoint={:?} action=check_path", observation.destination, leg.waypoint))?;
+                        }
+                    }
+                }
                 let report = LegSample {
                     position,
                     source,
@@ -810,6 +866,12 @@ impl ActionRun {
                         }
                     }
                     let result = self.evaluate_position(leg, target, actor, radius, report)?;
+                    // Область дополняет обычное окно поворота. Приоритет остаётся
+                    // у прибытия и отказов, включая смену слоя и потерю цели.
+                    let result = match result {
+                        None if regional_turn => Some(LegOutcome::Turn(position)),
+                        other => other,
+                    };
                     let slope_mismatch = radius == crate::navigation::SECTOR_RADIUS
                         && target.id == 0
                         && corrections.is_some()
@@ -888,15 +950,41 @@ impl ActionRun {
                     tracking_logged = true;
                 }
                 if let Some(outcome) = outcome {
+                    let action = match &outcome {
+                        LegOutcome::Arrived(..) => "arrived",
+                        LegOutcome::Turn(_) => "turn",
+                        LegOutcome::Replan { reason, .. } => reason.label(),
+                        LegOutcome::ReturnFromPassage { .. } => "return",
+                    };
+                    self.steering.arrival_stats.observe(
+                        arrival.precision,
+                        leg.origin,
+                        observation,
+                        Some(position),
+                        if matches!(outcome, LegOutcome::Replan { .. }) {
+                            "replan"
+                        } else {
+                            action
+                        },
+                    );
+                    if let Some(server) = observation.destination {
+                        let (along, across) = Arrival::offsets(leg.origin, server, position);
+                        if unambiguous
+                            && (near_endpoint || regional_turn)
+                            && observation.actual.is_none()
+                            && corrections.is_some()
+                            && matches!(outcome, LegOutcome::Turn(_) | LegOutcome::Arrived(..))
+                        {
+                            self.steering.calibration.record_residual(position, server);
+                        }
+                        record(&format!(
+                            "event=route_arrival_result command={command} mode={:?} server={server:?} actual={position:?} server_correction={:?} residual_xy={:.2} residual_z={} regional_turn={regional_turn} speed={:.1} interval_ms={} along={along:.2} across={across:.2} decision={action}",
+                            arrival.precision, observation.actual, (super::trail::xy(position, server) as f64).sqrt(), position[2].abs_diff(server[2]),progress.speed(),interval.as_millis()
+                        ))?;
+                    }
                     if near_endpoint
                         && (remaining > f64::from(LEG_TOLERANCE) || radius == RECOVERY_RADIUS)
                     {
-                        let action = match &outcome {
-                            LegOutcome::Arrived(..) => "arrived",
-                            LegOutcome::Turn(_) => "turn",
-                            LegOutcome::Replan { reason, .. } => reason.label(),
-                            LegOutcome::ReturnFromPassage { .. } => "return",
-                        };
                         record(&format!(
                             "event=route_near_endpoint command={command} position={position:?} destination={:?} waypoint={:?} pivot={:?} remaining={remaining:.1} action={action}",
                             observation.destination, leg.waypoint, planned.waypoint
@@ -959,6 +1047,13 @@ impl ActionRun {
                 } else if end.ready(now) {
                     let reason = end.reason(leg);
                     let position = end.report.1;
+                    self.steering.arrival_stats.observe(
+                        arrival.precision,
+                        leg.origin,
+                        observation,
+                        Some(position),
+                        "replan",
+                    );
                     self.steering.trail.settled += 1;
                     record(&format!(
                         "event=route_endpoint_replan command={command} position={position:?} end={:?} waypoint={:?} reason={} wait_ms={}",
@@ -997,6 +1092,13 @@ impl ActionRun {
                     }
                     record(&format!("event=route_observation_lost command={command}"))?;
                 }
+                self.steering.arrival_stats.observe(
+                    arrival.precision,
+                    leg.origin,
+                    observation,
+                    progress.last_report,
+                    "timeout",
+                );
                 record(&format!("event=route_leg_timeout command={command} origin={:?} waypoint={:?} last_report={:?} tick={:?} crossing={} elapsed_ms={}",
                     leg.origin, leg.waypoint, progress.last_report, self.client_tick, crossing.is_some(), elapsed.as_millis()))?;
                 if crossing.is_some() {
@@ -1173,7 +1275,20 @@ impl ActionRun {
         let remaining = distance_squared(position, leg.waypoint);
         let near_waypoint = remaining <= LEG_TOLERANCE_SQUARED;
         let maneuver = actor.id == 0 && radius == RECOVERY_RADIUS && leg.next.is_none();
-        let reached = if actor.id != 0 && self.dialog_only() {
+        let floor_probe = actor.id == 0 && radius == FLOOR_PROBE_RADIUS && leg.next.is_none();
+        let reached = if floor_probe && near_endpoint && source == CLIENT_REPORT {
+            // Отчёт уже достиг скорректированного конца. Ждать новых пакетов
+            // у порога бессмысленно, если до исходной точки нет прохода.
+            let nav = self.navigator.as_mut().unwrap();
+            if super::trail::xy(position, leg.waypoint) > u128::from(radius).pow(2)
+                || position[2].abs_diff(leg.waypoint[2]) > 16
+                || !nav.has_start_layer(position)?
+                || !nav.can_walk(position, leg.waypoint)?
+            {
+                return Err(TRAPPED.into());
+            }
+            true
+        } else if actor.id != 0 && self.dialog_only() {
             actor.kind == 2
                 && !actor.attackable
                 && leg.next.is_none()

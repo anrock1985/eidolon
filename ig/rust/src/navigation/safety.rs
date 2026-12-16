@@ -377,11 +377,19 @@ impl Navigator {
         let mut sides = SideCache::new();
         let mut reason = "unsafe_site";
         let started = Instant::now();
+        let mut site_us = 0;
+        let mut path_us = 0;
+        let mut profile_us = 0;
+        let mut checked = 0;
         for &p in choices {
             if best.is_some() && started.elapsed() >= std::time::Duration::from_millis(500) {
                 break;
             }
-            let Some(site) = self.site(p)? else {
+            checked += 1;
+            let timer = Instant::now();
+            let site = self.site(p)?;
+            site_us += timer.elapsed().as_micros();
+            let Some(site) = site else {
                 log(&format!(
                     "event=city_sector_rejected point={p:?} reason=site"
                 ))?;
@@ -390,10 +398,14 @@ impl Navigator {
             // Ограниченная разведка может не найти дальнюю дорогу. Такую
             // точку оставляем для полной проверки с учётом проходов.
             reason = "unsafe_approach";
+            let timer = Instant::now();
             let path = self.bounded_path(from, p, super::super::SECTOR_RADIUS)?;
+            path_us += timer.elapsed().as_micros();
             let direct = (distance_squared(from, p) as f64).sqrt().max(1.);
             let (width, efficiency, terrain) = if let Some(path) = path.as_ref() {
+                let timer = Instant::now();
                 let profile = self.measure_path(from, path, &mut sides)?;
+                profile_us += timer.elapsed().as_micros();
                 if !profile.safe(retry)
                     || (!retry && Self::sector_cost(from, p, path) > (direct * 1.65).max(1024.))
                 {
@@ -430,6 +442,7 @@ impl Navigator {
                 best = Some((path.is_some(), score, p));
             }
         }
+        log(&format!("event=city_sector_cost primary={primary:?} checked={checked} site_us={site_us} path_us={path_us} profile_us={profile_us}"))?;
         Ok(SectorChoice {
             selected: best.map(|(known, _, p)| (p, known)),
             reason,

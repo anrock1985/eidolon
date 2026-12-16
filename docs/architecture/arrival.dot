@@ -1,0 +1,26 @@
+digraph arrival {
+    graph [bgcolor="#ffffff", pad=0.25, nodesep=0.35, ranksep=0.38, rankdir=TB]
+    node [shape=box, style="rounded,filled", fontname="Arial", fontsize=13, margin="0.18,0.12", color="#90aec3", fillcolor="#eff6ff", fontcolor="#15324a"]
+    edge [fontname="Arial", fontsize=11, color="#54758b", fontcolor="#334e63", arrowsize=0.7]
+    route [label="Опорная точка и следующий отрезок"]
+    map [label="Свободные соседние клетки\nи перепад высоты"]
+    stats [label="Наблюдения этой сессии\nпо предыдущим командам"]
+    plan [label="Выбор точности и проверка центра клетки"]
+    sent [label="Команда движения"]
+    end [label="Назначение сервера"]
+    actual [label="Свежая позиция клиента"]
+    decision [label="Доступен ли следующий отрезок\nиз фактической позиции?", fillcolor="#fff3d6",color="#c6973a"]
+    turn [label="Поворот из позиции отчёта", fillcolor="#dcf5ed",color="#319376"]
+    wait [label="Дождаться уточнения или пересчитать путь",fillcolor="#fff0eb",color="#c88969"]
+    route -> map
+    {rank=same; map; stats}
+    map -> plan
+    stats -> plan
+    plan -> sent
+    sent -> end
+    sent -> actual
+    end -> decision
+    actual -> decision
+    decision -> turn [label=" да"]
+    decision -> wait [label=" нет или данных мало"]
+}

@@ -70,11 +70,13 @@ mod tests {
         assert!(doors.apply([], &mut record).unwrap());
         assert_eq!(doors.closed(a, b), None);
         assert_eq!(doors.reopened, None);
-        assert!(doors.expired);
+        assert!(doors.should_recheck(id));
+        assert!(!doors.should_recheck(id + 1));
         doors.apply([(id, State::Closed)], &mut record).unwrap();
         doors.apply([(id, State::Unknown)], &mut record).unwrap();
         doors.apply([(id, State::Open)], &mut record).unwrap();
         assert_eq!(doors.reopened, Some(id));
+        assert!(doors.should_recheck(id + 1));
         assert_eq!(doors.closed(a, b), None);
         assert!(doors.held.is_empty());
         drop((file, doors));
@@ -393,7 +395,7 @@ pub(crate) struct Doors {
     closed: usize,
     reopened: Option<u32>,
     held: HashMap<u32, Instant>,
-    expired: bool,
+    expired: Vec<u32>,
     feed: Option<Feed>,
     blocked: Cell<Option<u32>>,
 }
@@ -412,7 +414,22 @@ impl Doors {
 
     // Ноль сохраняет обозначение истёкшего состояния в журнале обхода.
     pub(crate) fn access_recheck(&self) -> Option<u32> {
-        self.reopened.or_else(|| self.expired.then_some(0))
+        self.reopened
+            .or_else(|| (!self.expired.is_empty()).then_some(0))
+    }
+
+    pub(crate) fn should_recheck(&self, blocker: u32) -> bool {
+        // Явное открытие допускает альтернативный вход. Потеря наблюдения
+        // снимает только запрет, связанный с конкретной дверью.
+        self.reopened.is_some() || self.expired.contains(&blocker)
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn expired_bounds(&self) -> Option<Vec<(Position, Position)>> {
+        self.expired
+            .iter()
+            .map(|id| self.objects.get(id).map(|door| (door.low, door.high)))
+            .collect()
     }
 
     pub(crate) fn center(&self, id: u32) -> Option<Position> {
@@ -501,7 +518,7 @@ impl Doors {
     ) -> Result<bool> {
         let mut changed = false;
         self.reopened = None;
-        self.expired = false;
+        self.expired.clear();
         for (id, state) in updates {
             let Some(door) = self.objects.get_mut(&id) else {
                 record(&format!("event=door_geometry_missing door_id={id}"))?;
@@ -547,7 +564,7 @@ impl Doors {
         for (&id, &at) in &self.held {
             if now.duration_since(at) >= CLOSED_MEMORY {
                 record(&format!("event=door_closure_expired door_id={id}"))?;
-                self.expired = true;
+                self.expired.push(id);
                 self.closed -= 1;
                 changed = true;
             }

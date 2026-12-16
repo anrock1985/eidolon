@@ -50,6 +50,7 @@ impl Navigator {
         self.difficult_areas.expire();
         self.repeated_failures.clear();
         self.sector_backups.clear();
+        self.sector_nodes.clear();
         self.returnable = None;
         // Сначала обходим входящие рёбра. Направления NSWE и пределы
         // перепада высот асимметричны: спуск может не иметь обратного пути.
@@ -149,6 +150,13 @@ impl Navigator {
                 continue;
             }
             let point = world_position(node);
+            // Индексируем также нижние этажи. Для запасной площадки
+            // уровень выбирается относительно района, а не места старта.
+            let key = [
+                (point[0] - min_x).div_euclid(SIDE),
+                (point[1] - min_y).div_euclid(SIDE),
+            ];
+            self.sector_nodes.entry(key).or_default().push(node);
             // Не ставим обзорную точку под доступным полом стартового уровня.
             // Это ограничение выбора района, по другим этажам всё ещё можно идти к NPC.
             if node.z < origin.z - 80 && street.contains(&(node.geo_x, node.geo_y)) {
@@ -265,16 +273,21 @@ impl Navigator {
         let Some(bounds) = self.bounds else {
             return Ok(Vec::new());
         };
-        let center = |axis: usize| {
-            let min = bounds.center[axis] - bounds.radius as i32;
-            min + (primary[axis] - min).div_euclid(SIDE) * SIDE + SIDE / 2
-        };
+        let min = bounds.center.map(|c| c - bounds.radius as i32);
+        let key = [0, 1].map(|axis| (primary[axis] - min[axis]).div_euclid(SIDE));
+        let center = |axis: usize| min[axis] + key[axis] * SIDE + SIDE / 2;
         let middle = [center(0), center(1), primary[2]];
         let mut candidates = Vec::new();
         let Some(area) = &self.returnable else {
             return Ok(Vec::new());
         };
-        for (&node, &gap) in area {
+        let Some(nodes) = self.sector_nodes.get(&key) else {
+            return Ok(Vec::new());
+        };
+        for &node in nodes {
+            let Some(&gap) = area.get(&node) else {
+                continue;
+            };
             let point = world_position(node);
             if gap == RETURN_ONLY
                 || point[2].abs_diff(primary[2]) > 80

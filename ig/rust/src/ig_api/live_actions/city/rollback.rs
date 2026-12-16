@@ -11,6 +11,7 @@ const POSITION_POLLS: usize = 8;
 pub(super) struct Rollback {
     pub(super) pending: Option<ReturnGoal>,
     exits: Vec<Position>,
+    pub(super) recent_exit: Option<Position>,
     goals: HashMap<(u32, Position), GoalHistory>,
     pub(super) defer_actor_once: Option<u32>,
 }
@@ -23,10 +24,12 @@ struct GoalHistory {
 
 impl Rollback {
     pub(super) fn require_exit(&mut self, goal: ReturnGoal) {
+        self.recent_exit = None;
         self.pending = Some(goal);
     }
 
     pub(super) fn clear_pending(&mut self) {
+        self.recent_exit = None;
         self.pending = None;
         self.exits.clear();
     }
@@ -64,11 +67,12 @@ fn refresh(
     run: &mut ActionRun,
     stream: &mut (impl Read + Write),
     wait_for_report: bool,
+    polls: usize,
     record: &mut impl FnMut(&str) -> Result<(), String>,
 ) -> Result<Option<Position>, String> {
     let before = run.client_tick;
     let origin = run.route_position;
-    for poll in 1..=POSITION_POLLS {
+    for poll in 1..=polls {
         let world = run.snapshot(stream, &mut Evidence::Idle)?;
         if !wait_for_report || run.client_tick > before {
             let here = run.route_position.unwrap_or(world.own.position);
@@ -82,7 +86,7 @@ fn refresh(
                 run.steering.trail.disconnect();
                 record("event=city_rollback_history_reset reason=position_gap")?;
             }
-            if wait_for_report {
+            if wait_for_report && polls > 1 {
                 record(&format!(
                     "event=city_position_restored polls={poll} tick={:?} position={actual:?}",
                     run.client_tick
@@ -90,7 +94,7 @@ fn refresh(
             }
             return Ok(Some(actual));
         }
-        if poll < POSITION_POLLS {
+        if poll < polls {
             thread::sleep(POLL_INTERVAL);
         }
     }
@@ -103,18 +107,58 @@ fn await_position(
     stream: &mut (impl Read + Write),
     record: &mut impl FnMut(&str) -> Result<(), String>,
 ) -> Result<Position, String> {
-    record("event=city_position_wait reason=no_fresh_position")?;
+    wait_for_position(run, stream, record, Instant::now)
+}
+
+// В серии наблюдались паузы до нескольких секунд. Оставляем запас
+// для запоздалого отчёта, но не ждём до конца часового обхода.
+const POSITION_WAIT: Duration = Duration::from_secs(10);
+
+fn wait_for_position(
+    run: &mut ActionRun,
+    stream: &mut (impl Read + Write),
+    record: &mut impl FnMut(&str) -> Result<(), String>,
+    mut now: impl FnMut() -> Instant,
+) -> Result<Position, String> {
+    let started = now();
+    let deadline = started + POSITION_WAIT;
+    run.deadline = deadline;
+    record(&format!(
+        "event=city_position_wait reason=no_fresh_position budget_ms={} tick={:?} position={:?}",
+        POSITION_WAIT.as_millis(),
+        run.client_tick,
+        run.route_position
+    ))?;
     println!("Ожидаю свежую позицию клиента. Движение приостановлено.");
-    loop {
-        run.deadline = Instant::now() + NAVIGATION_TIMEOUT;
-        if let Some(position) = refresh(run, stream, true, record)? {
+    while now() < deadline {
+        let result = refresh(run, stream, true, 1, record);
+        let received = now();
+        let position = match result {
+            Err(error) if error == TIMEOUT && received >= deadline => break,
+            other => other?,
+        };
+        if received >= deadline {
+            break;
+        }
+        if let Some(position) = position {
+            run.deadline = received + NAVIGATION_TIMEOUT;
             record(&format!(
-                "event=city_position_resumed position={position:?}"
+                "event=city_position_resumed position={position:?} elapsed_ms={}",
+                received.duration_since(started).as_millis()
             ))?;
             return Ok(position);
         }
-        thread::sleep(POLL_INTERVAL);
+        thread::sleep(POLL_INTERVAL.min(deadline.duration_since(received)));
     }
+    let finished = now();
+    let age = run
+        .client_report_at
+        .map(|time| finished.saturating_duration_since(time).as_millis());
+    record(&format!(
+        "event=city_position_timeout reason=no_fresh_position elapsed_ms={} budget_ms={} tick={:?} position={:?} report_age_ms={age:?} action=end_attempt",
+        finished.duration_since(started).as_millis(), POSITION_WAIT.as_millis(), run.client_tick, run.route_position
+    ))?;
+    Err("ERR-IG-025: истёк срок ожидания свежей позиции клиента".into())
 }
 
 pub(in crate::ig_api::live_actions) fn finish_inline(
@@ -127,7 +171,7 @@ pub(in crate::ig_api::live_actions) fn finish_inline(
     while run.city.as_ref().unwrap().rollback.pending.is_some() {
         leave_trap(run, stream, record)?;
         if run.city.as_ref().unwrap().rollback.pending.is_some() {
-            refresh(run, stream, false, record)?;
+            refresh(run, stream, false, 1, record)?;
         }
     }
     run.route_position.ok_or_else(|| TRAPPED.into())
@@ -148,6 +192,7 @@ pub(super) fn leave_trap(
     let nav = run.navigator.as_mut().unwrap();
     if distance >= goal.minimum_xy() && run.client_tick.is_some() && nav.has_start_layer(here)? {
         state.clear_pending();
+        state.recent_exit = Some(origin);
         record(&format!(
             "event=recovery_completed origin={origin:?} position={here:?} clearance_xy={distance} minimum_xy={}",goal.minimum_xy()
         ))?;
@@ -165,11 +210,31 @@ pub(super) fn leave_trap(
         excluded.push(goal.origin);
     }
     let history = &run.steering.trail;
+    let mut hints = Vec::new();
     let probe = if history.stable_height(here) {
-        nav.client_exit(here, &excluded, &history.hints)?
+        // Сохранённая опора помогает выбрать направление лишь в пределах
+        // одного шага. Проходимость самого шага проверяет client_exit.
+        for &point in &history.hints {
+            if distance_squared(here, point) <= 48 * 48 && nav.traced_step(point, here)? {
+                hints.push(point);
+            }
+        }
+        nav.client_exit(here, &excluded, &hints)?
     } else {
         None
     };
+    let matched = probe.map_or(0, |point| {
+        hints
+            .iter()
+            .filter(|&&p| distance_squared(point, p) <= 16 * 16)
+            .count()
+    });
+    record(&format!(
+        "event=recovery_exit_hints loaded={} rejected={} matched={matched} used={}",
+        history.hints.len(),
+        history.hints.len() - hints.len(),
+        usize::from(matched != 0)
+    ))?;
     let next = if let Some(point) = probe {
         record(&format!(
             "event=recovery_client_exit position={here:?} point={point:?}"
@@ -232,6 +297,11 @@ pub(super) fn leave_trap(
         return record(&format!("event=recovery_stalled origin={here:?} point={point:?} position={actual:?} reason=no_progress"));
     }
     if probe.is_some() && trail::advanced(here, actual, point) {
+        // Короткий подтверждённый шаг расходует попытку, но его недостигнутый
+        // конец не должен запрещать следующий шаг в том же направлении.
+        if let Some(last) = run.city.as_mut().unwrap().rollback.exits.last_mut() {
+            *last = actual;
+        }
         run.navigator
             .as_mut()
             .unwrap()
@@ -256,8 +326,8 @@ pub(super) fn recover(
     let primary = survey.interrupted.unwrap_or(target);
     let message = String::from(error.clone());
     record(&format!(
-        "event=city_attempt_failed stage={stage} id={id} point={:?} primary={:?} position={:?} tick={:?} error={message:?}",
-        target.position, primary.position, run.route_position, run.client_tick
+        "event=city_attempt_failed stage={stage} id={id} point={:?} primary={:?} position={:?} tick={:?} report_age_ms={:?} error={message:?}",
+        target.position, primary.position, run.route_position, run.client_tick, run.client_report_at.map(|time|time.elapsed().as_millis())
     ))?;
     let needs_report = match error {
         NavFailure::Fatal(text) if text == TRAPPED => false,
@@ -297,7 +367,7 @@ pub(super) fn recover(
         }
     }
     run.deadline = Instant::now() + NAVIGATION_TIMEOUT;
-    let here = if let Some(position) = refresh(run, stream, needs_report, record)? {
+    let here = if let Some(position) = refresh(run, stream, needs_report, POSITION_POLLS, record)? {
         position
     } else {
         record(&format!(
@@ -340,7 +410,9 @@ pub(super) fn recover(
                 ))?;
                 if needs_client_report(&reason) || reason == TIMEOUT {
                     run.deadline = Instant::now() + ACTION_TIMEOUT;
-                    let point = if let Some(position) = refresh(run, stream, true, record)? {
+                    let point = if let Some(position) =
+                        refresh(run, stream, true, POSITION_POLLS, record)?
+                    {
                         position
                     } else {
                         record(&format!("event=city_rollback_failed id={id} reason=no_fresh_position polls={POSITION_POLLS}"))?;
@@ -379,6 +451,8 @@ pub(super) fn recover(
         {
             survey.rollback.require_exit(goal);
             record(&format!("event=city_rollback_shortfall position={actual:?} clearance_xy={} minimum_xy={} next=escape",goal.clearance_xy(actual),goal.minimum_xy()))?;
+        } else {
+            survey.rollback.recent_exit = Some(goal.trap);
         }
     }
     if id == 0 {

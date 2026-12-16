@@ -406,6 +406,287 @@ fn interrupted_return_requires_a_new_report_before_resuming_survey() {
 }
 
 #[test]
+#[ignore = "Нужна геодата Gludin"]
+fn gludin_084_replay_threshold_and_trail() {
+    for (command, origin, waypoint, end, tick, reports) in [
+        (
+            1784,
+            [-80803, 150737, -3041],
+            [-80803, 150705, -3032],
+            [-80808, 150712, -3040],
+            418637468,
+            [
+                (418637687, [-80795, 150770, -3035]),
+                (418638140, [-80806, 150718, -3044]),
+            ],
+        ),
+        (
+            1820,
+            [-80803, 150738, -3041],
+            [-80803, 150706, -3032],
+            [-80808, 150712, -3040],
+            428814406,
+            [
+                (428814437, [-80806, 150753, -3035]),
+                (428814968, [-80806, 150717, -3044]),
+            ],
+        ),
+        (
+            5419,
+            [-83441, 148103, -3133],
+            [-83680, 148108, -3148],
+            [-83672, 148104, -3168],
+            422717546,
+            [
+                (422718656, [-83587, 148103, -3135]),
+                (422719062, [-83665, 148103, -3145]),
+            ],
+        ),
+    ] {
+        let mut run = session(TARGET);
+        run.city = Some(Survey::new(GLUDIN, vec![]));
+        let mut nav = Navigator::new(std::env::var("EIDOLON_GEODATA_SAMPLE").unwrap());
+        let actual = reports[1].1;
+        let supported =
+            nav.has_start_layer(actual).unwrap() && nav.can_walk(actual, waypoint).unwrap();
+        run.navigator = Some(nav);
+        run.route_position = Some(origin);
+        run.snapshot_position = origin;
+        let mut replies = Vec::new();
+        // Нумерацию команды приводим к тестовой сессии поколения 1.
+        movement_frames(&mut replies, 6, origin, waypoint, tick, &reports, Some(end));
+        let mut stream = Snapshots(Cursor::new(replies), Vec::new());
+        let mut events = Vec::new();
+        let mut log = |line: &str| {
+            events.push(line.to_owned());
+            Ok(())
+        };
+        let result = if command == 5419 {
+            run.steering.returning = true;
+            run.walk_back(
+                &mut stream,
+                origin,
+                waypoint,
+                super::super::super::RECOVERY_RADIUS,
+                &mut log,
+            )
+        } else {
+            run.probe_floor(&mut stream, origin, waypoint, &mut log)
+        };
+        println!("command={command} supported={supported} result={result:?}");
+        assert!(supported, "{command}");
+        assert_eq!(result, Ok(actual), "{command} {events:?}");
+        assert_eq!(run.route_position, Some(actual));
+        assert_eq!(stream.1.len(), 1);
+    }
+}
+
+#[test]
+#[ignore = "Нужна геодата Gludin"]
+fn gludin_085_floor_probe_after_passing_server_destination() {
+    // №1, команда 1946. После этой позиции новых отчётов не было.
+    let origin = [-80796, 150915, -3035];
+    let waypoint = [-80796, 150947, -3032];
+    let end = [-80792, 150952, -3040];
+    let actual = [-80786, 150956, -3044];
+    let mut run = session(TARGET);
+    run.city = Some(Survey::new(GLUDIN, vec![]));
+    run.navigator = Some(Navigator::new(
+        std::env::var("EIDOLON_GEODATA_SAMPLE").unwrap(),
+    ));
+    run.route_position = Some(origin);
+    run.snapshot_position = origin;
+    run.client_tick = Some(440650593);
+    let mut replies = Vec::new();
+    movement_frames(
+        &mut replies,
+        6,
+        origin,
+        waypoint,
+        440650734,
+        &[(440651062, actual)],
+        Some(end),
+    );
+    let mut stream = Snapshots(Cursor::new(replies), Vec::new());
+    let mut events = Vec::new();
+    let result = run.probe_floor(&mut stream, origin, waypoint, &mut |line| {
+        events.push(line.to_owned());
+        Ok(())
+    });
+    assert_eq!(result, Ok(actual));
+    assert_eq!(run.route_position, Some(actual));
+    assert_eq!(stream.1.len(), 1);
+    assert!(events.iter().any(|e| e.contains("geo_recovery_confirmed")));
+    assert!(!events.iter().any(|e| e.contains("city_position_wait")));
+}
+
+#[test]
+#[ignore = "Нужна геодата Gludin"]
+fn gludin_084_short_exit_does_not_block_the_next_step() {
+    let origin = [-84810, 151950, -3129];
+    let trap = [-84808, 151953, -3129];
+    let point = [-84810, 151982, -3129];
+    let actual = [-84808, 151969, -3129];
+    let mut run = session(TARGET);
+    run.city = Some(Survey::new(GLUDIN, vec![]));
+    let mut nav = Navigator::new(std::env::var("EIDOLON_GEODATA_SAMPLE").unwrap());
+    // Синтетическое препятствие оставляет направление из записи №9.
+    // Сравниваем два старта при одной и той же геометрии.
+    nav.update_actors([[-84842, 151950, -3129]].into_iter());
+    for hints in [&[][..], &[point][..]] {
+        let candidate = nav.client_exit(origin, &[], hints).unwrap().unwrap();
+        assert!(nav.client_exit_valid(origin, candidate).unwrap());
+    }
+    run.navigator = Some(nav);
+    run.route_position = Some(origin);
+    run.snapshot_position = origin;
+    run.steering.trail.sample(80, trap);
+    run.steering.trail.sample(100, origin);
+    run.steering.trail.hints.push(point);
+    let goal = ReturnGoal {
+        trap,
+        origin,
+        steps: 5,
+    };
+    run.city.as_mut().unwrap().rollback.require_exit(goal);
+    let mut replies = Vec::new();
+    movement_frames(
+        &mut replies,
+        6,
+        origin,
+        point,
+        1000,
+        &[(1500, actual)],
+        Some([-84808, 151976, -3128]),
+    );
+    let mut stream = Snapshots(Cursor::new(replies), Vec::new());
+    let mut events = Vec::new();
+    let result = leave_trap(&mut run, &mut stream, &mut |event| {
+        events.push(event.to_owned());
+        Ok(())
+    });
+    assert_eq!(result, Ok(()), "{events:?}");
+    let state = &run.city.as_ref().unwrap().rollback;
+    assert!(state.pending.is_some());
+    assert_eq!(goal.clearance_xy(actual), 16);
+    assert_eq!(state.exits, vec![actual], "{events:?}");
+}
+
+#[test]
+fn calibrated_turn_uses_reported_start_for_the_next_leg() {
+    let mut run = session(TARGET);
+    run.snapshot_position = ORIGIN;
+    let pivot = [805, 598, 0];
+    let center = [808, 600, 0];
+    let actual = [803, 606, 0];
+    let next = [744, 904, 0];
+    for _ in 0..4 {
+        run.steering.calibration.observe(pivot, center);
+    }
+    let leg = RouteLeg {
+        origin: ORIGIN,
+        waypoint: pivot,
+        next: Some(next),
+        source: WalkMode::Route,
+    };
+    let mut replies = Vec::new();
+    movement_frames(
+        &mut replies,
+        6,
+        ORIGIN,
+        center,
+        1000,
+        &[(2400, actual)],
+        Some(center),
+    );
+    let mut stream = Snapshots(Cursor::new(replies), Vec::new());
+    let mut events = Vec::new();
+    let result = run.walk_leg(
+        &mut stream,
+        &leg,
+        ActorSummary {
+            id: 0,
+            kind: 0,
+            position: next,
+            ..TARGET
+        },
+        SECTOR_RADIUS,
+        Some(&mut CorrectionHistory::default()),
+        &mut |line| {
+            events.push(line.to_owned());
+            Ok(())
+        },
+    );
+    assert!(
+        matches!(result, Ok(LegOutcome::Turn(point)) if point == actual),
+        "{events:?}"
+    );
+    assert_eq!(run.route_position, Some(actual));
+    assert_eq!(stream.1.len(), 1);
+    assert!(events
+        .iter()
+        .any(|e| e.contains("route_leg_requested") && e.contains("waypoint=[808, 600, 0]")));
+    assert!(events.iter().any(|e| e.contains("regional_turn=true")));
+}
+
+#[test]
+fn gludin_084_manual_control_interrupts_wait_before_polling() {
+    let mut run = session(TARGET);
+    run.steering
+        .manual
+        .observe(101, ORIGIN, TARGET.position, Instant::now());
+    let mut stream = Snapshots(Cursor::new(Vec::new()), Vec::new());
+    let error = await_position(&mut run, &mut stream, &mut |_| Ok(())).unwrap_err();
+    assert_eq!(error, super::super::super::manual::PAUSED);
+    assert!(stream.1.is_empty());
+}
+
+#[test]
+fn gludin_084_position_wait_rejects_another_generation() {
+    let mut run = session(TARGET);
+    run.generation = 2;
+    let mut replies = Vec::new();
+    client_report(&mut replies, 101, ORIGIN);
+    snapshot(&mut replies, 6, ORIGIN);
+    let mut stream = Snapshots(Cursor::new(replies), Vec::new());
+    let error = await_position(&mut run, &mut stream, &mut |_| Ok(())).unwrap_err();
+    assert!(error.starts_with("ERR-IG-022"));
+    assert_eq!(run.client_tick, Some(100));
+    assert!(stream.1.is_empty());
+}
+
+#[test]
+fn gludin_084_only_resumes_before_the_fixed_deadline() {
+    for delay in [1830, 9999, 10000, 10001] {
+        let mut run = session(TARGET);
+        let mut replies = Vec::new();
+        client_report(&mut replies, 101, ORIGIN);
+        snapshot(&mut replies, 6, ORIGIN);
+        let mut stream = Snapshots(Cursor::new(replies), Vec::new());
+        let start = Instant::now();
+        let mut times = [start, start].into_iter();
+        let mut events = Vec::new();
+        let result = wait_for_position(
+            &mut run,
+            &mut stream,
+            &mut |event| {
+                events.push(event.to_owned());
+                Ok(())
+            },
+            || times.next().unwrap_or(start + Duration::from_millis(delay)),
+        );
+        if delay < 10000 {
+            assert_eq!(result, Ok(ORIGIN));
+            assert!(events.last().unwrap().contains("city_position_resumed"));
+        } else {
+            assert!(result.unwrap_err().starts_with("ERR-IG-025"));
+            assert!(events.last().unwrap().contains("city_position_timeout"));
+        }
+        assert!(stream.1.is_empty());
+    }
+}
+
+#[test]
 fn stale_world_does_not_authorize_a_blind_retreat() {
     let mut run = session(TARGET);
     let mut replies = Vec::new();

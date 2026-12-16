@@ -110,6 +110,34 @@ impl TargetBudget {
     }
 }
 
+#[derive(Default)]
+enum AreaRefresh {
+    #[default]
+    Idle,
+    Expired(Vec<(Position, Position)>),
+    Full,
+}
+
+impl AreaRefresh {
+    fn request(&mut self, expired: Option<Vec<(Position, Position)>>) {
+        let Some(bounds) = expired.filter(|v| !v.is_empty()) else {
+            *self = Self::Full;
+            return;
+        };
+        match self {
+            Self::Idle => *self = Self::Expired(bounds),
+            Self::Expired(previous) => {
+                for area in bounds {
+                    if !previous.contains(&area) {
+                        previous.push(area);
+                    }
+                }
+            }
+            Self::Full => {}
+        }
+    }
+}
+
 pub(super) struct Survey {
     bounds: CityBounds,
     deadline: Instant,
@@ -123,7 +151,7 @@ pub(super) struct Survey {
     passing_sectors: usize,
     step: usize,
     motion: Motion,
-    refresh_area: bool,
+    refresh_area: AreaRefresh,
     reports: std::collections::VecDeque<(Position, Instant)>,
     deferred: Option<Position>,
     selection: Option<String>,
@@ -145,6 +173,17 @@ struct Motion {
 }
 
 impl Motion {
+    fn returns_to_trap(trap: Position, here: Position, first: Position, goal: Position) -> bool {
+        let exit = Self {
+            previous: Some((0, trap)),
+            anchor: Some(here),
+        };
+        here[2].abs_diff(trap[2]) <= 64
+            && exit.reverses(here, first)
+            && exit.reverses(here, goal)
+            && super::trail::xy(first, trap) < super::trail::xy(here, trap)
+    }
+
     fn reverses(&self, position: Position, goal: Position) -> bool {
         let (Some((_, from)), Some(pivot)) = (self.previous, self.anchor) else {
             return false;
@@ -372,8 +411,19 @@ impl Survey {
     ) -> Result<(), String> {
         // Открыться мог другой вход в ту же комнату. Доступность проверит новый поиск.
         if let Some(door) = nav.door_access_recheck() {
-            self.refresh_area = true;
-            for (id, previous) in self.inaccessible.drain() {
+            self.refresh_area.request(if door == 0 {
+                nav.doors().expired_bounds()
+            } else {
+                None
+            });
+            let retry: Vec<_> = self
+                .inaccessible
+                .iter()
+                .filter(|&(_, &previous)| nav.doors().should_recheck(previous))
+                .map(|(&id, &previous)| (id, previous))
+                .collect();
+            for (id, previous) in retry {
+                self.inaccessible.remove(&id);
                 self.attempts.remove(&id);
                 record(&format!("event=target_access_recheck id={id} door_id={door} previous_blocker={previous} recheck=required"))?;
             }
@@ -395,7 +445,7 @@ impl Survey {
             passing_sectors: 0,
             step: 0,
             motion: Motion::default(),
-            refresh_area: false,
+            refresh_area: AreaRefresh::Idle,
             reports: std::collections::VecDeque::with_capacity(12),
             deferred: None,
             selection: None,
@@ -919,8 +969,9 @@ impl Survey {
     pub(super) fn after_transfer(&mut self) {
         self.reset_motion();
         self.rollback.defer_actor_once = None;
+        self.rollback.recent_exit = None;
         self.initial_exit = None;
-        self.refresh_area = true;
+        self.refresh_area = AreaRefresh::Full;
         if let Some(active) = self.interrupted.take() {
             if active.id == 0 {
                 self.sectors.push(active.position);
@@ -1042,11 +1093,13 @@ fn visit_city(
             run.recover_threshold(stream, position, &mut record)?;
             continue;
         }
-        if survey.refresh_area && navigator.on_city_floor(position)? {
+        if !matches!(survey.refresh_area, AreaRefresh::Idle) && navigator.on_city_floor(position)? {
             let started = Instant::now();
             navigator.invalidate_doors(position)?;
-            survey.refresh_area = false;
-            survey.districts.reopen(&mut survey.sectors, &mut record)?;
+            let cause = std::mem::take(&mut survey.refresh_area);
+            survey
+                .districts
+                .reopen(&mut survey.sectors, &cause, &mut record)?;
             record(&format!(
                 "event=city_area_refreshed elapsed_us={}",
                 started.elapsed().as_micros()
@@ -1114,6 +1167,7 @@ fn visit_city(
                 choices.push(primary);
                 tried.push(primary);
             }
+            let candidate_started = Instant::now();
             choices.extend(navigator.sector_candidates(
                 position,
                 primary,
@@ -1121,10 +1175,12 @@ fn visit_city(
                 6 - choices.len(),
                 survey.retrying_sectors,
             )?);
+            let candidate_us = candidate_started.elapsed().as_micros();
             let before = choices.len();
             if !survey.retrying_sectors {
                 planning.filter(&mut choices);
             }
+            let rating_started = Instant::now();
             let choice = navigator.rated_sector(
                 position,
                 primary,
@@ -1133,6 +1189,11 @@ fn visit_city(
                 survey.retrying_sectors,
                 &mut record,
             )?;
+            record(&format!(
+                "event=city_site_evaluation primary={primary:?} candidates={} filtered={} retry={} candidate_us={candidate_us} rating_us={} total_us={} selected={:?} reason={}",
+                choices.len(), before - choices.len(), survey.retrying_sectors, rating_started.elapsed().as_micros(),
+                slice.elapsed().as_micros(), choice.selected, if choice.selected.is_some() { "selected" } else { choice.reason }
+            ))?;
             let Some((chosen, known)) = choice.selected else {
                 if !survey.retrying_sectors {
                     record(&format!(
@@ -1204,18 +1265,34 @@ fn visit_city(
         let search_us = started.elapsed().as_micros();
         run.steering.search_times.push(search_us as u64);
         run.steering.search_us += search_us;
+        let mut poll_us = 0;
         if id == 0 && planning::refresh_due(slice) {
             record(&format!(
                 "event=city_planning_poll origin={position:?} elapsed_ms={}",
                 slice.elapsed().as_millis()
             ))?;
+            let poll_started = Instant::now();
             let latest = run.snapshot(stream, &mut Evidence::Idle)?;
+            poll_us = poll_started.elapsed().as_micros();
             let current = run.route_position.unwrap_or(latest.own.position);
+            run.update_actors(&latest, 0);
+            let nav = run.navigator.as_ref().unwrap();
+            let blocked = match &route {
+                Route::Found(points) if planning.obstacles_changed(&latest) => {
+                    std::iter::once(&position)
+                        .chain(points)
+                        .zip(points)
+                        .any(|(&from, &to)| !nav.actors_clear(from, to))
+                }
+                _ => false,
+            };
             let survey = run.city.as_mut().unwrap();
             if survey.yield_sector(&latest)
                 || current != position
                 || latest.doors_revision != world.doors_revision
+                || blocked
             {
+                record(&format!("event=city_plan_discarded primary={primary:?} origin={position:?} current={current:?} blocked={blocked} search_us={search_us} poll_us={poll_us}"))?;
                 run.navigator
                     .as_mut()
                     .unwrap()
@@ -1225,7 +1302,6 @@ fn visit_city(
                 continue;
             }
             world = latest;
-            run.update_actors(&world, 0);
         }
         let survey = run.city.as_ref().unwrap();
         let navigator = run.navigator.as_mut().unwrap();
@@ -1259,8 +1335,8 @@ fn visit_city(
         }
         let mut skip_reason = "no_route";
         record(&format!(
-            "event=city_search id={id} elapsed_us={}",
-            started.elapsed().as_micros()
+            "event=city_search id={id} elapsed_us={} search_us={search_us} poll_us={poll_us} selection_us={} retry={}",
+            started.elapsed().as_micros(), started.duration_since(slice).as_micros(), survey.retrying_sectors
         ))?;
         let mut dialog = false;
         let reached = match route {
@@ -1325,6 +1401,28 @@ fn visit_city(
             }
             Route::Found(points) if points.is_empty() && navigator.dialog_goal().is_none() => true,
             Route::Found(points) => {
+                // Проверяем фактический первый отрезок один раз, даже если
+                // сменился NPC. Проверенный путь отхода остаётся разрешённым.
+                let survey = run.city.as_mut().unwrap();
+                if let Some(trap) = survey.rollback.recent_exit.take() {
+                    let alternative = world.actors.iter().any(|other| {
+                        other.id != id
+                            && other.kind == target.kind
+                            && survey.pending_actor(other, world.own.id)
+                    });
+                    if let Some(&first) = points.first() {
+                        if id != 0
+                            && alternative
+                            && Motion::returns_to_trap(trap, position, first, point)
+                        {
+                            survey.release_actor(id);
+                            survey.rollback.defer_actor_once = Some(id);
+                            record(&format!("event=recovery_route_deferred id={id} trap={trap:?} origin={position:?} first={first:?} next=alternate_actor"))?;
+                            continue;
+                        }
+                    }
+                    record(&format!("event=recovery_route_selected id={id} trap={trap:?} origin={position:?} first={:?}",points.first()))?;
+                }
                 let candidate = Candidate {
                     actor: target,
                     preview: Some(points),
