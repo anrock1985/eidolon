@@ -596,6 +596,15 @@ impl Progress {
         Ok(Duration::ZERO)
     }
 
+    fn advancing_on_long_leg(&self, now: Instant) -> bool {
+        self.initial_distance >= 1400.0
+            && self.speed_reset.is_none()
+            && now.saturating_duration_since(self.last_progress) < LEG_STALL
+            && now.saturating_duration_since(self.last_report_at) < LEG_STALL
+            && self.last_report.is_some()
+            && (self.best_distance as f64).sqrt() <= self.initial_distance / 2.0
+    }
+
     fn observe(&mut self, position: Position, waypoint: Position, now: Instant) {
         let distance = distance_squared(position, waypoint);
         if self.last_report.is_none() || distance < self.best_distance {
@@ -1706,6 +1715,11 @@ impl ActionRun {
                                     && radius == crate::navigation::SECTOR_RADIUS
                                     && distance_squared(position, updated.position)
                                         <= u128::from(radius).pow(2)
+                                    && self.navigator.as_ref().unwrap().accepts_sector_end(
+                                        position,
+                                        updated.position,
+                                        radius,
+                                    )
                                     && self.clear_to_target(position, updated.position)?
                                 {
                                     record(&format!(

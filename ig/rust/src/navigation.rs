@@ -166,6 +166,7 @@ pub(crate) struct Navigator {
     preferred_floor: Option<i32>,
     // Координаты NPC и выбранная точка посетителя фиксируются до конца попытки.
     dialog_goal: Option<(Position, Position)>,
+    active_sector: Option<Position>,
     #[cfg(any(windows, test))]
     sector_nodes: HashMap<[i32; 2], Vec<Node>>,
     #[cfg(any(windows, test))]
@@ -207,6 +208,7 @@ impl Navigator {
             ignore_history: false,
             preferred_floor: None,
             dialog_goal: None,
+            active_sector: None,
             #[cfg(any(windows, test))]
             sector_nodes: Default::default(),
             #[cfg(any(windows, test))]
@@ -483,6 +485,7 @@ impl Navigator {
         // Прямой путь не требует очереди и таблицы посещённых клеток.
         let radius_squared = u128::from(radius).pow(2);
         if distance_squared(from, to) <= radius_squared
+            && self.accepts_sector_end(from, to, radius)
             && self.clear_shortcut(from, start, to, goal)?
         {
             return Ok(Route::Found(Vec::new()));
@@ -494,6 +497,7 @@ impl Navigator {
         loop {
             let point = world_position(current);
             if distance_squared(point, to) <= radius_squared
+                && self.accepts_sector_end(point, to, radius)
                 && self.actors_clear(from, point)
                 && self.clear_shortcut(from, start, point, current)?
                 && self.clear_shortcut(point, current, to, goal)?
@@ -681,6 +685,7 @@ impl Navigator {
                 && (clearance >= gap || (clearance >= 2 && distance_squared(best, target) > limit))
                 && (clearance > gap || distance_squared(best, target) > limit)
                 && distance_squared(point, target) <= limit
+                && self.accepts_sector_end(point, target, SECTOR_RADIUS)
                 && self.can_walk(previous, point)?
                 && self.clear_to_target(point, target)?
             {
@@ -899,6 +904,7 @@ impl Navigator {
             let node = visit.node;
             let position = world_position(node);
             if distance_squared(position, target) <= radius_squared
+                && self.accepts_sector_end(position, target, radius)
                 && finish.sides.allows(position, target)
                 && (id != 0 || self.actors_clear(origin, position))
                 && self.clear_shortcut(position, node, target, goal)?
@@ -2386,6 +2392,49 @@ fn line_steps(from: Position, to: Position) -> impl Iterator<Item = (i32, i32)> 
 
 #[cfg(test)]
 mod hierarchy;
+
+#[test]
+fn gludin_087_backup_requires_the_right_square_only_during_its_attempt() {
+    let mut nav = Navigator::new("");
+    nav.bounds = Some(CityBounds {
+        center: [-82000, 151000],
+        radius: 4096,
+    });
+    let primary = [-78360, 152872, -3160];
+    let backup = [-78408, 152712, -3168];
+    let observed = [-78558, 152712, -3172];
+    nav.begin_sector(primary);
+    assert!(distance_squared(observed, backup) < u128::from(SECTOR_RADIUS).pow(2));
+    assert!(!nav.accepts_sector_end(observed, backup, SECTOR_RADIUS));
+    assert!(nav.accepts_sector_end([-78416, 152712, -3168], backup, SECTOR_RADIUS));
+    assert!(nav.accepts_sector_end(observed, backup, 80));
+    nav.end_sector();
+    assert!(nav.accepts_sector_end(observed, backup, SECTOR_RADIUS));
+}
+
+#[test]
+#[ignore = "Нужна геодата Gludin"]
+fn gludin_087_routes_inside_the_backup_square() {
+    let mut nav = Navigator::new(std::env::var("EIDOLON_GEODATA_SAMPLE").unwrap());
+    let origin = [-78558, 152712, -3172];
+    let primary = [-78360, 152872, -3160];
+    let backup = [-78408, 152712, -3168];
+    nav.city_sectors(
+        origin,
+        CityBounds {
+            center: [-82000, 151000],
+            radius: 4096,
+        },
+    )
+    .unwrap();
+    nav.begin_sector(primary);
+    let Route::Found(path) = nav.route(origin, backup, SECTOR_RADIUS).unwrap() else {
+        panic!("Нет подхода к площадке")
+    };
+    let end = *path.last().unwrap();
+    assert!(nav.same_sector(primary, end));
+    assert!(distance_squared(end, backup) <= u128::from(SECTOR_RADIUS).pow(2));
+}
 
 #[test]
 fn rejected_smoothing_does_not_close_a_temporarily_occupied_edge() {

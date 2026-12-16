@@ -11,6 +11,7 @@ pub(super) struct Districts {
     trials: HashMap<Position, Vec<Position>>,
     deferred_routes: HashSet<Position>,
     unresolved: BTreeMap<Position, (Position, &'static str)>,
+    rejected_sites: HashMap<Position, HashSet<Position>>,
     reconsidered: HashSet<Position>,
     reopened: usize,
     pub(super) changed: usize,
@@ -22,9 +23,36 @@ impl Districts {
     }
 
     pub(super) fn reached(&mut self, primary: Position) {
+        self.rejected_sites.remove(&primary);
         self.trials.remove(&primary);
         self.deferred_routes.remove(&primary);
         self.unresolved.remove(&primary);
+    }
+
+    // Считаем только полные отказы площадок. Отсутствие пути, лимит
+    // поиска и пустая выборка сами по себе ничего не доказывают.
+    pub(super) fn site_failure(
+        &mut self,
+        primary: Position,
+        choices: &[Position],
+        retry: bool,
+    ) -> &'static str {
+        if choices.is_empty() || self.trials.contains_key(&primary) {
+            return "unsafe_site";
+        }
+        let sites = self.rejected_sites.entry(primary).or_default();
+        let checked_primary = sites.contains(&primary);
+        sites.extend(choices.iter().copied());
+        if retry
+            && checked_primary
+            && choices.contains(&primary)
+            && choices.len() >= 3
+            && sites.len() >= 3
+        {
+            "no_safe_site"
+        } else {
+            "unsafe_site"
+        }
     }
 
     pub(super) fn take_deferred_route(&mut self, primary: Position) -> bool {
@@ -37,35 +65,26 @@ impl Districts {
         cause: &AreaRefresh,
         record: &mut impl FnMut(&str) -> Result<(), String>,
     ) -> Result<(), String> {
-        let mut retained = 0;
-        let expired = matches!(cause, AreaRefresh::Expired(_));
-        for (primary, (origin, reason)) in std::mem::take(&mut self.unresolved) {
-            // Истечение наблюдения не подтверждает открытие двери. Проверяем
-            // подходы издалека, но сохраняем отказ удалённой площадки.
-            if let AreaRefresh::Expired(areas) = cause {
-                let nearby = areas.iter().any(|(low, high)| {
-                    (0..2).all(|axis| {
-                        let nearest = primary[axis].clamp(low[axis], high[axis]);
-                        primary[axis].abs_diff(nearest) <= 640 + 192
-                    })
-                });
-                if reason == "unsafe_site" && !nearby {
-                    self.unresolved.insert(primary, (origin, reason));
-                    retained += 1;
-                    continue;
-                }
-            }
+        if let AreaRefresh::Expired(areas) = cause {
+            return record(&format!(
+                "event=city_sector_recheck expired=true areas={} retained={}",
+                areas.len(),
+                self.unresolved.len()
+            ));
+        }
+        if !matches!(cause, AreaRefresh::Full) {
+            return Ok(());
+        }
+        self.rejected_sites.clear();
+        for (primary, _) in std::mem::take(&mut self.unresolved) {
             self.reached(primary);
             self.reopened += 1;
             sectors.push(primary);
             record(&format!(
-                "event=city_sector_reopened point={primary:?} expired={expired}"
+                "event=city_sector_reopened point={primary:?} expired=false"
             ))?;
         }
-        record(&format!(
-            "event=city_sector_recheck expired={expired} retained={retained}"
-        ))?;
-        Ok(())
+        record("event=city_sector_recheck expired=false retained=0")
     }
 
     // Новая точка старта может дать другой путь. Не переоткрываем одну
@@ -80,10 +99,11 @@ impl Districts {
             .unresolved
             .iter()
             .filter_map(|(&point, &(origin, reason))| {
-                (reason != "unsafe_site"
+                (!matches!(reason, "unsafe_site" | "no_safe_site")
                     && !self.reconsidered.contains(&point)
                     && super::super::trail::xy(here, origin) >= 640 * 640
-                    && distance_squared(here, point) < distance_squared(origin, point))
+                    && super::super::trail::xy(here, point).isqrt() + 320
+                        <= super::super::trail::xy(origin, point).isqrt())
                 .then_some(point)
             })
             .collect();
@@ -99,12 +119,20 @@ impl Districts {
         Ok(())
     }
 
+    pub(super) fn unavailable(&self) -> usize {
+        self.unresolved
+            .values()
+            .filter(|(_, reason)| *reason == "no_safe_site")
+            .count()
+    }
+
     pub(super) fn stats(&self) -> String {
         format!(
-            "event=city_district_stats alternatives={} reopened={} unresolved={}",
+            "event=city_district_stats alternatives={} reopened={} unresolved={} unavailable={}",
             self.changed,
             self.reopened,
-            self.unresolved.len()
+            self.unresolved.len() - self.unavailable(),
+            self.unavailable()
         )
     }
 
@@ -113,11 +141,18 @@ impl Districts {
         record: &mut impl FnMut(&str) -> Result<(), String>,
     ) -> Result<usize, String> {
         for (primary, (origin, reason)) in &self.unresolved {
+            if *reason == "no_safe_site" {
+                let mut sites: Vec<_> = self.rejected_sites[primary].iter().copied().collect();
+                sites.sort_unstable();
+                let checked = sites.len();
+                record(&format!("event=city_sector_unavailable point={primary:?} origin={origin:?} reason={reason} checked={checked} sites={sites:?}"))?;
+                continue;
+            }
             record(&format!(
                 "event=city_sector_unresolved point={primary:?} origin={origin:?} reason={reason}"
             ))?;
         }
-        Ok(self.unresolved.len())
+        Ok(self.unresolved.len() - self.unavailable())
     }
 }
 
@@ -206,7 +241,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn expired_doors_preserve_remote_site_failures_until_access_changes() {
+    fn skip_requires_two_site_checks_and_never_credits_a_visit() {
+        let mut districts = Districts::default();
+        let point = [0; 3];
+        let choices = [point, [110, 0, 0], [240, 0, 0]];
+        assert_eq!(
+            districts.site_failure(point, &choices, false),
+            "unsafe_site"
+        );
+        assert_eq!(districts.site_failure(point, &[], true), "unsafe_site");
+        let reason = districts.site_failure(point, &choices, true);
+        assert_eq!(reason, "no_safe_site");
+        districts.unresolved.insert(point, (point, reason));
+        assert_eq!(districts.unavailable(), 1);
+        assert_eq!(districts.report(&mut |_| Ok(())).unwrap(), 0);
+        districts.reached(point);
+        assert_eq!(districts.unavailable(), 0);
+        districts.trials.insert(point, vec![point]);
+        assert_eq!(districts.site_failure(point, &choices, true), "unsafe_site");
+    }
+
+    #[test]
+    fn expired_doors_preserve_all_failures_until_access_changes() {
         let mut districts = Districts::default();
         let mut sectors = Vec::new();
         let far = [2000, 0, 0];
@@ -225,15 +281,15 @@ mod tests {
         districts
             .reopen(&mut sectors, &cause, &mut |_| Ok(()))
             .unwrap();
-        assert_eq!(sectors, [near, route]);
-        assert_eq!(districts.unresolved.len(), 1);
+        assert!(sectors.is_empty());
+        assert_eq!(districts.unresolved.len(), 3);
         assert!(districts.tried(far).is_some());
         cause.request(None);
         cause.request(Some(vec![([0; 3], [0; 3])]));
         districts
             .reopen(&mut sectors, &cause, &mut |_| Ok(()))
             .unwrap();
-        assert_eq!(sectors, [near, route, far]);
+        assert_eq!(sectors, [near, far, route]);
         assert!(districts.tried(far).is_none());
     }
 
@@ -245,7 +301,7 @@ mod tests {
         districts
             .unresolved
             .insert(point, ([0; 3], "unsafe_approach"));
-        for here in [[0, 0, 800], [-700, 0, 0], [639, 0, 0]] {
+        for here in [[0, 0, 800], [-700, 0, 0], [639, 0, 0], [200, 650, 0]] {
             districts
                 .reconsider(here, &mut sectors, &mut |_| Ok(()))
                 .unwrap();

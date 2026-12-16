@@ -537,7 +537,7 @@ impl ActionRun {
         let mut progress_logged = false;
         let mut resync = None;
         let mut pending_end = None;
-        let timeout = leg_timeout(leg.origin, leg.waypoint);
+        let mut timeout = leg_timeout(leg.origin, leg.waypoint);
         loop {
             let poll = Instant::now();
             let snapshot = self.snapshot(stream, &mut evidence)?;
@@ -1069,6 +1069,25 @@ impl ActionRun {
             let waiting_for_start = progress.last_report.is_none();
             let elapsed = progress.started.elapsed().saturating_sub(pending_pause);
             let limit = observation.position_timeout(waiting_for_start, timeout);
+            // Продление однократное. Бюджет цели и ожидание позиции остаются общими.
+            if elapsed >= limit
+                && timeout == Duration::from_secs(20)
+                && self.city.is_some()
+                && crossing.is_none()
+                && !probing
+                && sent
+                && !reset_speed
+                && progress.advancing_on_long_leg(now)
+                && elapsed < limit + Duration::from_secs(10)
+            {
+                timeout += Duration::from_secs(10);
+                record(&format!(
+                    "event=route_leg_extended command={command} timeout_ms={} remaining={:.0}",
+                    timeout.as_millis(),
+                    (progress.best_distance as f64).sqrt()
+                ))?;
+                continue;
+            }
             if self.navigator.is_some() && elapsed >= limit {
                 if sample.is_none() && !waiting_for_start && sent && self.city.is_some() {
                     let first_wait = resync.is_none();
@@ -1310,6 +1329,10 @@ impl ActionRun {
                     .can_walk(position, leg.waypoint)?
         } else {
             distance_squared(position, actor.position) <= u128::from(radius).pow(2)
+                && self
+                    .navigator
+                    .as_ref()
+                    .is_none_or(|nav| nav.accepts_sector_end(position, actor.position, radius))
                 && self.clear_to_target(position, actor.position)?
         };
         if reached {

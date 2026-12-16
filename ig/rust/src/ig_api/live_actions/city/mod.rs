@@ -120,7 +120,7 @@ enum AreaRefresh {
 
 impl AreaRefresh {
     fn request(&mut self, expired: Option<Vec<(Position, Position)>>) {
-        let Some(bounds) = expired.filter(|v| !v.is_empty()) else {
+        let Some(bounds) = expired else {
             *self = Self::Full;
             return;
         };
@@ -145,6 +145,7 @@ pub(super) struct Survey {
     seen: HashSet<u32>,
     visited: HashSet<u32>,
     attempts: HashMap<u32, u8>,
+    expiry_retries: HashSet<(u32, u32)>,
     inaccessible: HashMap<u32, u32>,
     sectors: Vec<Position>,
     coverage: coverage::Coverage,
@@ -412,7 +413,7 @@ impl Survey {
         // Открыться мог другой вход в ту же комнату. Доступность проверит новый поиск.
         if let Some(door) = nav.door_access_recheck() {
             self.refresh_area.request(if door == 0 {
-                nav.doors().expired_bounds()
+                Some(nav.doors().expired_bounds().unwrap_or_default())
             } else {
                 None
             });
@@ -422,7 +423,13 @@ impl Survey {
                 .filter(|&(_, &previous)| nav.doors().should_recheck(previous))
                 .map(|(&id, &previous)| (id, previous))
                 .collect();
+            if door != 0 {
+                self.expiry_retries.clear();
+            }
             for (id, previous) in retry {
+                if door == 0 && !self.expiry_retries.insert((id, previous)) {
+                    continue;
+                }
                 self.inaccessible.remove(&id);
                 self.attempts.remove(&id);
                 record(&format!("event=target_access_recheck id={id} door_id={door} previous_blocker={previous} recheck=required"))?;
@@ -439,6 +446,7 @@ impl Survey {
             seen: HashSet::new(),
             visited: HashSet::new(),
             attempts: HashMap::new(),
+            expiry_retries: HashSet::new(),
             inaccessible: HashMap::new(),
             sectors,
             coverage: Default::default(),
@@ -746,6 +754,11 @@ fn walk_to(
     if run.city.as_ref().unwrap().initial_exit.is_none()
         && candidate.preview.is_none()
         && distance_squared(origin, candidate.actor.position) <= u128::from(radius).pow(2)
+        && run.navigator.as_ref().unwrap().accepts_sector_end(
+            origin,
+            candidate.actor.position,
+            radius,
+        )
         && run.clear_to_target(origin, candidate.actor.position)?
     {
         return Ok(false);
@@ -971,6 +984,7 @@ impl Survey {
         self.rollback.defer_actor_once = None;
         self.rollback.recent_exit = None;
         self.initial_exit = None;
+        self.expiry_retries.clear();
         self.refresh_area = AreaRefresh::Full;
         if let Some(active) = self.interrupted.take() {
             if active.id == 0 {
@@ -1080,6 +1094,7 @@ fn visit_city(
         run.refresh_doors(stream, &mut Evidence::Idle, position, &mut record)?;
         let survey = run.city.as_mut().unwrap();
         let navigator = run.navigator.as_mut().unwrap();
+        navigator.end_sector();
         if survey.rollback.pending.is_some() {
             run.update_actors(&world, 0);
             rollback::leave_trap(run, stream, &mut record)?;
@@ -1203,6 +1218,10 @@ fn visit_city(
                 navigator.save_sector_obstacles(primary);
                 let reason = if before > choices.len() {
                     "cached_approach"
+                } else if choice.reason == "unsafe_site" {
+                    survey
+                        .districts
+                        .site_failure(primary, &choices, survey.retrying_sectors)
                 } else {
                     choice.reason
                 };
@@ -1624,13 +1643,14 @@ fn visit_city(
         record(&format!("event=city_unvisited id={id} attempts={attempts}"))?;
     }
     let missed = survey.districts.report(&mut record)?;
+    let unavailable = survey.districts.unavailable();
     let passing = survey.passing_sectors;
     let estimated = survey.coverage.estimated();
     let summary = format!(
-        "seen={seen} visited={visited} skipped={skipped} sectors={total} missed_sectors={missed} passing_sectors={passing} estimated_sectors={estimated}"
+        "seen={seen} visited={visited} skipped={skipped} sectors={total} missed_sectors={missed} passing_sectors={passing} estimated_sectors={estimated} unavailable_sectors={unavailable}"
     );
     run.steering.log_latency(&mut record)?;
-    println!("Gludin — посещено {visited} из {seen} обнаруженных персонажей. Районов без подтверждения {missed} из {total}, обследовано по пути {passing}, осталось проверить по оценке видимости {estimated}.");
+    println!("Gludin — посещено {visited} из {seen} обнаруженных персонажей. Районов без подтверждения {missed} из {total}, без безопасной площадки {unavailable}, обследовано по пути {passing}, осталось проверить по оценке видимости {estimated}.");
     if visited == 0 {
         record(&format!("event=city_incomplete reason=no_visits {summary}"))?;
         return Err("ERR-IG-035: в городе не подтверждено ни одного посещения".into());

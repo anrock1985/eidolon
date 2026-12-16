@@ -61,17 +61,40 @@ pub(super) fn run(release: &Path, directory: &Path) -> Result<(), String> {
         // Закрытый канал останавливает текущую попытку и при ошибке журнала.
         drop(child.stdin.take());
         let status = child.wait().map_err(|e| e.to_string())?;
-        let mut outcome = result?;
+        let observed = result?;
+        let stop = observed == "cancelled";
+        let mut outcome = if stop {
+            stopped_result(&attempt)?
+        } else {
+            observed
+        };
         if !status.success() && outcome != "cancelled" {
             outcome = "failed";
         }
         startup.finish(format_args!("result={outcome} status={status}"))?;
-        Ok(outcome)
+        Ok((outcome, stop))
     });
     if let Err(error) = &result {
         log.finish(format_args!("event=series_aborted error={error:?}"))?;
     }
     result
+}
+
+fn stopped_result(directory: &Path) -> Result<&'static str, String> {
+    match fs::read_to_string(directory.join(RESULT)) {
+        Ok(value) => parse_result(&value),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok("cancelled"),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+fn parse_result(value: &str) -> Result<&'static str, String> {
+    match value {
+        "success" => Ok("success"),
+        "partial" => Ok("partial"),
+        "failed" => Ok("failed"),
+        _ => Err("Неизвестный итог прогона".into()),
+    }
 }
 
 fn supervise(
@@ -94,15 +117,7 @@ fn supervise(
             break;
         }
     }
-    let outcome = match fs::read_to_string(marker)
-        .map_err(|e| e.to_string())?
-        .as_str()
-    {
-        "success" => "success",
-        "partial" => "partial",
-        "failed" => "failed",
-        _ => return Err("Неизвестный итог прогона".into()),
-    };
+    let outcome = parse_result(&fs::read_to_string(marker).map_err(|e| e.to_string())?)?;
     show(
         log,
         &format!(
@@ -129,7 +144,7 @@ fn repeat(
     log: &RunLog,
     input: &Receiver<()>,
     pause: Duration,
-    mut attempt: impl FnMut(usize) -> Result<&'static str, String>,
+    mut attempt: impl FnMut(usize) -> Result<(&'static str, bool), String>,
 ) -> Result<(), String> {
     let (mut success, mut partial, mut failed) = (0, 0, 0);
     let mut reason = "limit";
@@ -142,9 +157,9 @@ fn repeat(
             reason = "operator";
             break;
         }
-        let result = attempt(index)?;
+        let (result, stop) = attempt(index)?;
         log.record(format_args!(
-            "event=series_result index={index} result={result}"
+            "event=series_result index={index} result={result} operator_stop={stop}"
         ))?;
         match result {
             "success" => success += 1,
@@ -154,6 +169,10 @@ fn repeat(
                 break;
             }
             _ => failed += 1,
+        }
+        if stop {
+            reason = "operator";
+            break;
         }
         if index < RUNS {
             show(
@@ -199,11 +218,14 @@ mod tests {
             repeat(log, &input, Duration::ZERO, |index| {
                 attempts += 1;
                 assert_eq!(index, attempts);
-                Ok(match index % 3 {
-                    1 => "failed",
-                    2 => "partial",
-                    _ => "success",
-                })
+                Ok((
+                    match index % 3 {
+                        1 => "failed",
+                        2 => "partial",
+                        _ => "success",
+                    },
+                    false,
+                ))
             })
             .unwrap();
             assert_eq!(attempts, 101);
@@ -215,6 +237,25 @@ mod tests {
     }
 
     #[test]
+    fn stop_preserves_published_outcome_without_restarting() {
+        for outcome in ["success", "partial", "failed"] {
+            check_log(|root, log| {
+                let (_sender, input) = mpsc::channel();
+                assert_eq!(stopped_result(root).unwrap(), "cancelled");
+                fs::write(root.join(RESULT), outcome).unwrap();
+                repeat(log, &input, Duration::ZERO, |index| {
+                    assert_eq!(index, 1);
+                    Ok((stopped_result(root)?, true))
+                })
+                .unwrap();
+                let text = fs::read_to_string(root.join("series.log")).unwrap();
+                assert!(text.contains(&format!("result={outcome} operator_stop=true")));
+                assert!(text.contains("reason=operator"));
+            });
+        }
+    }
+
+    #[test]
     fn enter_during_run_or_between_runs_stops_the_series() {
         for during_run in [false, true] {
             check_log(|root, log| {
@@ -222,10 +263,10 @@ mod tests {
                 repeat(log, &input, PAUSE, |index| {
                     assert_eq!(index, 1);
                     if during_run {
-                        return Ok("cancelled");
+                        return Ok(("cancelled", true));
                     }
                     sender.send(()).unwrap();
-                    Ok("failed")
+                    Ok(("failed", false))
                 })
                 .unwrap();
                 let text = fs::read_to_string(root.join("series.log")).unwrap();

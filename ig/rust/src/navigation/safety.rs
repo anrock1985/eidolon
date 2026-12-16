@@ -93,15 +93,17 @@ impl Navigator {
         if start.z.abs_diff(p[2]) > 32 {
             return Ok(None);
         }
+        // Занятость каждого центра проверяется один раз перед добавлением в очередь.
+        let center = world_position(start);
+        if self.collision_cost(center) > 0 || !self.actors_clear(center, center) {
+            return Ok(None);
+        }
         let mut queue = VecDeque::from([start]);
         let mut seen = HashSet::from([(0, 0)]);
         let mut samples = Vec::new();
         let mut inner = 0;
         while let Some(node) = queue.pop_front() {
             let point = world_position(node);
-            if self.collision_cost(point) > 0 || !self.actors_clear(point, point) {
-                continue;
-            }
             let dx = node.geo_x - start.geo_x;
             let dy = node.geo_y - start.geo_y;
             if dx * dx + dy * dy <= 16 {

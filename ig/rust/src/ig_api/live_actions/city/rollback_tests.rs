@@ -687,6 +687,58 @@ fn gludin_084_only_resumes_before_the_fixed_deadline() {
 }
 
 #[test]
+fn gludin_087_progress_requires_recent_motion_without_resync() {
+    let leg = RouteLeg {
+        origin: [-82013, 152817, -3178],
+        waypoint: [-78552, 152712, -3160],
+        next: None,
+        source: WalkMode::Route,
+    };
+    let start = Instant::now();
+    let now = start + Duration::from_millis(20567);
+    let mut progress = super::super::super::Progress::new(&leg, start);
+    assert!(!progress.advancing_on_long_leg(now));
+    progress.observe([-79314, 152742, -3178], leg.waypoint, now);
+    assert!(progress.advancing_on_long_leg(now));
+    assert!(!progress.advancing_on_long_leg(now + Duration::from_secs(2)));
+    progress.reset_speed(now);
+    assert!(!progress.advancing_on_long_leg(now));
+}
+
+#[test]
+fn gludin_087_world_revisions_do_not_restore_position() {
+    let mut run = session(TARGET);
+    let mut replies = Vec::new();
+    for seq in 6..9 {
+        snapshot(&mut replies, seq, [650, 520, 0]);
+    }
+    let mut stream = Snapshots(Cursor::new(replies), Vec::new());
+    let start = Instant::now();
+    let mut calls = 0;
+    let mut events = Vec::new();
+    let result = wait_for_position(
+        &mut run,
+        &mut stream,
+        &mut |event| {
+            events.push(event.to_owned());
+            Ok(())
+        },
+        || {
+            calls += 1;
+            if calls > 6 {
+                start + POSITION_WAIT
+            } else {
+                start
+            }
+        },
+    );
+    assert!(result.unwrap_err().starts_with("ERR-IG-025"));
+    assert!(events.last().unwrap().contains("snapshots=3"));
+    assert_eq!(run.client_tick, Some(100));
+    assert!(stream.1.is_empty());
+}
+
+#[test]
 fn stale_world_does_not_authorize_a_blind_retreat() {
     let mut run = session(TARGET);
     let mut replies = Vec::new();

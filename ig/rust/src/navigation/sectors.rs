@@ -349,7 +349,21 @@ impl Navigator {
         Ok(selected)
     }
 
+    // Для запасной площадки радиус может пересечь границу квадрата.
+    // Ограничиваем только финиш. Обход за пределами квадрата разрешён.
+    pub(crate) fn accepts_sector_end(&self, end: Position, target: Position, radius: u32) -> bool {
+        radius != super::SECTOR_RADIUS
+            || self
+                .active_sector
+                .is_none_or(|primary| primary == target || self.same_sector(primary, end))
+    }
+
+    pub(crate) fn end_sector(&mut self) {
+        self.active_sector = None;
+    }
+
     pub(crate) fn begin_sector(&mut self, point: Position) {
+        self.active_sector = Some(point);
         if let Some(areas) = self.sector_obstacles.remove(&point) {
             self.obstructions = areas;
             self.expire_obstruction();

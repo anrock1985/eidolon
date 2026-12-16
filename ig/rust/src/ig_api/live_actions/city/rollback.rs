@@ -130,6 +130,7 @@ fn wait_for_position(
         run.route_position
     ))?;
     println!("Ожидаю свежую позицию клиента. Движение приостановлено.");
+    let mut snapshots = 0;
     while now() < deadline {
         let result = refresh(run, stream, true, 1, record);
         let received = now();
@@ -137,13 +138,14 @@ fn wait_for_position(
             Err(error) if error == TIMEOUT && received >= deadline => break,
             other => other?,
         };
+        snapshots += 1;
         if received >= deadline {
             break;
         }
         if let Some(position) = position {
             run.deadline = received + NAVIGATION_TIMEOUT;
             record(&format!(
-                "event=city_position_resumed position={position:?} elapsed_ms={}",
+                "event=city_position_resumed position={position:?} elapsed_ms={} snapshots={snapshots}",
                 received.duration_since(started).as_millis()
             ))?;
             return Ok(position);
@@ -155,7 +157,7 @@ fn wait_for_position(
         .client_report_at
         .map(|time| finished.saturating_duration_since(time).as_millis());
     record(&format!(
-        "event=city_position_timeout reason=no_fresh_position elapsed_ms={} budget_ms={} tick={:?} position={:?} report_age_ms={age:?} action=end_attempt",
+        "event=city_position_timeout reason=no_fresh_position elapsed_ms={} budget_ms={} tick={:?} position={:?} report_age_ms={age:?} action=end_attempt snapshots={snapshots}",
         finished.duration_since(started).as_millis(), POSITION_WAIT.as_millis(), run.client_tick, run.route_position
     ))?;
     Err("ERR-IG-025: истёк срок ожидания свежей позиции клиента".into())
