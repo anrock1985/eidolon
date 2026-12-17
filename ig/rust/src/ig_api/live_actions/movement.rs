@@ -15,6 +15,37 @@ use std::time::{Duration, Instant};
 
 const FLOOR_PROBE_RADIUS: u32 = 16;
 
+struct WorldWatch {
+    revision: u32,
+    changed: Instant,
+}
+
+impl WorldWatch {
+    fn observe(&mut self, revision: u32, now: Instant) {
+        if self.revision != revision {
+            self.revision = revision;
+            self.changed = now;
+        }
+    }
+
+    fn diagnosis(&self, now: Instant, last_report: Instant) -> &'static str {
+        if now.duration_since(last_report) < LEG_START_TIMEOUT {
+            "recent_position"
+        } else if now.duration_since(self.changed) < LEG_START_TIMEOUT {
+            "position_stale"
+        } else {
+            "world_and_position_stale"
+        }
+    }
+
+    fn divergent(&self, now: Instant, navigation: Position, world: Position) -> bool {
+        // Одна неподвижная ревизия не доказывает разрыв связи. Досрочно
+        // останавливаем только ожидание при длительном конфликте координат.
+        now.duration_since(self.changed) >= Duration::from_secs(20)
+            && super::trail::xy(navigation, world) > 256 * 256
+    }
+}
+
 pub(super) enum Maneuver {
     ClientExit,
     Local(u32),
@@ -530,9 +561,15 @@ impl ActionRun {
         let mut last_poll = None;
         let started = Instant::now();
         let mut progress = Progress::new(leg, started);
+        let mut watch = WorldWatch {
+            revision: self.oldest_revision,
+            changed: started,
+        };
+        let mut rechecked = false;
         let mut previous: Option<(Position, MovementObservation)> = None;
 
         let mut delay_logged = false;
+        let mut silence_logged = false;
         let mut tracking_logged = false;
         let mut progress_logged = false;
         let mut resync = None;
@@ -540,8 +577,25 @@ impl ActionRun {
         let mut timeout = leg_timeout(leg.origin, leg.waypoint);
         loop {
             let poll = Instant::now();
-            let snapshot = self.snapshot(stream, &mut evidence)?;
+            let mut snapshot = self.snapshot(stream, &mut evidence)?;
             let query_ms = poll.elapsed().as_millis();
+            if self.city.is_some()
+                && target.id != 0
+                && target.kind == 2
+                && crossing.is_none()
+                && !rechecked
+                && !snapshot.actors.iter().any(|a| a.id == target.id)
+                && matches!(&evidence, Evidence::Movement(obs) if obs.client.is_some_and(|c| c.report.is_some()))
+            {
+                rechecked = true;
+                let revision = snapshot.revision;
+                thread::sleep(POLL_INTERVAL);
+                snapshot = self.snapshot(stream, &mut evidence)?;
+                record(&format!(
+                    "event=npc_visibility_recheck command={command} target_id={} before={revision} after={} visible={}",
+                    target.id, snapshot.revision, current_target(&snapshot, target.id).is_ok()
+                ))?;
+            }
             if let Some(nav) = self.navigator.as_mut() {
                 if self.steering.trail.flush(nav, crossing.is_some(), record)? {
                     self.steering.local_motion = LocalMotion::default();
@@ -652,13 +706,41 @@ impl ActionRun {
             let sample = observation.fresh_sample(old);
             if previous != Some(state) {
                 record(&format!(
-                    "event=movement_observation navigation_position={:?} destination={:?} actual={:?} stale={} revision={} client={:?}",
+                    "event=movement_observation navigation_position={:?} destination={:?} actual={:?} stale={} revision={} client={:?} world_position={:?}",
                     snapshot.own.position, observation.destination, observation.actual,
-                    observation.stale, snapshot.revision, observation.client
+                    observation.stale, snapshot.revision, observation.client, self.steering.world_position
                 ))?;
                 previous = Some(state);
             }
             let now = Instant::now();
+            watch.observe(snapshot.revision, now);
+            if sample.is_some() {
+                silence_logged = false;
+            } else if self.city.is_some() && sent {
+                let silence = now.duration_since(progress.last_report_at);
+                let world = self.steering.world_position;
+                let navigation = snapshot.own.position;
+                let conflict = !report_seen && watch.divergent(now, navigation, world);
+                if (!silence_logged && silence >= LEG_START_TIMEOUT) || conflict {
+                    silence_logged = true;
+                    record(&format!(
+                        "event=route_observation_health command={command} state={} revision={} unchanged_ms={} no_report_ms={} navigation={navigation:?} world={world:?} gap_xy={:.0} stop={conflict}",
+                        watch.diagnosis(now, progress.last_report_at), snapshot.revision,
+                        now.duration_since(watch.changed).as_millis(), silence.as_millis(),
+                        (super::trail::xy(navigation, world) as f64).sqrt()
+                    ))?;
+                }
+                if conflict {
+                    self.steering.arrival_stats.observe(
+                        arrival.precision,
+                        leg.origin,
+                        observation,
+                        None,
+                        "timeout",
+                    );
+                    return Err("ERR-IG-025: нет первого отчёта клиента, мир не обновляется и координаты расходятся".into());
+                }
+            }
 
             let pending_pause = if self.navigator.is_some()
                 && progress
@@ -1130,8 +1212,9 @@ impl ActionRun {
                     progress.last_report,
                     "timeout",
                 );
-                record(&format!("event=route_leg_timeout command={command} origin={:?} waypoint={:?} last_report={:?} tick={:?} crossing={} elapsed_ms={}",
-                    leg.origin, leg.waypoint, progress.last_report, self.client_tick, crossing.is_some(), elapsed.as_millis()))?;
+                record(&format!("event=route_leg_timeout command={command} origin={:?} waypoint={:?} last_report={:?} tick={:?} crossing={} elapsed_ms={} state={} world_position={:?} revision={}",
+                    leg.origin, leg.waypoint, progress.last_report, self.client_tick, crossing.is_some(), elapsed.as_millis(),
+                    watch.diagnosis(now, progress.last_report_at), self.steering.world_position, snapshot.revision))?;
                 if crossing.is_some() {
                     record("event=passage_unconfirmed")?;
                     return self.expired_leg(leg, actor, None, progress.last_report);
@@ -1603,6 +1686,27 @@ impl ActionRun {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stale_world_of_0_2_89_is_distinct_from_missing_client_reports() {
+        let start = Instant::now();
+        let mut watch = WorldWatch {
+            revision: 1447,
+            changed: start,
+        };
+        let navigation = [-79870, 150024, -3044];
+        let world = [-80584, 150280, -3040];
+        let now = start + Duration::from_secs(20);
+        watch.observe(1447, now);
+        assert_eq!(watch.diagnosis(now, start), "world_and_position_stale");
+        assert!(!watch.divergent(now - Duration::from_millis(1), navigation, world));
+        assert!(watch.divergent(now, navigation, world));
+        assert!(!watch.divergent(now, navigation, navigation));
+        assert_eq!(watch.diagnosis(now, now), "recent_position");
+        watch.observe(1448, now);
+        assert!(!watch.divergent(now, navigation, world));
+        assert_eq!(watch.diagnosis(now, start), "position_stale");
+    }
 
     #[test]
     fn interrupted_legs_of_0_2_78_require_stable_matching_evidence() {

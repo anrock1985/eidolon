@@ -578,3 +578,139 @@ pub(super) fn recover(
 #[cfg(test)]
 #[path = "rollback_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod observation_tests {
+    use super::super::super::{LegOutcome, RouteLeg};
+    use super::super::tests::{hall_snapshot, movement_frames, Snapshots};
+    use super::*;
+    use crate::ig_api::protocol::write_frame;
+    use std::io::Cursor;
+
+    fn empty_hall(position: Position, seq: u32) -> Vec<u8> {
+        let mut world = hall_snapshot(position, seq);
+        // Убираем единственного NPC и оставляем пустые списки объектов и предметов.
+        world.truncate(world.len() - 51 - 4);
+        world.extend([0; 4]);
+        world
+    }
+
+    #[test]
+    fn brief_loss_during_motion_only_rechecks_the_same_npc() {
+        let origin = [-84596, 152100, -3125];
+        let waypoint = [-84596, 152200, -3125];
+        let target = ActorSummary {
+            id: 2,
+            kind: 2,
+            attackable: false,
+            dead: false,
+            position: [-84596, 152253, -3125],
+        };
+        for returns in [true, false] {
+            let mut run = super::super::super::tests::flat_navigation();
+            run.navigator = None;
+            run.snapshot_position = origin;
+            run.city = Some(Survey::new(GLUDIN, Vec::new()));
+            let mut replies = Vec::new();
+            movement_frames(
+                &mut replies,
+                6,
+                origin,
+                waypoint,
+                100,
+                &[(200, waypoint)],
+                None,
+            );
+            // Заменяем штатный снимок из movement_frames на снимок без цели.
+            let mut original = Vec::new();
+            write_frame(&mut original, 0x53, 7, &hall_snapshot(origin, 6)).unwrap();
+            assert!(replies.ends_with(&original));
+            replies.truncate(replies.len() - original.len());
+            write_frame(&mut replies, 0x53, 7, &empty_hall(waypoint, 7)).unwrap();
+            let next = if returns {
+                hall_snapshot(waypoint, 8)
+            } else {
+                empty_hall(waypoint, 8)
+            };
+            write_frame(&mut replies, 0x53, 8, &next).unwrap();
+            let mut stream = Snapshots(Cursor::new(replies), Vec::new());
+            let leg = RouteLeg {
+                origin,
+                waypoint,
+                next: None,
+                source: WalkMode::Route,
+            };
+            let outcome = run.walk_leg(&mut stream, &leg, target, 80, None, &mut |_| Ok(()));
+            if returns {
+                assert!(
+                    matches!(outcome, Ok(LegOutcome::Arrived(position, _, _)) if position == waypoint)
+                );
+            } else {
+                assert!(matches!(outcome, Err(reason) if reason == TARGET_LOST));
+            }
+            assert_eq!(stream.1.len(), 1);
+        }
+    }
+
+    #[test]
+    fn missing_npc_gets_one_snapshot_without_repeating_the_dialog_command() {
+        let start = [-84596, 152200, -3125];
+        for returns in [true, false] {
+            let mut run = super::super::super::tests::flat_navigation();
+            run.navigator = None;
+            run.snapshot_position = start;
+            run.city = Some(Survey::new(GLUDIN, Vec::new()));
+            let mut replies = Vec::new();
+            write_frame(&mut replies, 0x53, 6, &hall_snapshot(start, 6)).unwrap();
+            let mut ack = 1u32.to_le_bytes().to_vec();
+            ack.extend(7u32.to_le_bytes());
+            ack.extend([0; 6]);
+            write_frame(&mut replies, 0x31, 7, &ack).unwrap();
+            for seq in [8, 9] {
+                let mut world = hall_snapshot(start, seq);
+                if seq == 8 || !returns {
+                    world = empty_hall(start, seq);
+                } else {
+                    let mut dialog = 1u32.to_le_bytes().to_vec();
+                    dialog.extend(seq.to_le_bytes());
+                    dialog.extend(2u16.to_le_bytes());
+                    dialog.extend(32u16.to_le_bytes());
+                    dialog.extend(2u32.to_le_bytes());
+                    dialog.extend([0; 6]);
+                    write_frame(&mut replies, 0x40, 0, &dialog).unwrap();
+                }
+                write_frame(&mut replies, 0x53, seq, &world).unwrap();
+            }
+            let mut stream = Snapshots(Cursor::new(replies), Vec::new());
+            let result = run.try_dialog(&mut stream, 2, 80, None, &mut |_| Ok(()));
+            assert_eq!(
+                result,
+                if returns {
+                    Ok(true)
+                } else {
+                    Err(TARGET_LOST.into())
+                }
+            );
+            assert_eq!(stream.1.len(), 1);
+        }
+    }
+
+    #[test]
+    fn different_world_position_does_not_authorize_rollback() {
+        let mut run = super::super::super::tests::flat_navigation();
+        let navigation = [-79870, 150024, -3044];
+        let world = [-80584, 150280, -3040];
+        run.route_position = Some(navigation);
+        run.client_tick = Some(535544718);
+        let mut replies = Vec::new();
+        write_frame(&mut replies, 0x53, 6, &hall_snapshot(world, 1447)).unwrap();
+        let mut stream = Snapshots(Cursor::new(replies), Vec::new());
+        assert_eq!(
+            refresh(&mut run, &mut stream, true, 1, &mut |_| Ok(())).unwrap(),
+            None
+        );
+        assert_eq!(run.steering.world_position, world);
+        assert_eq!(run.route_position, Some(navigation));
+        assert!(stream.1.is_empty());
+    }
+}

@@ -1031,6 +1031,8 @@ impl Transfer {
 
 #[derive(Default)]
 struct Steering {
+    // Для диагностики сохраняем исходный снимок до проекции координат Pawn.
+    world_position: Position,
     calibration: arrival::Calibration,
     arrival_stats: arrival::ArrivalStats,
     returning: bool,
@@ -1606,9 +1608,12 @@ impl ActionRun {
                     if inside {
                         return Ok(0);
                     }
-                    return Err(NavFailure::Unreachable(
-                        "ERR-IG-035: короткий шаг не подтверждает вход в район".into(),
-                    ));
+                    // Соседняя точка в той же клетке не доказывает ловушку.
+                    // На подтверждённой опоре выбираем другую площадку без отката.
+                    record(&format!(
+                        "event=city_sector_edge position={position:?} waypoint={waypoint:?} next=alternate_site"
+                    ))?;
+                    return Err(NavFailure::SectorEscaped);
                 }
                 if let Some(timer) = &target_budget {
                     // После истечения бюджета не начинаем новый отрезок.
@@ -2322,6 +2327,7 @@ impl ActionRun {
         }
         // Локальная проекция для выбора целей, проверки радиуса и покрытия города.
         // Снимок обновляет окружающий мир, координаты Pawn берём из него только на входе.
+        self.steering.world_position = snapshot.own.position;
         snapshot.own.position = self.route_position.unwrap_or(self.snapshot_position);
         if let Some(city) = &mut self.city {
             city.observe_progress(&snapshot);

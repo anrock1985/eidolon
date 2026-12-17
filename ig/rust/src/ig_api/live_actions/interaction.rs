@@ -358,8 +358,30 @@ impl ActionRun {
         let prior_selection = world.target_id;
         let mut evidence = Evidence::Idle;
         let mut requested = false;
+        let mut rechecked = false;
         let mut started = Instant::now();
         loop {
+            if self.city.is_some()
+                && requested
+                && !rechecked
+                && contact_target.is_none()
+                && !world.actors.iter().any(|a| a.id == id)
+                && (world.target_id == 0 || world.target_id == id)
+                && started.elapsed() + POLL_INTERVAL < dialog_wait
+            {
+                rechecked = true;
+                let revision = world.revision;
+                thread::sleep(POLL_INTERVAL);
+                world = self.snapshot(stream, &mut evidence)?;
+                record(&format!(
+                    "event=npc_dialog_recheck target_id={id} before={revision} after={} visible={}",
+                    world.revision,
+                    current_target(&world, id).is_ok()
+                ))?;
+                if started.elapsed() >= dialog_wait {
+                    return Err(city::TARGET_LOST.into());
+                }
+            }
             let npc = match current_target(&world, id) {
                 Err(_) if self.city.is_some() => return Err(city::TARGET_LOST.into()),
                 result => result?,
@@ -432,6 +454,10 @@ impl ActionRun {
             };
             if !allowed {
                 if self.city.is_some() {
+                    record(&format!(
+                        "event=npc_dialog_lost target_id={id} position={position:?} npc={:?} radius={radius} distance_squared={} requested={requested} dialog_only={dialog_only}",
+                        npc.position, distance_squared(position, npc.position)
+                    ))?;
                     return Err(city::TARGET_LOST.into());
                 }
                 return Err("ERR-IG-022: NPC вышел из зоны подхода или проход закрыт".into());

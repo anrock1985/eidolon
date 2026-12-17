@@ -114,16 +114,19 @@ impl Planning {
         {
             return Ok(None);
         }
+        // Два дорогих отказа уже заняли несколько срезов. Ищем выход
+        // раньше, сохраняя прежний бюджет полного поиска для района.
+        let seek_exit = self.slow() || (self.failures >= 2 && elapsed >= SLICE * 2);
         if !self.checked_start {
             self.checked_start = true;
             if let Some(exit) = nav.street_exit(from)? {
                 self.departures.push(from);
                 return Ok(Some((exit.end, Some(exit))));
             }
-            if !self.slow() && nav.open_departure(from)? {
+            if !seek_exit && nav.open_departure(from)? {
                 return Ok(None);
             }
-        } else if !self.slow() {
+        } else if !seek_exit {
             return Ok(None);
         }
         let tight = !nav.open_departure(from)?;
@@ -139,7 +142,7 @@ impl Planning {
             self.departures.push(from);
             return Ok(Some((point, None)));
         }
-        if self.slow() {
+        if seek_exit {
             if tight {
                 if let Some(back) = survey.retreat_point(from, nav)? {
                     if distance_squared(from, back) > u128::from(EXIT_RADIUS).pow(2)
@@ -224,4 +227,47 @@ pub(super) fn depart(
 
 pub(super) fn refresh_due(start: Instant) -> bool {
     start.elapsed() >= SLICE
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_expensive_failures_allow_one_earlier_departure() {
+        let mut nav = super::super::super::tests::flat_navigation()
+            .navigator
+            .unwrap();
+        let from = [1000, 1000, 0];
+        let goal = [1750, 1000, 0];
+        nav.city_sectors(
+            from,
+            CityBounds {
+                center: [1000, 1000],
+                radius: 896,
+            },
+        )
+        .unwrap();
+        let survey = Survey::new(GLUDIN, vec![goal]);
+        let mut plan = Planning {
+            origin: Some(from),
+            started: Some(Instant::now() - SLICE * 2),
+            checked_start: true,
+            ..Default::default()
+        };
+        plan.reject([1500, 1000, 0]);
+        assert!(plan
+            .check(from, goal, &survey, &mut nav, &mut |_| Ok(()))
+            .unwrap()
+            .is_none());
+        plan.reject([1600, 1000, 0]);
+        assert!(plan
+            .check(from, goal, &survey, &mut nav, &mut |_| Ok(()))
+            .unwrap()
+            .is_some());
+        assert!(plan
+            .check(from, goal, &survey, &mut nav, &mut |_| Ok(()))
+            .unwrap()
+            .is_none());
+    }
 }

@@ -145,18 +145,31 @@ impl Districts {
                 && !self.direct_retries.contains(&point)
                 && xy(here, origin) >= 320 * 320
                 && xy(here, point) <= 1280 * 1280
-                && nav.can_walk(here, point)?
             {
-                visible.push(point);
+                // Центр может быть за препятствием. Проверяем также уже известные
+                // площадки, сохраняя прежний лимит одного возврата на весь район.
+                let sites = self.tried(point).unwrap_or_default();
+                for site in
+                    std::iter::once(point).chain(sites.iter().copied().filter(|&p| p != point))
+                {
+                    if (site == point
+                        || nav.same_sector(point, site) && site[2].abs_diff(point[2]) <= 32)
+                        && xy(here, site) <= 1280 * 1280
+                        && nav.can_walk(here, site)?
+                    {
+                        visible.push((point, site));
+                        break;
+                    }
+                }
             }
         }
-        for point in visible {
+        for (point, site) in visible {
             self.direct_retries.insert(point);
             self.reached(point);
             self.reopened += 1;
             sectors.push(point);
             record(&format!(
-                "event=city_sector_reopened point={point:?} origin={here:?} reason=direct_path"
+                "event=city_sector_reopened point={point:?} origin={here:?} reason=direct_path site={site:?}"
             ))?;
         }
         Ok(())
@@ -282,6 +295,135 @@ impl Survey {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sector_edge_does_not_trigger_a_return_or_credit_a_visit() {
+        use super::super::{ActorSummary, Candidate, NavFailure, WalkMode};
+        let mut run = super::super::super::tests::flat_navigation();
+        let origin = [152, 152, 0];
+        let goal = [352, 152, 0];
+        run.city = Some(Survey::new(super::super::GLUDIN, vec![]));
+        run.route_position = Some(origin);
+        run.client_tick = Some(1);
+        let candidate = Candidate {
+            actor: ActorSummary {
+                id: 0,
+                position: goal,
+                kind: 0,
+                dead: false,
+                attackable: false,
+            },
+            preview: Some(vec![[155, 152, 0]]),
+        };
+        let mut stream = std::io::Cursor::new(Vec::new());
+        let mut events = Vec::new();
+        let result = run.navigate(
+            &mut stream,
+            origin,
+            candidate,
+            SECTOR_RADIUS,
+            WalkMode::Route,
+            &mut |line| {
+                events.push(line.to_owned());
+                Ok(())
+            },
+        );
+        assert_eq!(result, Err(NavFailure::SectorEscaped));
+        assert!(
+            events
+                .iter()
+                .any(|line| line.contains("event=city_sector_edge ")),
+            "{events:?}"
+        );
+        assert!(stream.into_inner().is_empty());
+        assert_eq!(run.route_position, Some(origin));
+    }
+
+    #[test]
+    #[ignore = "Нужна геодата Gludin"]
+    fn gludin_089_seven_short_finishes_are_on_the_supported_side_of_the_boundary() {
+        let mut run = super::super::super::tests::flat_navigation();
+        let mut nav = Navigator::new(std::env::var("EIDOLON_GEODATA_SAMPLE").unwrap());
+        nav.city_sectors([-83556, 153938, -3178], super::super::GLUDIN)
+            .unwrap();
+        run.navigator = Some(nav);
+        run.city = Some(Survey::new(super::super::GLUDIN, vec![]));
+        run.client_tick = Some(1);
+        for (primary, here, end) in [
+            (
+                [-83864, 154264, -3168],
+                [-83556, 153938, -3178],
+                [-83560, 153944, -3168],
+            ),
+            (
+                [-83256, 154312, -3168],
+                [-83270, 153937, -3178],
+                [-83272, 153944, -3168],
+            ),
+            (
+                [-83176, 154792, -3168],
+                [-83159, 154577, -3178],
+                [-83160, 154584, -3168],
+            ),
+            (
+                [-83176, 154792, -3168],
+                [-83385, 154578, -3178],
+                [-83384, 154584, -3168],
+            ),
+            (
+                [-80120, 154632, -3168],
+                [-80308, 154578, -3178],
+                [-80312, 154584, -3168],
+            ),
+            (
+                [-85784, 150424, -3042],
+                [-85685, 150097, -3063],
+                [-85688, 150104, -3048],
+            ),
+            (
+                [-85784, 150424, -3042],
+                [-85479, 150097, -3082],
+                [-85480, 150104, -3072],
+            ),
+        ] {
+            run.route_position = Some(here);
+            assert!(run.redundant_sector_step(here, end).unwrap(), "{here:?}");
+            let nav = run.navigator.as_mut().unwrap();
+            assert!(!nav.same_sector(primary, here), "{here:?}");
+            assert!(nav.same_sector(primary, end), "{end:?}");
+        }
+    }
+
+    #[test]
+    fn direct_alternative_reopens_a_district_without_crediting_it() {
+        let mut nav = super::super::super::tests::flat_navigation()
+            .navigator
+            .unwrap();
+        let mut districts = Districts::default();
+        nav.city_sectors(
+            [600, 600, 0],
+            super::super::CityBounds {
+                center: [1000, 1000],
+                radius: 896,
+            },
+        )
+        .unwrap();
+        let point = [600, 600, 0];
+        let here = [600, 200, 0];
+        let site = [448, 520, 0];
+        nav.update_actors(std::iter::once([600, 496, 0]));
+        let mut queue = vec![];
+        assert!(!nav.can_walk(here, point).unwrap());
+        districts
+            .unresolved
+            .insert(point, ([200, 600, 0], "unconfirmed_approach"));
+        districts.trials.insert(point, vec![point, site]);
+        districts
+            .reconsider_visible(here, &mut queue, &mut nav, &mut |_| Ok(()))
+            .unwrap();
+        assert_eq!(queue, [point]);
+        assert!(districts.direct_retries.contains(&point));
+    }
 
     #[test]
     fn skip_requires_two_site_checks_and_never_credits_a_visit() {
