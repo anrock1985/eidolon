@@ -147,6 +147,7 @@ pub(super) struct Survey {
     attempts: HashMap<u32, u8>,
     expiry_retries: HashSet<(u32, u32)>,
     inaccessible: HashMap<u32, u32>,
+    failed_approaches: HashMap<u32, (Position, Position, &'static str)>,
     sectors: Vec<Position>,
     coverage: coverage::Coverage,
     passing_sectors: usize,
@@ -427,9 +428,14 @@ impl Survey {
                 self.expiry_retries.clear();
             }
             for (id, previous) in retry {
+                if door == 0 && self.failed_approaches.contains_key(&id) {
+                    record(&format!("event=target_access_deferred id={id} previous_blocker={previous} reason=door_unknown"))?;
+                    continue;
+                }
                 if door == 0 && !self.expiry_retries.insert((id, previous)) {
                     continue;
                 }
+                self.failed_approaches.remove(&id);
                 self.inaccessible.remove(&id);
                 self.attempts.remove(&id);
                 record(&format!("event=target_access_recheck id={id} door_id={door} previous_blocker={previous} recheck=required"))?;
@@ -448,6 +454,7 @@ impl Survey {
             attempts: HashMap::new(),
             expiry_retries: HashSet::new(),
             inaccessible: HashMap::new(),
+            failed_approaches: HashMap::new(),
             sectors,
             coverage: Default::default(),
             passing_sectors: 0,
@@ -543,17 +550,86 @@ impl Survey {
         }
     }
 
+    // Для неподвижного NPC истечение памяти о двери не открывает путь.
+    // Смена места самого NPC или доступная позиция разговора дают новые данные.
+    fn reassess_blocked_npcs(
+        &mut self,
+        world: &WorldSnapshot,
+        position: Position,
+        nav: &mut Navigator,
+    ) -> Result<(), String> {
+        if self.inaccessible.is_empty() {
+            return Ok(());
+        }
+        for actor in &world.actors {
+            let Some(&door) = self.inaccessible.get(&actor.id) else {
+                continue;
+            };
+            if !self.eligible(actor, world.own.id)
+                || self.expiry_retries.contains(&(actor.id, door))
+            {
+                continue;
+            }
+            let Some(&(_, point, _)) = self.failed_approaches.get(&actor.id) else {
+                continue;
+            };
+            if super::trail::xy(point, actor.position) >= 80 * 80
+                || point[2].abs_diff(actor.position[2]) > 32
+                || (!actor.attackable && nav.dialog_position(position, actor.position)?)
+            {
+                self.expiry_retries.insert((actor.id, door));
+                self.inaccessible.remove(&actor.id);
+                self.failed_approaches.remove(&actor.id);
+                self.attempts.remove(&actor.id);
+            }
+        }
+        Ok(())
+    }
+
+    fn new_approach(&self, actor: &ActorSummary, from: Position) -> bool {
+        self.failed_approaches
+            .get(&actor.id)
+            .is_none_or(|&(old, point, _)| {
+                super::trail::xy(old, from) >= 320 * 320
+                    || super::trail::xy(point, actor.position) >= 80 * 80
+                    || point[2].abs_diff(actor.position[2]) > 32
+                    || old[2].abs_diff(from[2]) > 32
+            })
+    }
+
+    // При появлении ближнего подхода используем оставшуюся попытку
+    // сразу, пока NPC ещё виден. Лимит попыток при этом не сбрасываем.
+    fn closer_npc(&self, actor: &ActorSummary, from: Position, own: u32) -> bool {
+        actor.kind == 2
+            && self.eligible(actor, own)
+            && !self.visited.contains(&actor.id)
+            && !self.inaccessible.contains_key(&actor.id)
+            && self.attempts.get(&actor.id) == Some(&1)
+            && self
+                .failed_approaches
+                .get(&actor.id)
+                .is_some_and(|&(old, point, _)| {
+                    let current = super::trail::xy(from, actor.position).isqrt();
+                    current <= 640 && current + 320 <= super::trail::xy(old, point).isqrt()
+                })
+    }
+
     fn next(
         &mut self,
         world: &WorldSnapshot,
         position: Position,
         navigator: &mut Navigator,
     ) -> Result<Option<ActorSummary>, String> {
+        self.reassess_blocked_npcs(world, position, navigator)?;
         // Один повтор после исследования районов: проход мог освободиться.
         let mut candidates = world
             .actors
             .iter()
-            .filter(|actor| self.pending_actor(actor, world.own.id))
+            .filter(|actor| {
+                (self.pending_actor(actor, world.own.id)
+                    || self.closer_npc(actor, position, world.own.id))
+                    && self.new_approach(actor, position)
+            })
             .map(|actor| (*actor, actor.position, actor.id))
             .collect::<Vec<_>>();
         // После отхода ближайший NPC часто ведёт в ту же ловушку.
@@ -971,6 +1047,17 @@ fn risky_sector(origin: Position, goal: Position, path: &[Position]) -> bool {
 }
 
 impl Survey {
+    fn defer_reverse_leg(&mut self, id: u32, trap: Position) {
+        if self.sectors.is_empty() {
+            self.release_actor(id);
+            self.rollback.defer_actor_once = Some(id);
+        } else {
+            // Следующий NPC может вести назад по тому же ребру. Сохраняем
+            // проверку до выбора другого пути, оставляя повтор на конец обхода.
+            self.rollback.recent_exit = Some(trap);
+        }
+    }
+
     // Прерванный подход остаётся в статистике, но цель снова участвует
     // в общем выборе на тех же условиях, что и до начала подхода.
     fn release_actor(&mut self, id: u32) {
@@ -985,6 +1072,9 @@ impl Survey {
         self.rollback.recent_exit = None;
         self.initial_exit = None;
         self.expiry_retries.clear();
+        self.inaccessible
+            .retain(|id, _| !self.failed_approaches.contains_key(id));
+        self.failed_approaches.clear();
         self.refresh_area = AreaRefresh::Full;
         if let Some(active) = self.interrupted.take() {
             if active.id == 0 {
@@ -1123,6 +1213,15 @@ fn visit_city(
         survey
             .districts
             .reconsider(position, &mut survey.sectors, &mut record)?;
+        if survey.retrying_sectors && survey.districts.needs_view(position) {
+            navigator.update_actors(super::obstacles(&world, 0));
+            survey.districts.reconsider_visible(
+                position,
+                &mut survey.sectors,
+                navigator,
+                &mut record,
+            )?;
+        }
         survey
             .coverage
             .scan(position, &mut survey.sectors, &mut record)?;
@@ -1228,7 +1327,7 @@ fn visit_city(
                 survey.defer_district(primary, position, reason, &mut record)?;
                 continue;
             };
-            if !planning.allow_search(primary, survey.retrying_sectors, known) {
+            if !planning.allow_search(primary, chosen, survey.retrying_sectors, known) {
                 navigator.save_sector_obstacles(primary);
                 survey.defer_district(primary, position, "unconfirmed_approach", &mut record)?;
                 continue;
@@ -1322,7 +1421,7 @@ fn visit_city(
             }
             world = latest;
         }
-        let survey = run.city.as_ref().unwrap();
+        let survey = run.city.as_mut().unwrap();
         let navigator = run.navigator.as_mut().unwrap();
         if id != 0 && pass == 1 && matches!(route, Route::Found(_)) {
             if let Some(entry) = navigator.deferred_entry() {
@@ -1344,6 +1443,9 @@ fn visit_city(
                     "event=city_dialog_approach id={id} point={point:?} stand={stand:?}"
                 ))?;
             }
+        }
+        if id != 0 && matches!(route, Route::Found(_)) {
+            survey.failed_approaches.remove(&id);
         }
         if navigator.smoothing_retries > retries_before {
             record(&format!(
@@ -1420,23 +1522,22 @@ fn visit_city(
             }
             Route::Found(points) if points.is_empty() && navigator.dialog_goal().is_none() => true,
             Route::Found(points) => {
-                // Проверяем фактический первый отрезок один раз, даже если
-                // сменился NPC. Проверенный путь отхода остаётся разрешённым.
+                // Смена ID сама по себе не меняет направления первого отрезка.
                 let survey = run.city.as_mut().unwrap();
                 if let Some(trap) = survey.rollback.recent_exit.take() {
                     let alternative = world.actors.iter().any(|other| {
                         other.id != id
                             && other.kind == target.kind
                             && survey.pending_actor(other, world.own.id)
+                            && survey.new_approach(other, position)
                     });
                     if let Some(&first) = points.first() {
                         if id != 0
-                            && alternative
+                            && (alternative || !survey.sectors.is_empty())
                             && Motion::returns_to_trap(trap, position, first, point)
                         {
-                            survey.release_actor(id);
-                            survey.rollback.defer_actor_once = Some(id);
-                            record(&format!("event=recovery_route_deferred id={id} trap={trap:?} origin={position:?} first={first:?} next=alternate_actor"))?;
+                            survey.defer_reverse_leg(id, trap);
+                            record(&format!("event=recovery_route_deferred id={id} trap={trap:?} origin={position:?} first={first:?} next=alternate_route"))?;
                             continue;
                         }
                     }
@@ -1520,6 +1621,13 @@ fn visit_city(
                     ))?;
                 }
                 let cause = navigator.city_route_failure(point)?;
+                if target.kind == 2 && id != 0 {
+                    run.city
+                        .as_mut()
+                        .unwrap()
+                        .failed_approaches
+                        .insert(id, (position, point, cause));
+                }
                 record(&format!(
                     "event=city_unreachable id={id} point={point:?} cause={cause}"
                 ))?;
@@ -1640,6 +1748,9 @@ fn visit_city(
     let skipped = seen - visited;
     for id in survey.seen.difference(&survey.visited) {
         let attempts = survey.rollback.actor_attempts(*id);
+        if let Some((origin, point, cause)) = survey.failed_approaches.get(id) {
+            record(&format!("event=city_npc_route_failure id={id} origin={origin:?} point={point:?} cause={cause}"))?;
+        }
         record(&format!("event=city_unvisited id={id} attempts={attempts}"))?;
     }
     let missed = survey.districts.report(&mut record)?;

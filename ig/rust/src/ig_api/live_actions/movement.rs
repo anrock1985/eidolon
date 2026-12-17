@@ -787,6 +787,18 @@ impl ActionRun {
                 if can_check_endpoint
                     && !near_endpoint
                     && actor.id == 0
+                    && radius == RECOVERY_RADIUS
+                    && leg.next.is_none()
+                    && source == CLIENT_REPORT
+                    && observation
+                        .recovery_endpoint(self.navigator.as_mut().unwrap(), leg.waypoint)?
+                {
+                    near_endpoint = true;
+                    record(&format!("event=route_recovery_endpoint command={command} position={position:?} server={:?}", observation.destination))?;
+                }
+                if can_check_endpoint
+                    && !near_endpoint
+                    && actor.id == 0
                     && radius == FLOOR_PROBE_RADIUS
                     && source == CLIENT_REPORT
                 {
@@ -1078,9 +1090,9 @@ impl ActionRun {
                 && sent
                 && !reset_speed
                 && progress.advancing_on_long_leg(now)
-                && elapsed < limit + Duration::from_secs(10)
+                && elapsed < limit + progress.extension()
             {
-                timeout += Duration::from_secs(10);
+                timeout += progress.extension();
                 record(&format!(
                     "event=route_leg_extended command={command} timeout_ms={} remaining={:.0}",
                     timeout.as_millis(),

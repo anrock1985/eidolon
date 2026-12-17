@@ -14,7 +14,8 @@ pub(super) struct Planning {
     doors: Option<u32>,
     actors: Vec<Position>,
     rejected: HashSet<Position>,
-    speculative: HashSet<(Position, bool)>,
+    speculative: HashMap<(Position, bool), Position>,
+    alternatives: HashSet<Position>,
     checked_start: bool,
 }
 
@@ -36,6 +37,7 @@ impl Planning {
         {
             self.rejected.clear();
             self.speculative.clear();
+            self.alternatives.clear();
             self.actors = actors;
             self.doors = world.doors_revision;
         }
@@ -57,11 +59,29 @@ impl Planning {
         choices.retain(|p| !self.rejected.contains(p));
     }
 
-    pub(super) fn allow_search(&mut self, primary: Position, retry: bool, known: bool) -> bool {
+    pub(super) fn allow_search(
+        &mut self,
+        primary: Position,
+        chosen: Position,
+        retry: bool,
+        known: bool,
+    ) -> bool {
         // Без подтверждённого короткого пути полный поиск нужен хотя бы
         // один раз за проход. При одинаковом старте не перебираем вслепую
         // остальные точки этого же района после серии неудач.
-        known || self.speculative.insert((primary, retry)) || !self.slow()
+        if known {
+            return true;
+        }
+        let Some(&first) = self.speculative.get(&(primary, retry)) else {
+            self.speculative.insert((primary, retry), chosen);
+            return true;
+        };
+        // На втором проходе разрешаем один отдельный подход из другой
+        // части квадрата даже при исчерпанной предварительной разведке.
+        !self.slow()
+            || (retry
+                && super::super::trail::xy(first, chosen) >= 320 * 320
+                && self.alternatives.insert(primary))
     }
 
     pub(super) fn slow(&self) -> bool {

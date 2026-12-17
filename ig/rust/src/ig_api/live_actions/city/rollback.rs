@@ -179,6 +179,66 @@ pub(in crate::ig_api::live_actions) fn finish_inline(
     run.route_position.ok_or_else(|| TRAPPED.into())
 }
 
+// Если обычный поиск возвращает нас к ловушке, проверяем боковые
+// выходы между восемью направлениями сетки. В обе стороны нужен проход.
+fn wider_exit(
+    nav: &mut Navigator,
+    here: Position,
+    goal: ReturnGoal,
+    bounds: CityBounds,
+    excluded: &[Position],
+) -> Result<Option<Position>, String> {
+    let Some(floor) = nav.nearest_height(here)? else {
+        return Ok(None);
+    };
+    if floor.abs_diff(here[2]) > 24 {
+        return Ok(None);
+    }
+    let mut best = None;
+    let mut clearance = goal.clearance_xy(here);
+    let directions = [
+        (2, 1),
+        (2, -1),
+        (-2, 1),
+        (-2, -1),
+        (1, 2),
+        (-1, 2),
+        (1, -2),
+        (-1, -2),
+    ];
+    for scale in [32, 16, 8] {
+        for (x, y) in directions {
+            let mut point = [here[0] + x * scale, here[1] + y * scale, here[2]];
+            let gap = goal.clearance_xy(point);
+            if gap <= clearance
+                || !bounds.contains(point)
+                || excluded
+                    .iter()
+                    .any(|&old| crate::navigation::same_heading(here, old, point))
+            {
+                continue;
+            }
+            let Some(height) = nav.nearest_height(point)? else {
+                continue;
+            };
+            if height.abs_diff(here[2]) > 24 {
+                continue;
+            }
+            if height != floor {
+                point[2] = height;
+            }
+            if nav.passage_to(point).is_none()
+                && nav.can_walk(here, point)?
+                && nav.can_walk(point, here)?
+            {
+                best = Some(point);
+                clearance = gap;
+            }
+        }
+    }
+    Ok(best)
+}
+
 // Отдельный этап восстановления. Смена района не обновляет набор направлений.
 pub(super) fn leave_trap(
     run: &mut ActionRun,
@@ -187,6 +247,7 @@ pub(super) fn leave_trap(
 ) -> Result<(), String> {
     use super::super::{movement::Maneuver, trail};
     let here = run.route_position.ok_or(TRAPPED)?;
+    let bounds = run.city.as_ref().unwrap().bounds;
     let state = &mut run.city.as_mut().unwrap().rollback;
     let goal = state.pending.unwrap();
     let origin = goal.trap;
@@ -221,7 +282,18 @@ pub(super) fn leave_trap(
                 hints.push(point);
             }
         }
-        nav.client_exit(here, &excluded, &hints)?
+        // Возврат к краю после короткого выхода может снова привести
+        // к той же опоре. Сначала ищем другое подтверждаемое направление.
+        if distance < 16 && trail::xy(here, goal.origin) >= 16 * 16 {
+            let mut other = excluded.clone();
+            other.push(goal.origin);
+            match nav.client_exit(here, &other, &hints)? {
+                Some(point) => Some(point),
+                None => nav.client_exit(here, &excluded, &hints)?,
+            }
+        } else {
+            nav.client_exit(here, &excluded, &hints)?
+        }
     } else {
         None
     };
@@ -237,7 +309,7 @@ pub(super) fn leave_trap(
         history.hints.len() - hints.len(),
         usize::from(matched != 0)
     ))?;
-    let next = if let Some(point) = probe {
+    let mut next = if let Some(point) = probe {
         record(&format!(
             "event=recovery_client_exit position={here:?} point={point:?}"
         ))?;
@@ -248,6 +320,19 @@ pub(super) fn leave_trap(
             None => nav.recheck_exit(here, &excluded)?,
         }
     };
+    if probe.is_none()
+        && next.is_none_or(|point| {
+            state.exits.contains(&point) || goal.clearance_xy(point) <= distance
+        })
+    {
+        if let Some(side) = wider_exit(nav, here, goal, bounds, &excluded)? {
+            record(&format!(
+                "event=recovery_side_exit position={here:?} point={side:?} clearance_xy={}",
+                goal.clearance_xy(side)
+            ))?;
+            next = Some(side);
+        }
+    }
     let Some(point) = next else {
         record(&format!(
             "event=recovery_exhausted position={here:?} attempts={} reason=no_local_exit",
@@ -298,16 +383,18 @@ pub(super) fn leave_trap(
     if trail::xy(here, actual) < 8 * 8 {
         return record(&format!("event=recovery_stalled origin={here:?} point={point:?} position={actual:?} reason=no_progress"));
     }
-    if probe.is_some() && trail::advanced(here, actual, point) {
+    if trail::advanced(here, actual, point) {
         // Короткий подтверждённый шаг расходует попытку, но его недостигнутый
         // конец не должен запрещать следующий шаг в том же направлении.
         if let Some(last) = run.city.as_mut().unwrap().rollback.exits.last_mut() {
             *last = actual;
         }
-        run.navigator
-            .as_mut()
-            .unwrap()
-            .observe_floor(here, actual)?;
+        if probe.is_some() {
+            run.navigator
+                .as_mut()
+                .unwrap()
+                .observe_floor(here, actual)?;
+        }
     }
     record(&format!(
         "event=recovery_progress origin={origin:?} position={actual:?} clearance_xy={} minimum_xy={}",

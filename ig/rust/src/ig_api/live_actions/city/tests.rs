@@ -317,6 +317,49 @@ fn prefers_a_comparable_open_goal_without_losing_the_deferred_visit() {
 }
 
 #[test]
+fn gludin_088_two_npcs_on_the_same_reverse_leg_yield_to_another_route() {
+    let trap = [-84808, 151976, -3129];
+    let here = [-84749, 152373, -3129];
+    let first = [-84792, 152312, -3112];
+    let mut survey = Survey::new(GLUDIN, vec![[-84400, 152500, -3129]]);
+    survey.rollback.recent_exit = Some(trap);
+    for (id, goal) in [
+        (270987895, [-84816, 151056, -3127]),
+        (270964578, [-84745, 151732, -3128]),
+    ] {
+        let anchor = survey.rollback.recent_exit.take().unwrap();
+        assert!(Motion::returns_to_trap(anchor, here, first, goal));
+        survey.attempts.insert(id, 1);
+        survey.defer_reverse_leg(id, anchor);
+        assert!(!survey.pending_actor(&actor(id, 2, goal[0]), 1));
+    }
+    survey.sectors.clear();
+    assert!(survey.pending_actor(&actor(270964578, 2, -84745), 1));
+}
+
+#[test]
+fn stationary_npc_keeps_its_blocker_until_the_approach_changes() {
+    let mut survey = Survey::new(GLUDIN, vec![]);
+    let mut world = scene();
+    let mut nav = Navigator::new(std::env::temp_dir());
+    let from = [-83000, 151000, -3120];
+    survey.inaccessible.insert(3, 17220009);
+    survey
+        .failed_approaches
+        .insert(3, (from, world.actors[2].position, "outside_return_area"));
+    survey
+        .reassess_blocked_npcs(&world, from, &mut nav)
+        .unwrap();
+    assert_eq!(survey.inaccessible.get(&3), Some(&17220009));
+    world.actors[2].position[0] += 100;
+    survey
+        .reassess_blocked_npcs(&world, from, &mut nav)
+        .unwrap();
+    assert!(survey.inaccessible.is_empty());
+    assert!(survey.failed_approaches.is_empty());
+}
+
+#[test]
 fn gludin_084_after_exit_accepts_a_detour_but_recognizes_the_reverse_leg() {
     let trap = [-84808, 151976, -3129];
     let here = [-84749, 152373, -3129];
@@ -338,6 +381,29 @@ fn gludin_084_after_exit_accepts_a_detour_but_recognizes_the_reverse_leg() {
 }
 
 #[test]
+fn unchanged_npc_needs_a_new_approach_after_route_failure() {
+    let mut survey = Survey::new(GLUDIN, vec![]);
+    let npc = actor(3, 2, -82200);
+    let from = [-82000, 151000, -3120];
+    survey
+        .failed_approaches
+        .insert(npc.id, (from, npc.position, "outside_return_area"));
+    assert!(!survey.new_approach(&npc, from));
+    assert!(survey.new_approach(&npc, [-82000, 151320, -3120]));
+    assert!(survey.new_approach(&actor(3, 2, -82300), from));
+    survey.attempts.insert(npc.id, 1);
+    survey.failed_approaches.insert(
+        npc.id,
+        ([-83000, 151000, -3120], npc.position, "no_passable_route"),
+    );
+    assert!(survey.closer_npc(&npc, from, 1));
+    survey.attempts.insert(npc.id, 2);
+    assert!(!survey.closer_npc(&npc, from, 1));
+    survey.after_transfer();
+    assert!(survey.new_approach(&npc, from));
+}
+
+#[test]
 fn planning_rechecks_on_motion_door_or_actor_change_and_keeps_real_paths() {
     let mut state = planning::Planning::default();
     let mut world = scene();
@@ -346,25 +412,28 @@ fn planning_rechecks_on_motion_door_or_actor_change_and_keeps_real_paths() {
     let now = Instant::now();
     state.observe(from, &world, now);
     for i in 0..3 {
-        assert!(state.allow_search(primary, false, false));
+        assert!(state.allow_search(primary, primary, false, false));
         state.reject([1480 + i * 96, 1000, 0]);
     }
     world.actors.reverse();
     assert!(!state.obstacles_changed(&world));
     state.observe(from, &world, now);
-    assert!(!state.allow_search(primary, false, false));
-    assert!(state.allow_search(primary, true, false));
-    assert!(state.allow_search(primary, false, true));
+    assert!(!state.allow_search(primary, primary, false, false));
+    assert!(state.allow_search(primary, primary, true, false));
+    assert!(state.allow_search(primary, primary, false, true));
+    assert!(!state.allow_search(primary, [1600, 1000, 0], true, false));
+    assert!(state.allow_search(primary, [1800, 1000, 0], true, false));
+    assert!(!state.allow_search(primary, [1900, 1000, 0], true, false));
     let mut choices = vec![primary];
     state.filter(&mut choices);
     assert!(choices.is_empty());
     world.doors_revision = Some(8);
     state.observe(from, &world, now);
-    assert!(state.allow_search(primary, false, false));
+    assert!(state.allow_search(primary, primary, false, false));
     world.actors.push(actor(999, 2, 900));
     assert!(state.obstacles_changed(&world));
     state.observe(from, &world, now);
-    assert!(state.allow_search(primary, false, false));
+    assert!(state.allow_search(primary, primary, false, false));
     state.observe([1400, 1000, 0], &world, now);
     assert!(!state.slow());
 }

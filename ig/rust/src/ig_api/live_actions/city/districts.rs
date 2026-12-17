@@ -13,6 +13,8 @@ pub(super) struct Districts {
     unresolved: BTreeMap<Position, (Position, &'static str)>,
     rejected_sites: HashMap<Position, HashSet<Position>>,
     reconsidered: HashSet<Position>,
+    direct_retries: HashSet<Position>,
+    last_view: Option<Position>,
     reopened: usize,
     pub(super) changed: usize,
 }
@@ -114,6 +116,47 @@ impl Districts {
             sectors.push(point);
             record(&format!(
                 "event=city_sector_reopened point={point:?} origin={here:?} reason=closer_origin"
+            ))?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn needs_view(&self, here: Position) -> bool {
+        !self.unresolved.is_empty()
+            && self.last_view.is_none_or(|old| {
+                super::super::trail::xy(here, old) >= 160 * 160 || here[2].abs_diff(old[2]) > 32
+            })
+    }
+
+    // Сбоку может открыться прямая дорога без заметного сокращения
+    // расстояния до района. Проверяем только близкие неподтверждённые цели.
+    pub(super) fn reconsider_visible(
+        &mut self,
+        here: Position,
+        sectors: &mut Vec<Position>,
+        nav: &mut Navigator,
+        record: &mut impl FnMut(&str) -> Result<(), String>,
+    ) -> Result<(), String> {
+        use super::super::trail::xy;
+        self.last_view = Some(here);
+        let mut visible = Vec::new();
+        for (&point, &(origin, reason)) in &self.unresolved {
+            if reason == "unconfirmed_approach"
+                && !self.direct_retries.contains(&point)
+                && xy(here, origin) >= 320 * 320
+                && xy(here, point) <= 1280 * 1280
+                && nav.can_walk(here, point)?
+            {
+                visible.push(point);
+            }
+        }
+        for point in visible {
+            self.direct_retries.insert(point);
+            self.reached(point);
+            self.reopened += 1;
+            sectors.push(point);
+            record(&format!(
+                "event=city_sector_reopened point={point:?} origin={here:?} reason=direct_path"
             ))?;
         }
         Ok(())
@@ -319,6 +362,30 @@ mod tests {
             .unwrap();
         assert!(sectors.is_empty());
         assert_eq!(districts.report(&mut |_| Ok(())).unwrap(), 1);
+    }
+
+    #[test]
+    fn direct_path_from_the_side_reopens_an_unconfirmed_district_only_once() {
+        let mut nav = super::super::super::tests::flat_navigation()
+            .navigator
+            .unwrap();
+        let mut districts = Districts::default();
+        let point = [600, 600, 0];
+        let from = [200, 600, 0];
+        let here = [600, 200, 0];
+        let mut sectors = Vec::new();
+        for _ in 0..2 {
+            districts
+                .unresolved
+                .insert(point, (from, "unconfirmed_approach"));
+            districts
+                .reconsider_visible(from, &mut sectors, &mut nav, &mut |_| Ok(()))
+                .unwrap();
+            districts
+                .reconsider_visible(here, &mut sectors, &mut nav, &mut |_| Ok(()))
+                .unwrap();
+        }
+        assert_eq!(sectors, [point]);
     }
 
     #[test]

@@ -605,6 +605,14 @@ impl Progress {
             && (self.best_distance as f64).sqrt() <= self.initial_distance / 2.0
     }
 
+    // Оценка по средней скорости защищает длинные прямые от фиксированного
+    // обрыва на 30-й секунде. Повторно продлевать один отрезок нельзя.
+    fn extension(&self) -> Duration {
+        let remaining = (self.best_distance as f64).sqrt();
+        let seconds = (remaining / self.speed().max(1.0)).ceil() as u64;
+        Duration::from_secs(seconds.saturating_add(3).clamp(10, 25))
+    }
+
     fn observe(&mut self, position: Position, waypoint: Position, now: Instant) {
         let distance = distance_squared(position, waypoint);
         if self.last_report.is_none() || distance < self.best_distance {
@@ -841,6 +849,33 @@ impl MovementObservation {
         let along = (dx * delta(0, end) + dy * delta(1, end)) / length;
         let across = (dx * delta(1, end) - dy * delta(0, end)) / length;
         (across.abs() <= 16.0 && (-16.0..=length - 48.0).contains(&along)).then_some(end)
+    }
+
+    // При отходе сервер может указывать высоту пола ниже позиции персонажа.
+    // Достоверность слоя и остатка пути проверяет навигатор.
+    fn recovery_endpoint(&self, nav: &mut Navigator, waypoint: Position) -> Result<bool, String> {
+        let (Some(client), Some(end), None) = (self.client, self.destination, self.actual) else {
+            return Ok(false);
+        };
+        let (Some(sent), Some((tick, point))) = (client.observed_tick, client.report) else {
+            return Ok(false);
+        };
+        if tick <= sent
+            || client.destination != waypoint
+            || trail::xy(point, end) > 8 * 8
+            || point[2].abs_diff(end[2]) > 24
+            || trail::xy(point, waypoint) > 16 * 16
+            || point[2].abs_diff(waypoint[2]) > 16
+            || trail::xy(client.origin, point) < 16 * 16
+            || trail::xy(client.origin, waypoint) <= trail::xy(point, waypoint)
+            || nav.passage_to(waypoint).is_some()
+        {
+            return Ok(false);
+        }
+        Ok(nav.has_start_layer(point)?
+            && nav.same_cell(point, end)?
+            && nav.can_walk(point, waypoint)?
+            && nav.can_walk(waypoint, point)?)
     }
 
     // В 0.2.76 последний отчёт часто отставал от назначения на 5–9 единиц.
@@ -1330,6 +1365,23 @@ impl ActionRun {
         Ok(waypoints)
     }
 
+    fn redundant_sector_step(
+        &mut self,
+        position: Position,
+        waypoint: Position,
+    ) -> Result<bool, String> {
+        let Some(nav) = self.navigator.as_mut() else {
+            return Ok(false);
+        };
+        Ok(self.city.is_some()
+            && self.route_position == Some(position)
+            && self.client_tick.is_some()
+            && trail::xy(position, waypoint) <= 8 * 8
+            && position[2].abs_diff(waypoint[2]) <= 16
+            && nav.passage_to(waypoint).is_none()
+            && nav.same_cell(position, waypoint)?)
+    }
+
     fn navigate(
         &mut self,
         stream: &mut (impl Read + Write),
@@ -1537,6 +1589,26 @@ impl ActionRun {
                 }
                 if changed {
                     record("event=route_kept_door")?;
+                }
+                if sector
+                    && index + 1 == waypoints.len()
+                    && self.redundant_sector_step(position, waypoint)?
+                {
+                    let inside = distance_squared(position, target.position)
+                        <= u128::from(radius).pow(2)
+                        && self.navigator.as_ref().unwrap().accepts_sector_end(
+                            position,
+                            target.position,
+                            radius,
+                        )
+                        && self.clear_to_target(position, target.position)?;
+                    record(&format!("event=city_sector_micro_step position={position:?} waypoint={waypoint:?} inside={inside}"))?;
+                    if inside {
+                        return Ok(0);
+                    }
+                    return Err(NavFailure::Unreachable(
+                        "ERR-IG-035: короткий шаг не подтверждает вход в район".into(),
+                    ));
                 }
                 if let Some(timer) = &target_budget {
                     // После истечения бюджета не начинаем новый отрезок.

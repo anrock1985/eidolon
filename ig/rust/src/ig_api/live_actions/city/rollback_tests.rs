@@ -687,6 +687,260 @@ fn gludin_084_only_resumes_before_the_fixed_deadline() {
 }
 
 #[test]
+#[ignore = "Нужна геодата Gludin"]
+fn gludin_088_micro_steps_need_a_client_position_on_the_same_layer() {
+    let mut run = session(TARGET);
+    run.navigator = Some(Navigator::new(
+        std::env::var("EIDOLON_GEODATA_SAMPLE").unwrap(),
+    ));
+    for (here, waypoint) in [
+        ([-85607, 150097, -3070], [-85608, 150104, -3056]),
+        ([-83589, 148178, -3146], [-83592, 148184, -3136]),
+    ] {
+        run.route_position = Some(here);
+        assert!(
+            run.redundant_sector_step(here, waypoint).unwrap(),
+            "{here:?}"
+        );
+        run.route_position = None;
+        assert!(!run.redundant_sector_step(here, waypoint).unwrap());
+    }
+}
+
+#[test]
+#[ignore = "Нужна геодата Gludin"]
+fn gludin_088_dialog_from_logged_origins() {
+    let mut nav = Navigator::new(std::env::var("EIDOLON_GEODATA_SAMPLE").unwrap());
+    use crate::doors::{Doors, State};
+    let root = crate::run_log::create_run_directory(&std::env::temp_dir(), "gludin-088").unwrap();
+    let mut record = |_: &str| Ok(());
+    nav.bind_doors(Doors::load(&root, &root, 1, 2, &mut record).unwrap());
+    std::fs::remove_dir_all(&root).unwrap();
+    nav.city_sectors([-85608, 150104, -3088], GLUDIN).unwrap();
+    for (door, from, npc) in [
+        (17220012, [-79854, 150058, -3044], [-79357, 150232, -3037]),
+        (17220009, [-83890, 151797, -3129], [-84596, 152253, -3125]),
+        (17220005, [-84998, 152833, -3171], [-84276, 153321, -3161]),
+        (17220013, [-78980, 152573, -3170], [-79587, 151436, -3041]),
+    ] {
+        // Наблюдавшиеся и ещё удерживаемые закрытые двери в попытке №2.
+        let closed_ids = match door {
+            17220012 => 5..=14,
+            17220009 => 1..=14,
+            17220005 => 1..=10,
+            17220013 => 3..=14,
+            _ => unreachable!(),
+        };
+        let closed_doors = closed_ids
+            .filter(|&i| door != 17220013 || !matches!(i, 9 | 10))
+            .map(|i| (17220000 + i, State::Closed));
+        nav.apply_door_updates(closed_doors, &mut record).unwrap();
+        assert_eq!(nav.city_route_failure(npc).unwrap(), "outside_return_area");
+        let closed = nav
+            .route_with_passages(from, npc, VISIT_RADIUS, &mut record)
+            .unwrap();
+        assert_eq!(closed, Route::Unreachable, "{door}");
+        assert_eq!(nav.blocking_door_id(), Some(door));
+        nav.apply_door_updates((1..=14).map(|i| (17220000 + i, State::Open)), &mut record)
+            .unwrap();
+        assert!(matches!(
+            nav.dialog_approach(from, npc, false).unwrap(),
+            Route::Found(_)
+        ));
+        let (_, stand) = nav.dialog_goal().unwrap();
+        assert!(nav.dialog_position(stand, npc).unwrap());
+        assert_ne!(stand, npc);
+    }
+}
+
+#[test]
+#[ignore = "Нужна геодата Gludin"]
+fn gludin_088_stalled_second_exit_keeps_the_side_open() {
+    let mut nav = Navigator::new(std::env::var("EIDOLON_GEODATA_SAMPLE").unwrap());
+    let here = [-84808, 151969, -3129];
+    let failed = [-84808, 152001, -3129];
+    nav.avoid_obstruction([-84813, 151923, -3129], false);
+    let west = [-84840, 151969, -3129];
+    assert!(!nav.actors_clear(here, west));
+    assert_eq!(nav.client_exit(here, &[failed], &[]).unwrap(), Some(west));
+    assert!(!nav.actors_clear(here, west));
+    nav.update_actors([west].into_iter());
+    assert!(!nav.client_exit_valid(here, west).unwrap());
+    nav.update_actors(std::iter::empty());
+    let mut run = session(TARGET);
+    run.navigator = Some(nav);
+    run.city = Some(Survey::new(GLUDIN, vec![]));
+    let state = &mut run.city.as_mut().unwrap().rollback;
+    state.require_exit(ReturnGoal {
+        trap: [-84808, 151953, -3129],
+        origin: [-84833, 151958, -3129],
+        steps: 5,
+    });
+    state.exits.extend([here, failed]);
+    run.route_position = Some(here);
+    run.snapshot_position = here;
+    run.client_tick = Some(514915671);
+    run.steering.trail.sample(514915328, here);
+    run.steering.trail.sample(514915671, here);
+    // В журнале на этой позиции наступил отказ. Ответ на новый шаг синтетический.
+    let mut replies = Vec::new();
+    hall_movement(&mut replies, 6, here, west, 514916000, &[(514916400, west)]);
+    let mut stream = Snapshots(Cursor::new(replies), Vec::new());
+    leave_trap(&mut run, &mut stream, &mut |_| Ok(())).unwrap();
+    assert_eq!(run.route_position, Some(west));
+    assert!(run.city.unwrap().rollback.pending.is_some());
+}
+
+#[test]
+#[ignore = "Нужна геодата Gludin"]
+fn gludin_088_exit_checks_clearance_from_both_anchors() {
+    let mut nav = Navigator::new(std::env::var("EIDOLON_GEODATA_SAMPLE").unwrap());
+    for (here, trap, origin, steps) in [
+        (
+            [-84810, 151950, -3129],
+            [-84808, 151953, -3129],
+            [-84833, 151958, -3129],
+            5,
+        ),
+        (
+            [-84810, 151949, -3129],
+            [-84808, 151953, -3129],
+            [-84833, 151958, -3129],
+            5,
+        ),
+        (
+            [-84749, 152373, -3129],
+            [-84808, 151976, -3129],
+            [-84749, 152373, -3129],
+            30,
+        ),
+    ] {
+        let goal = ReturnGoal {
+            trap,
+            origin,
+            steps,
+        };
+        let candidate = if steps == 5 {
+            nav.client_exit(here, &[origin], &[]).unwrap()
+        } else {
+            wider_exit(&mut nav, here, goal, GLUDIN, &[]).unwrap()
+        };
+        let next = candidate.unwrap_or_else(|| panic!("Нет выхода из {here:?}"));
+        assert!(goal.clearance_xy(next) > goal.clearance_xy(here));
+        assert!(goal.clearance_xy(next) < goal.minimum_xy());
+        if steps == 5 {
+            let mut run = session(TARGET);
+            run.city = Some(Survey::new(GLUDIN, vec![]));
+            run.city.as_mut().unwrap().rollback.require_exit(goal);
+            run.navigator = Some(Navigator::new(
+                std::env::var("EIDOLON_GEODATA_SAMPLE").unwrap(),
+            ));
+            run.route_position = Some(here);
+            run.snapshot_position = here;
+            run.steering.trail.sample(80, origin);
+            run.steering.trail.sample(100, here);
+            let mut replies = Vec::new();
+            hall_movement(&mut replies, 6, here, next, 1000, &[(1600, next)]);
+            let mut stream = Snapshots(Cursor::new(replies), Vec::new());
+            leave_trap(&mut run, &mut stream, &mut |_| Ok(())).unwrap();
+            assert_eq!(run.route_position, Some(next));
+            assert!(run.city.unwrap().rollback.pending.is_some());
+        }
+    }
+}
+
+#[test]
+#[ignore = "Нужна геодата Gludin"]
+fn gludin_088_recovery_uses_the_reported_floor() {
+    use super::super::super::{movement::Maneuver, MovementObservation, RECOVERY_RADIUS};
+
+    let mut nav = Navigator::new(std::env::var("EIDOLON_GEODATA_SAMPLE").unwrap());
+    for (origin, waypoint, server, tick, reports) in [
+        (
+            [-84618, 148818, -3138],
+            [-84720, 148598, -3165],
+            [-84712, 148600, -3184],
+            510058031,
+            &[
+                (510059328, [-84688, 148655, -3155]),
+                (510059625, [-84709, 148605, -3164]),
+            ][..],
+        ),
+        (
+            [-84261, 148817, -3139],
+            [-84231, 148721, -3150],
+            [-84232, 148728, -3168],
+            525814031,
+            &[(525814843, [-84234, 148734, -3149])][..],
+        ),
+    ] {
+        let actual = reports.last().unwrap().1;
+        let leg = RouteLeg {
+            origin,
+            waypoint,
+            next: None,
+            source: WalkMode::Route,
+        };
+        let mut observation = MovementObservation::for_leg(1, 1, &leg);
+        observation.destination = Some(server);
+        observation.client.as_mut().unwrap().observed_tick = Some(10);
+        observation.client.as_mut().unwrap().report = Some((11, actual));
+        assert!(
+            observation.recovery_endpoint(&mut nav, waypoint).unwrap(),
+            "{actual:?}"
+        );
+        let mut run = session(TARGET);
+        run.city = Some(Survey::new(GLUDIN, vec![]));
+        run.navigator = Some(Navigator::new(
+            std::env::var("EIDOLON_GEODATA_SAMPLE").unwrap(),
+        ));
+        run.route_position = Some(origin);
+        run.snapshot_position = origin;
+        let mut replies = Vec::new();
+        movement_frames(
+            &mut replies,
+            6,
+            origin,
+            waypoint,
+            tick,
+            reports,
+            Some(server),
+        );
+        let mut stream = Snapshots(Cursor::new(replies), Vec::new());
+        let result = run.maneuver(
+            &mut stream,
+            origin,
+            waypoint,
+            Maneuver::Local(RECOVERY_RADIUS),
+            &mut |_| Ok(()),
+        );
+        assert!(matches!(result.unwrap(), LegOutcome::Arrived(point, ..) if point == actual));
+        observation.client.as_mut().unwrap().report = Some((10, actual));
+        assert!(!observation.recovery_endpoint(&mut nav, waypoint).unwrap());
+        observation.client.as_mut().unwrap().report = Some((11, actual));
+        observation.destination = Some([server[0], server[1], server[2] - 64]);
+        assert!(!observation.recovery_endpoint(&mut nav, waypoint).unwrap());
+    }
+}
+
+#[test]
+fn gludin_088_extension_accounts_for_remaining_distance() {
+    let leg = RouteLeg {
+        origin: [-84989, 152773, -3168],
+        waypoint: [-78408, 152712, -3168],
+        next: None,
+        source: WalkMode::Route,
+    };
+    let start = Instant::now();
+    let mut progress = super::super::super::Progress::new(&leg, start);
+    let now = start + Duration::from_secs(20);
+    progress.observe([-81503, 152712, -3168], leg.waypoint, now);
+    assert!(progress.advancing_on_long_leg(now));
+    assert_eq!(progress.extension(), Duration::from_secs(21));
+    assert!(!progress.advancing_on_long_leg(now + Duration::from_secs(2)));
+}
+
+#[test]
 fn gludin_087_progress_requires_recent_motion_without_resync() {
     let leg = RouteLeg {
         origin: [-82013, 152817, -3178],
