@@ -304,6 +304,13 @@ fn monitor_login(
         let (input, outcome) = match first {
             LiveEvent::Stop(input) => {
                 cancelled.store(true, Ordering::Release);
+                if agent.session.load(Ordering::Acquire) == 0 {
+                    // В серии 0.2.90 подтверждение занимало до 17,2 с от запуска.
+                    let timeout = Duration::from_secs(20);
+                    log.record("event=close_wait_launch timeout_ms=20000")?;
+                    let result = super::wait_for_launch_on_stop(&agent.session, &incoming, timeout);
+                    log.record(format_args!("event=close_wait_finished result={result}"))?;
+                }
                 (input, Ok(Completion::Stopped))
             }
             LiveEvent::Finished(result) => {

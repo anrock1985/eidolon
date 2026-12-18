@@ -11,6 +11,7 @@ const POSITION_POLLS: usize = 8;
 pub(super) struct Rollback {
     pub(super) pending: Option<ReturnGoal>,
     exits: Vec<Position>,
+    exit_rechecked: bool,
     pub(super) recent_exit: Option<Position>,
     goals: HashMap<(u32, Position), GoalHistory>,
     pub(super) defer_actor_once: Option<u32>,
@@ -32,6 +33,7 @@ impl Rollback {
         self.recent_exit = None;
         self.pending = None;
         self.exits.clear();
+        self.exit_rechecked = false;
     }
     // Перемещение NPC и смена площадки внутри района не дают нового бюджета.
     fn history(&mut self, id: u32, primary: Position) -> &mut GoalHistory {
@@ -131,6 +133,7 @@ fn wait_for_position(
     ))?;
     println!("Ожидаю свежую позицию клиента. Движение приостановлено.");
     let mut snapshots = 0;
+    let initial_revision = run.oldest_revision;
     while now() < deadline {
         let result = refresh(run, stream, true, 1, record);
         let received = now();
@@ -153,12 +156,20 @@ fn wait_for_position(
         thread::sleep(POLL_INTERVAL.min(deadline.duration_since(received)));
     }
     let finished = now();
+    let state = if snapshots == 0 {
+        "no_snapshot"
+    } else if run.oldest_revision == initial_revision {
+        "world_and_position_stale"
+    } else {
+        "position_stale"
+    };
     let age = run
         .client_report_at
         .map(|time| finished.saturating_duration_since(time).as_millis());
     record(&format!(
-        "event=city_position_timeout reason=no_fresh_position elapsed_ms={} budget_ms={} tick={:?} position={:?} report_age_ms={age:?} action=end_attempt snapshots={snapshots}",
-        finished.duration_since(started).as_millis(), POSITION_WAIT.as_millis(), run.client_tick, run.route_position
+        "event=city_position_timeout reason=no_fresh_position elapsed_ms={} budget_ms={} tick={:?} position={:?} report_age_ms={age:?} action=end_attempt snapshots={snapshots} state={state} initial_revision={initial_revision} revision={} world_position={:?}",
+        finished.duration_since(started).as_millis(), POSITION_WAIT.as_millis(), run.client_tick,
+        run.route_position, run.oldest_revision, run.steering.world_position
     ))?;
     Err("ERR-IG-025: истёк срок ожидания свежей позиции клиента".into())
 }
@@ -274,7 +285,8 @@ pub(super) fn leave_trap(
     }
     let history = &run.steering.trail;
     let mut hints = Vec::new();
-    let probe = if history.stable_height(here) {
+    let stable_height = history.stable_height(here);
+    let probe = if stable_height {
         // Сохранённая опора помогает выбрать направление лишь в пределах
         // одного шага. Проходимость самого шага проверяет client_exit.
         for &point in &history.hints {
@@ -334,9 +346,22 @@ pub(super) fn leave_trap(
         }
     }
     let Some(point) = next else {
+        // После короткого шага состав препятствий и опора могут измениться.
+        // На весь выход даём одну перепроверку, сохраняя отклонённые направления.
+        if !state.exit_rechecked && run.client_tick.is_some() && state.exits.len() < 24 {
+            state.exit_rechecked = true;
+            thread::sleep(POLL_INTERVAL);
+            let fresh = refresh(run, stream, true, 1, record)?;
+            record(&format!(
+                "event=city_exit_recheck position={here:?} stable_height={stable_height} fresh={fresh:?}"
+            ))?;
+            if fresh.is_some() {
+                return Ok(());
+            }
+        }
         record(&format!(
-            "event=recovery_exhausted position={here:?} attempts={} reason=no_local_exit",
-            state.exits.len()
+            "event=recovery_exhausted position={here:?} attempts={} reason=no_local_exit stable_height={stable_height} clearance_xy={distance} excluded={}",
+            run.city.as_ref().unwrap().rollback.exits.len(), excluded.len()
         ))?;
         return Err(TRAPPED.into());
     };
@@ -421,6 +446,17 @@ pub(super) fn recover(
     let needs_report = match error {
         NavFailure::Fatal(text) if text == TRAPPED => false,
         NavFailure::PositionLost => true,
+        // Неподтверждённый переход возвращает подробную ошибку отрезка.
+        // Он не разрешает ни зачёт прохода, ни откат по последней точке.
+        NavFailure::Fatal(text)
+            if stage == "walk" && text.starts_with(crate::navigation::LEG_TIMEOUT_PREFIX) =>
+        {
+            record(&format!(
+                "event=city_leg_unconfirmed id={id} next=wait_for_position tick={:?} world_position={:?}",
+                run.client_tick, run.steering.world_position
+            ))?;
+            true
+        }
         NavFailure::Fatal(text) if needs_client_report(text) => true,
         NavFailure::Fatal(text) if text == TIMEOUT => {
             if stage == "dialog" {
@@ -595,6 +631,226 @@ mod observation_tests {
         world
     }
 
+    fn hall_with_target(position: Position, seq: u32, selected: u32) -> Vec<u8> {
+        let mut world = hall_snapshot(position, seq);
+        // После ID цели идут счётчик объектов, один NPC и счётчик предметов.
+        let offset = world.len() - 2 - 51 - 2 - 4;
+        world[offset..offset + 4].copy_from_slice(&selected.to_le_bytes());
+        world
+    }
+
+    fn ack(replies: &mut Vec<u8>, seq: u32) {
+        let mut body = 1u32.to_le_bytes().to_vec();
+        body.extend(seq.to_le_bytes());
+        body.extend([0; 6]);
+        write_frame(replies, 0x31, seq, &body).unwrap();
+    }
+
+    fn dialog(replies: &mut Vec<u8>, revision: u32) {
+        let mut body = 1u32.to_le_bytes().to_vec();
+        body.extend(revision.to_le_bytes());
+        body.extend(2u16.to_le_bytes());
+        body.extend(32u16.to_le_bytes());
+        body.extend(2u32.to_le_bytes());
+        body.extend([0; 6]);
+        write_frame(replies, 0x40, 0, &body).unwrap();
+    }
+
+    #[test]
+    fn nearby_npc_requires_selection_even_without_a_walk() {
+        let start = [-84596, 152191, -3125];
+        for (previous, expected) in [(0, vec![6, 3]), (9, vec![6, 3]), (0, vec![6]), (2, vec![3])] {
+            let mut run = super::super::super::tests::flat_navigation();
+            run.navigator = None;
+            run.snapshot_position = start;
+            run.city = Some(Survey::new(GLUDIN, Vec::new()));
+            let mut replies = Vec::new();
+            write_frame(&mut replies, 0x53, 6, &hall_with_target(start, 6, previous)).unwrap();
+            ack(&mut replies, 7);
+            if expected.len() == 2 {
+                // Подтверждение команды приходит раньше смены цели в мире.
+                write_frame(&mut replies, 0x53, 8, &hall_with_target(start, 6, previous)).unwrap();
+                write_frame(&mut replies, 0x53, 9, &hall_with_target(start, 9, 2)).unwrap();
+                ack(&mut replies, 10);
+            }
+            let seq = if expected.len() == 2 { 11 } else { 8 };
+            dialog(&mut replies, seq);
+            write_frame(&mut replies, 0x53, seq, &hall_with_target(start, seq, 2)).unwrap();
+            let mut stream = Snapshots(Cursor::new(replies), Vec::new());
+            assert!(run
+                .try_dialog(&mut stream, 2, 80, None, &mut |_| Ok(()))
+                .unwrap());
+            let commands: Vec<_> = stream
+                .1
+                .iter()
+                .map(|body| {
+                    assert_eq!(&body[2..6], &2u32.to_le_bytes());
+                    u16::from_le_bytes([body[0], body[1]])
+                })
+                .collect();
+            assert_eq!(commands, expected);
+        }
+    }
+
+    #[test]
+    fn page_ahead_of_selection_snapshot_prevents_duplicate_action() {
+        let start = [-84596, 152191, -3125];
+        let mut run = super::super::super::tests::flat_navigation();
+        run.navigator = None;
+        run.snapshot_position = start;
+        run.city = Some(Survey::new(GLUDIN, Vec::new()));
+        let mut replies = Vec::new();
+        write_frame(&mut replies, 0x53, 6, &hall_snapshot(start, 6)).unwrap();
+        ack(&mut replies, 7);
+        dialog(&mut replies, 9);
+        for seq in [8, 9] {
+            write_frame(&mut replies, 0x53, seq, &hall_with_target(start, seq, 2)).unwrap();
+        }
+        let mut stream = Snapshots(Cursor::new(replies), Vec::new());
+        assert!(run
+            .try_dialog(&mut stream, 2, 80, None, &mut |_| Ok(()))
+            .unwrap());
+        assert_eq!(stream.1.len(), 1);
+        assert_eq!(&stream.1[0][..2], &6u16.to_le_bytes());
+    }
+
+    #[test]
+    fn selection_does_not_authorize_action_on_another_target_or_after_displacement() {
+        let start = [-84596, 152191, -3125];
+        for (selected, position) in [(7, start), (2, [-84596, 152100, -3125])] {
+            let mut run = super::super::super::tests::flat_navigation();
+            run.navigator = None;
+            run.snapshot_position = start;
+            run.city = Some(Survey::new(GLUDIN, Vec::new()));
+            let mut replies = Vec::new();
+            write_frame(&mut replies, 0x53, 6, &hall_snapshot(start, 6)).unwrap();
+            ack(&mut replies, 7);
+            client_report(&mut replies, 100, position);
+            write_frame(
+                &mut replies,
+                0x53,
+                8,
+                &hall_with_target(position, 8, selected),
+            )
+            .unwrap();
+            let mut stream = Snapshots(Cursor::new(replies), Vec::new());
+            assert_eq!(
+                run.try_dialog(&mut stream, 2, 80, None, &mut |_| Ok(())),
+                Err(TARGET_LOST.into())
+            );
+            assert_eq!(stream.1.len(), 1);
+            assert_eq!(&stream.1[0][..2], &6u16.to_le_bytes());
+        }
+    }
+
+    fn client_report(replies: &mut Vec<u8>, tick: u64, position: Position) {
+        let mut event = 1u32.to_le_bytes().to_vec();
+        event.extend(6u32.to_le_bytes());
+        event.extend(10u16.to_le_bytes());
+        event.extend(1u32.to_le_bytes());
+        event.extend(1u32.to_le_bytes());
+        event.extend(tick.to_le_bytes());
+        for coordinate in position.into_iter().chain([0]) {
+            event.extend(coordinate.to_le_bytes());
+        }
+        write_frame(replies, 0x40, 0, &event).unwrap();
+    }
+
+    #[test]
+    fn no_safe_exit_rechecks_once_without_forgetting_attempts() {
+        let here = [600, 600, 512];
+        let mut run = super::super::super::tests::flat_navigation();
+        run.route_position = Some(here);
+        run.client_tick = Some(100);
+        let bounds = CityBounds {
+            center: [600, 600],
+            radius: 800,
+        };
+        let mut survey = Survey::new(bounds, vec![]);
+        let goal = ReturnGoal {
+            origin: here,
+            trap: here,
+            steps: 5,
+        };
+        survey.rollback.require_exit(goal);
+        survey.rollback.exits.push([600, 632, 512]);
+        run.city = Some(survey);
+        let mut replies = Vec::new();
+        client_report(&mut replies, 101, here);
+        write_frame(&mut replies, 0x53, 6, &hall_snapshot(here, 6)).unwrap();
+        let mut stream = Snapshots(Cursor::new(replies), Vec::new());
+        leave_trap(&mut run, &mut stream, &mut |_| Ok(())).unwrap();
+        assert_eq!(run.client_tick, Some(101));
+        assert_eq!(
+            leave_trap(&mut run, &mut stream, &mut |_| Ok(())),
+            Err(TRAPPED.into())
+        );
+        assert!(stream.1.is_empty());
+        let state = &mut run.city.as_mut().unwrap().rollback;
+        assert_eq!(state.exits, vec![[600, 632, 512]]);
+        assert!(state.pending.is_some());
+        state.clear_pending();
+        assert!(!state.exit_rechecked);
+    }
+
+    #[test]
+    fn unconfirmed_passage_090_waits_for_new_tick_in_both_directions() {
+        for (origin, waypoint, last) in [
+            (
+                [-84326, 150094, -3129],
+                [-84536, 150088, -3112],
+                [-84526, 150254, -3129],
+            ),
+            (
+                [-84538, 150082, -3127],
+                [-84328, 150088, -3112],
+                [-84485, 150254, -3130],
+            ),
+        ] {
+            let mut run = super::super::super::tests::flat_navigation();
+            run.navigator = None;
+            run.route_position = Some(last);
+            run.client_tick = Some(100);
+            run.city = Some(Survey::new(GLUDIN, Vec::new()));
+            let target = ActorSummary {
+                id: 2,
+                kind: 2,
+                position: waypoint,
+                dead: false,
+                attackable: false,
+            };
+            let leg = RouteLeg {
+                origin,
+                waypoint,
+                next: None,
+                source: WalkMode::Route,
+            };
+            let mut error = match run.expired_leg(&leg, target, None, Some(last)) {
+                Err(reason) => NavFailure::from(reason),
+                Ok(_) => panic!("Проход без свежего отчёта нельзя зачесть"),
+            };
+            let mut replies = Vec::new();
+            client_report(&mut replies, 100, last);
+            write_frame(&mut replies, 0x53, 6, &hall_snapshot(waypoint, 6)).unwrap();
+            client_report(&mut replies, 101, last);
+            write_frame(&mut replies, 0x53, 7, &hall_snapshot(waypoint, 7)).unwrap();
+            let mut stream = Snapshots(Cursor::new(replies), Vec::new());
+            assert!(recover(
+                &mut run,
+                &mut stream,
+                target,
+                "walk",
+                &mut error,
+                &mut |_| Ok(())
+            )
+            .unwrap());
+            assert_eq!(run.client_tick, Some(101));
+            assert_eq!(run.route_position, Some(last));
+            assert!(run.city.unwrap().visited.is_empty());
+            assert!(stream.1.is_empty());
+        }
+    }
+
     #[test]
     fn brief_loss_during_motion_only_rechecks_the_same_npc() {
         let origin = [-84596, 152100, -3125];
@@ -661,7 +917,7 @@ mod observation_tests {
             run.snapshot_position = start;
             run.city = Some(Survey::new(GLUDIN, Vec::new()));
             let mut replies = Vec::new();
-            write_frame(&mut replies, 0x53, 6, &hall_snapshot(start, 6)).unwrap();
+            write_frame(&mut replies, 0x53, 6, &hall_with_target(start, 6, 2)).unwrap();
             let mut ack = 1u32.to_le_bytes().to_vec();
             ack.extend(7u32.to_le_bytes());
             ack.extend([0; 6]);

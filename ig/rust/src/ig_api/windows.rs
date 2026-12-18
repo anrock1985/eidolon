@@ -71,6 +71,9 @@ pub(super) fn login(
         return Err("ERR-IG-032: сервис IG не поддерживает AGENT_CAP_CLIENT_MOVEMENT".into());
     }
     let (result_sender, result_receiver) = mpsc::channel();
+    if cancelled.load(std::sync::atomic::Ordering::Acquire) {
+        return Err("ERR-IG-025: запуск отменён оператором".into());
+    }
     // При выходе по дедлайну отменяем обе операции канала.
     thread::Builder::new()
         .spawn(move || {
@@ -116,6 +119,10 @@ pub(super) fn login(
             mpsc::RecvTimeoutError::Disconnected => "ERR-IG-023: вход прерван",
         })??;
 
+    // Позднее подтверждение запуска нужно для закрытия сессии, а не для старта действий.
+    if cancelled.load(std::sync::atomic::Ordering::Acquire) {
+        return Err("ERR-IG-025: вход отменён оператором".into());
+    }
     let outcome = if automatic {
         "in_game"
     } else {

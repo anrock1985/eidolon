@@ -10,6 +10,13 @@ use std::io::{Read, Write};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[derive(Clone, Copy)]
+enum DialogPhase {
+    Ready,
+    Selecting(u32),
+    Waiting,
+}
+
 impl ActionRun {
     pub(super) fn distance_limit(&self) -> u128 {
         if self.navigator.is_some() {
@@ -357,10 +364,12 @@ impl ActionRun {
         let mut world = self.snapshot(stream, &mut Evidence::Idle)?;
         let prior_selection = world.target_id;
         let mut evidence = Evidence::Idle;
-        let mut requested = false;
+        let mut phase = DialogPhase::Ready;
         let mut rechecked = false;
         let mut started = Instant::now();
         loop {
+            let selecting = matches!(phase, DialogPhase::Selecting(_));
+            let requested = !matches!(phase, DialogPhase::Ready);
             if self.city.is_some()
                 && requested
                 && !rechecked
@@ -383,7 +392,12 @@ impl ActionRun {
                 }
             }
             let npc = match current_target(&world, id) {
-                Err(_) if self.city.is_some() => return Err(city::TARGET_LOST.into()),
+                Err(_) if self.city.is_some() => {
+                    record(&format!(
+                        "event=npc_dialog_interrupted target_id={id} reason=unavailable"
+                    ))?;
+                    return Err(city::TARGET_LOST.into());
+                }
                 result => result?,
             };
             if self
@@ -393,9 +407,17 @@ impl ActionRun {
             {
                 return Err(city::TARGET_LOST.into());
             }
-            let previous_target = self.city.is_some() && world.target_id == prior_selection;
-            if npc.kind != 2 || (world.target_id != 0 && world.target_id != id && !previous_target)
-            {
+            let previous_target = self.city.is_some()
+                && !matches!(phase, DialogPhase::Waiting)
+                && world.target_id == prior_selection;
+            let other_target = world.target_id != 0 && world.target_id != id && !previous_target;
+            if self.city.is_some() && other_target {
+                record(&format!(
+                    "event=npc_dialog_interrupted target_id={id} reason=other_target"
+                ))?;
+                return Err(city::TARGET_LOST.into());
+            }
+            if npc.kind != 2 || other_target {
                 return Err("ERR-IG-022: цель изменилась во время взаимодействия".into());
             }
             if let Some((revision, correlation)) = evidence
@@ -405,7 +427,11 @@ impl ActionRun {
                 self.steering
                     .dialogs
                     .push(started.elapsed().as_micros() as u64);
-                record(&format!("event=npc_dialog_confirmed target_id={id} revision={revision} correlation={correlation} elapsed_us={}",started.elapsed().as_micros()))?;
+                let phase = if selecting { "selection" } else { "action" };
+                record(&format!(
+                    "event=npc_dialog_confirmed target_id={id} revision={revision} correlation={correlation} elapsed_us={} phase={phase}",
+                    started.elapsed().as_micros()
+                ))?;
 
                 return Ok(true);
             }
@@ -425,10 +451,16 @@ impl ActionRun {
                     return Err("ERR-IG-022: изменились условия подхода к NPC".into());
                 }
             }
-            if !requested {
+            if !requested || selecting {
                 self.check_crossing(position, npc.position);
             }
             self.refresh_doors(stream, &mut evidence, position, record)?;
+            if requested && matches!(evidence, Evidence::Idle) && self.city.is_some() {
+                record(&format!(
+                    "event=npc_dialog_interrupted target_id={id} reason=selection_changed"
+                ))?;
+                return Err(city::TARGET_LOST.into());
+            }
             if self
                 .navigator
                 .as_ref()
@@ -454,21 +486,43 @@ impl ActionRun {
             };
             if !allowed {
                 if self.city.is_some() {
+                    let squared = distance_squared(position, npc.position);
+                    let reason = if dialog_only {
+                        "dialog_approach"
+                    } else if squared > u128::from(radius).pow(2) {
+                        "out_of_range"
+                    } else {
+                        "blocked"
+                    };
                     record(&format!(
-                        "event=npc_dialog_lost target_id={id} position={position:?} npc={:?} radius={radius} distance_squared={} requested={requested} dialog_only={dialog_only}",
-                        npc.position, distance_squared(position, npc.position)
+                        "event=npc_dialog_lost target_id={id} position={position:?} npc={:?} radius={radius} distance_squared={squared} requested={requested} dialog_only={dialog_only} reason={reason}",
+                        npc.position
                     ))?;
                     return Err(city::TARGET_LOST.into());
                 }
                 return Err("ERR-IG-022: NPC вышел из зоны подхода или проход закрыт".into());
             }
+            // Событие диалога может опередить снимок мира. Не затираем его
+            // новой командой, пока снимок не дошёл до ревизии ответа.
+            let pending_page = matches!(
+                evidence,
+                Evidence::Dialog { opened: Some(revision), .. }
+                    | Evidence::Dialog { linked: Some((revision, _)), .. }
+                    if revision > world.revision
+            );
+            let selected_now = !pending_page
+                && matches!(
+                    phase,
+                    DialogPhase::Selecting(before) if world.target_id == id && world.revision > before
+                );
             if requested
                 && !delayed
+                && !selected_now
                 && started.elapsed() >= DIALOG_WAIT
                 && dialog_wait > DIALOG_WAIT
             {
                 record(&format!(
-                    "event=npc_dialog_pending target_id={id} selected={} limit_ms={}",
+                    "event=npc_dialog_pending target_id={id} selected={} limit_ms={} selecting={selecting}",
                     world.target_id,
                     dialog_wait.as_millis()
                 ))?;
@@ -491,7 +545,7 @@ impl ActionRun {
                 }
                 let reason = if npc.attackable {
                     "attackable"
-                } else if !requested {
+                } else if !requested || selecting {
                     "no_selection"
                 } else {
                     "no_dialog"
@@ -502,7 +556,36 @@ impl ActionRun {
                 ))?;
                 return Ok(false);
             }
-            if !requested {
+            // При пустом маршруте walk_to не выполнял выбор цели. Сам выбор
+            // тоже может открыть диалог, поэтому сначала проверяем его ответ.
+            if !requested || selected_now {
+                // В радиусе разговора возможен прямой ответ NPC без события подхода.
+                evidence = Evidence::Dialog {
+                    target: id,
+                    before: world.revision,
+                    approach: None,
+                    opened: None,
+                    linked: None,
+                };
+            }
+            if !requested && self.city.is_some() && world.target_id != id {
+                record(&format!(
+                    "event=npc_selection_requested target_id={id} previous={} revision={}",
+                    world.target_id, world.revision
+                ))?;
+                phase = DialogPhase::Selecting(world.revision);
+                started = Instant::now();
+                self.command(stream, 6, &id.to_le_bytes(), &mut evidence)?;
+            } else if !requested || selected_now {
+                if selected_now {
+                    record(&format!(
+                        "event=npc_selection_confirmed target_id={id} revision={} elapsed_us={}",
+                        world.revision,
+                        started.elapsed().as_micros()
+                    ))?;
+                    delayed = false;
+                    self.deadline = Instant::now() + dialog_wait + POLL_INTERVAL * 2;
+                }
                 let mut fields = id.to_le_bytes().to_vec();
                 fields.extend(0u32.to_le_bytes());
                 record(&format!(
@@ -510,16 +593,9 @@ impl ActionRun {
                     world.target_id,
                     dialog_wait.as_millis()
                 ))?;
-                evidence = Evidence::Dialog {
-                    target: id,
-                    before: world.revision,
-                    approach: None,
-                    linked: None,
-                    opened: None,
-                };
                 started = Instant::now();
+                phase = DialogPhase::Waiting;
                 self.command(stream, 3, &fields, &mut evidence)?;
-                requested = true;
             } else {
                 // Частые проверки нужны только в начале ожидания ответа NPC.
                 thread::sleep(if started.elapsed() < Duration::from_millis(500) {

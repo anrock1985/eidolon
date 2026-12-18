@@ -12,6 +12,69 @@ mod series;
 #[cfg(windows)]
 mod windows;
 
+// После сигнала остановки второй отправитель может сообщить только об окончании
+// входа. ID публикуется раньше, поэтому не ждём завершения входа в мир.
+#[cfg(any(test, windows))]
+fn wait_for_launch_on_stop<T>(
+    session: &std::sync::atomic::AtomicU32,
+    finished: &std::sync::mpsc::Receiver<T>,
+    timeout: std::time::Duration,
+) -> &'static str {
+    use std::sync::atomic::Ordering;
+    use std::sync::mpsc::RecvTimeoutError;
+    use std::time::{Duration, Instant};
+
+    let deadline = Instant::now() + timeout;
+    while session.load(Ordering::Acquire) == 0 {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return "timeout";
+        }
+        match finished.recv_timeout(remaining.min(Duration::from_millis(50))) {
+            Err(RecvTimeoutError::Timeout) => continue,
+            Ok(_) | Err(RecvTimeoutError::Disconnected) => {
+                if session.load(Ordering::Acquire) == 0 {
+                    return "finished_without_ack";
+                }
+            }
+        }
+    }
+    "confirmed"
+}
+
+#[test]
+fn early_stop_waits_only_for_the_current_launch() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let session = AtomicU32::new(0);
+    let (sender, events) = mpsc::channel();
+    assert_eq!(
+        wait_for_launch_on_stop(&session, &events, Duration::ZERO),
+        "timeout"
+    );
+    sender.send(()).unwrap();
+    assert_eq!(
+        wait_for_launch_on_stop(&session, &events, Duration::from_secs(1)),
+        "finished_without_ack"
+    );
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            session.store(21, Ordering::Release);
+            sender.send(()).unwrap();
+        });
+        assert_eq!(
+            wait_for_launch_on_stop(&session, &events, Duration::from_secs(1)),
+            "confirmed"
+        );
+    });
+    assert_eq!(
+        wait_for_launch_on_stop(&session, &events, Duration::ZERO),
+        "confirmed"
+    );
+}
+
 // Имена из контракта запуска сервиса IG.
 #[cfg(windows)]
 const AGENT_EXECUTABLE: &str = "ghostline-agent.exe";
