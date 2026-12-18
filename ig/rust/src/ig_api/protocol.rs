@@ -486,7 +486,7 @@ pub(super) fn take_string<'a>(payload: &mut &'a [u8]) -> Result<&'a str, &'stati
 #[cfg(test)]
 mod tests {
     use super::super::live_actions::{approach_nearest, route_then_chat};
-    use super::super::live_state::{verify_in_game, world_snapshot};
+    use super::super::live_state::{verify_in_game, world_snapshot, WorldFormat};
     use super::{
         close_session, handshake, launch_payload, put_string, Backend, HelloAck, Session,
         HEADER_SIZE, MAX_PAYLOAD,
@@ -754,9 +754,13 @@ mod tests {
         input.extend(frame(0x53, 4, &world));
         let extended = [world.clone(), 17u32.to_le_bytes().to_vec()].concat();
         let decode = super::super::live_state::decode_world;
-        assert_eq!(decode(&extended, 7, true).unwrap().doors_revision, Some(17));
-        assert!(decode(&extended, 7, false).is_err());
-        assert!(decode(&world, 7, true).is_err());
+        let doors = WorldFormat::negotiated(true, 0x0fff);
+        assert_eq!(
+            decode(&extended, 7, doors).unwrap().doors_revision,
+            Some(17)
+        );
+        assert!(decode(&extended, 7, WorldFormat::default()).is_err());
+        assert!(decode(&world, 7, doors).is_err());
         input.extend(frame(
             0x55,
             5,
@@ -769,10 +773,17 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        verify_in_game(&mut stream, &session, 1, "hero", false, |event| {
-            log.push(event.to_owned());
-            Ok(())
-        })
+        verify_in_game(
+            &mut stream,
+            &session,
+            1,
+            "hero",
+            WorldFormat::default(),
+            |event| {
+                log.push(event.to_owned());
+                Ok(())
+            },
+        )
         .unwrap();
 
         assert!(log
@@ -799,9 +810,16 @@ mod tests {
         let input = frame(0x51, 3, b"\x01\0\x07\0\0\0\x2a\0\0\0\x03\x02\0\0\0\0\0\0\0");
         let mut stream = FragmentedStream::new(input);
         let session = Session { id: 7, pid: 42 };
-        let error = verify_in_game(&mut stream, &session, 1, "Pawn", false, |_| Ok(()))
-            .err()
-            .unwrap();
+        let error = verify_in_game(
+            &mut stream,
+            &session,
+            1,
+            "Pawn",
+            WorldFormat::default(),
+            |_| Ok(()),
+        )
+        .err()
+        .unwrap();
         assert!(error.contains("ожидался сервер 1, получен 2"));
         assert_eq!(stream.outgoing, frame(0x50, 3, &[]));
     }
@@ -812,9 +830,16 @@ mod tests {
         input.extend(frame(0x53, 4, &approach_snapshot("Other", 1, 0, 0)));
         let mut stream = FragmentedStream::new(input);
         let session = Session { id: 7, pid: 42 };
-        let error = verify_in_game(&mut stream, &session, 1, "Pawn", false, |_| Ok(()))
-            .err()
-            .unwrap();
+        let error = verify_in_game(
+            &mut stream,
+            &session,
+            1,
+            "Pawn",
+            WorldFormat::default(),
+            |_| Ok(()),
+        )
+        .err()
+        .unwrap();
         assert!(error.contains("не подтвердил вход персонажем Pawn"));
         assert!(stream
             .outgoing

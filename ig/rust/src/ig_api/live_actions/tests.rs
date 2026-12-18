@@ -1348,6 +1348,7 @@ fn test_scene(origin: Position, positions: &[Position]) -> WorldSnapshot {
     };
     WorldSnapshot {
         run_dir: None,
+        excluded: None,
         doors_revision: None,
         generation: 1,
         revision: 1,
@@ -2050,6 +2051,7 @@ fn actor_crossing_a_live_leg_forces_a_detour_only_while_present() {
     };
     let mut world = WorldSnapshot {
         run_dir: None,
+        excluded: None,
         doors_revision: None,
         generation: 1,
         revision: 1,

@@ -4,12 +4,50 @@ use super::protocol::{
 };
 use std::io::{Read, Write};
 
+const AGENT_CAP_SUMMON_KIND: u32 = 0x1000;
+const CLIENT_FLAG_SUMMON_KIND: u32 = 0x0004;
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct WorldFormat {
+    pub doors_revision: bool,
+    pub summon_kind: bool,
+}
+
+impl WorldFormat {
+    pub(super) fn negotiated(doors_revision: bool, capabilities: u32) -> Self {
+        Self {
+            doors_revision,
+            summon_kind: capabilities & AGENT_CAP_SUMMON_KIND != 0,
+        }
+    }
+}
+
+pub(super) fn negotiate_world(
+    stream: &mut (impl Read + Write),
+    door_flags: u32,
+    mut record: impl FnMut(&str) -> Result<(), String>,
+) -> Result<super::protocol::HelloAck, String> {
+    use super::protocol::handshake;
+
+    let first = handshake(stream, door_flags, &mut record)?;
+    if first.capabilities & AGENT_CAP_SUMMON_KIND == 0 {
+        return Ok(first);
+    }
+    // Повторный Hello заменяет все флаги, включая подписку на двери.
+    let flags = door_flags | CLIENT_FLAG_SUMMON_KIND;
+    let confirmed = handshake(stream, flags, record)?;
+    if confirmed.capabilities & AGENT_CAP_SUMMON_KIND == 0 {
+        return Err("ERR-IG-023: сервис IG изменил формат Actor при согласовании".into());
+    }
+    Ok(confirmed)
+}
+
 pub(super) fn verify_in_game(
     stream: &mut (impl Read + Write),
     session: &Session,
     expected_server: u8,
     expected_character: &str,
-    extended: bool,
+    format: WorldFormat,
     mut record: impl FnMut(&str) -> Result<(), String>,
 ) -> Result<WorldSnapshot, String> {
     record("event=list_sessions_requested seq=3")?;
@@ -28,7 +66,7 @@ pub(super) fn verify_in_game(
     let id = session.id.to_le_bytes();
     record("event=query_world_requested seq=4")?;
     let reply = request(stream, 0x0052, 0x0053, 4, &id)?;
-    let world = decode_world(&reply, session.id, extended)?;
+    let world = decode_world(&reply, session.id, format)?;
     if !expected_character.is_empty() && !world.own_name.eq_ignore_ascii_case(expected_character) {
         return Err(format!(
             "ERR-IG-022: снимок мира не подтвердил вход персонажем {expected_character}"
@@ -125,17 +163,20 @@ pub(super) struct WorldSnapshot {
     pub own_name: String,
     pub target_id: u32,
     pub actors: Vec<ActorSummary>,
+    // None означает старый формат. Спутники и неопределённые NPC остаются
+    // препятствиями, но не попадают в общий список целей взаимодействия.
+    pub excluded: Option<Vec<(ActorSummary, u8)>>,
 }
 
 #[cfg(test)]
 pub(super) fn world_snapshot(payload: &[u8], session_id: u32) -> Result<WorldSnapshot, String> {
-    decode_world(payload, session_id, false)
+    decode_world(payload, session_id, WorldFormat::default())
 }
 
 pub(super) fn decode_world(
     mut payload: &[u8],
     session_id: u32,
-    extended: bool,
+    format: WorldFormat,
 ) -> Result<WorldSnapshot, String> {
     if u32::from_le_bytes(take(&mut payload)?) != session_id {
         return Err(INVALID_FRAME.into());
@@ -147,21 +188,28 @@ pub(super) fn decode_world(
     if phase != 3 || take::<1>(&mut payload)? != [1] {
         return Err("ERR-IG-022: снимок не подтверждает собственного персонажа в мире".into());
     }
-    let (own, own_name) = read_actor(&mut payload)?;
+    let (own, own_name, _) = read_actor(&mut payload, format.summon_kind)?;
     if own.id == 0 || own.kind != 1 {
         return Err(INVALID_FRAME.into());
     }
     let target_id = u32::from_le_bytes(take(&mut payload)?);
     let actor_count = u16::from_le_bytes(take(&mut payload)?);
     let mut actors = Vec::new();
+    let mut excluded = format.summon_kind.then(Vec::new);
     for _ in 0..actor_count {
-        actors.push(read_actor(&mut payload)?.0);
+        let (actor, _, summon_kind) = read_actor(&mut payload, format.summon_kind)?;
+        if summon_kind == 0 {
+            actors.push(actor);
+        } else if let Some(entries) = &mut excluded {
+            entries.push((actor, summon_kind));
+        }
     }
     let item_count = u16::from_le_bytes(take(&mut payload)?);
     for _ in 0..item_count {
         take::<22>(&mut payload)?; // Item §3.2.
     }
-    let doors_revision = extended
+    let doors_revision = format
+        .doors_revision
         .then(|| take(&mut payload).map(u32::from_le_bytes))
         .transpose()?;
     end(payload)?;
@@ -174,10 +222,14 @@ pub(super) fn decode_world(
         own_name: own_name.to_owned(),
         target_id,
         actors,
+        excluded,
     })
 }
 
-pub(super) fn read_actor<'a>(payload: &mut &'a [u8]) -> Result<(ActorSummary, &'a str), String> {
+pub(super) fn read_actor<'a>(
+    payload: &mut &'a [u8],
+    extended: bool,
+) -> Result<(ActorSummary, &'a str, u8), String> {
     let id = u32::from_le_bytes(take(payload)?);
     let [kind] = take(payload)?;
     let name = take_string(payload)?;
@@ -191,6 +243,10 @@ pub(super) fn read_actor<'a>(payload: &mut &'a [u8]) -> Result<(ActorSummary, &'
     let dead = take::<1>(payload)? != [0];
     take::<1>(payload)?; // Режим бега.
     let attackable = take::<1>(payload)? != [0];
+    let summon_kind = if extended { take::<1>(payload)?[0] } else { 0 };
+    if summon_kind > 4 || (summon_kind != 0 && kind != 2) {
+        return Err(INVALID_FRAME.into());
+    }
     Ok((
         ActorSummary {
             id,
@@ -200,6 +256,7 @@ pub(super) fn read_actor<'a>(payload: &mut &'a [u8]) -> Result<(ActorSummary, &'
             attackable,
         },
         name,
+        summon_kind,
     ))
 }
 
@@ -255,7 +312,35 @@ fn end(payload: &[u8]) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::character_state;
+    use super::{character_state, negotiate_world};
+    use crate::ig_api::protocol::write_frame;
+    use std::io::Cursor;
+
+    #[test]
+    fn summon_negotiation_preserves_doors_and_requires_confirmation() {
+        for flags in [0u32, 1, 3] {
+            for caps in [&[0x0fffu32][..], &[0x1fff, 0x1fff], &[0x1fff, 0x0fff]] {
+                let mut bytes = Vec::new();
+                for mask in caps {
+                    // Два запроса и два ответа в одном тестовом курсоре.
+                    bytes.extend([0; 24]);
+                    let mut ack = vec![2, 0, 1, 0, 0, 0];
+                    ack.extend(mask.to_le_bytes());
+                    ack.extend([0; 2]);
+                    write_frame(&mut bytes, 2, 1, &ack).unwrap();
+                }
+                let mut stream = Cursor::new(bytes);
+                let result = negotiate_world(&mut stream, flags, |_| Ok(()));
+                assert_eq!(result.is_err(), caps == [0x1fff, 0x0fff]);
+                let sent = stream.into_inner();
+                assert_eq!(&sent[20..24], &flags.to_le_bytes());
+                assert_eq!(sent.len(), 52 * caps.len());
+                if caps.len() == 2 {
+                    assert_eq!(&sent[72..76], &(flags | 4).to_le_bytes());
+                }
+            }
+        }
+    }
 
     #[test]
     fn character_state_distinguishes_pending_creation_from_refusal() {

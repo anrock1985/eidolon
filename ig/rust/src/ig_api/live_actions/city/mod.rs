@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 mod coverage;
 mod districts;
 mod planning;
+mod players;
 pub(super) mod rollback;
 pub(super) const NPC_FOUND: &str = "city_npc_found";
 
@@ -144,6 +145,7 @@ pub(super) struct Survey {
     initial_exit: Option<Passage>,
     seen: HashSet<u32>,
     visited: HashSet<u32>,
+    players: players::Encounters,
     attempts: HashMap<u32, u8>,
     expiry_retries: HashSet<(u32, u32)>,
     inaccessible: HashMap<u32, u32>,
@@ -451,6 +453,7 @@ impl Survey {
             initial_exit: None,
             seen: HashSet::new(),
             visited: HashSet::new(),
+            players: players::Encounters::default(),
             attempts: HashMap::new(),
             expiry_retries: HashSet::new(),
             inaccessible: HashMap::new(),
@@ -505,6 +508,7 @@ impl Survey {
             && actor.id != own
             && !actor.dead
             && matches!(actor.kind, 1 | 2)
+            && !(actor.kind == 1 && self.players.ignored(actor.id))
             && self.bounds.contains(actor.position)
     }
 
@@ -543,8 +547,9 @@ impl Survey {
     }
 
     fn observe(&mut self, world: &WorldSnapshot) {
+        self.observe_players(world);
         for actor in &world.actors {
-            if self.eligible(actor, world.own.id) {
+            if actor.kind == 2 && self.eligible(actor, world.own.id) {
                 self.seen.insert(actor.id);
             }
         }
@@ -1028,6 +1033,7 @@ pub(in crate::ig_api) fn tour(
     }
     if result.is_err() {
         if let Some(city) = &mut run.city {
+            city.players.flush(&mut record)?;
             city.coverage.flush(&mut record)?;
         }
         run.steering.log_latency(&mut record)?;
@@ -1184,6 +1190,7 @@ fn visit_city(
         run.refresh_doors(stream, &mut Evidence::Idle, position, &mut record)?;
         let survey = run.city.as_mut().unwrap();
         let navigator = run.navigator.as_mut().unwrap();
+        survey.players.flush(&mut record)?;
         navigator.end_sector();
         if survey.rollback.pending.is_some() {
             run.update_actors(&world, 0);
@@ -1520,7 +1527,11 @@ fn visit_city(
                 ))?;
                 false
             }
-            Route::Found(points) if points.is_empty() && navigator.dialog_goal().is_none() => true,
+            Route::Found(points)
+                if target.kind != 1 && points.is_empty() && navigator.dialog_goal().is_none() =>
+            {
+                true
+            }
             Route::Found(points) => {
                 // Смена ID сама по себе не меняет направления первого отрезка.
                 let survey = run.city.as_mut().unwrap();
@@ -1557,7 +1568,17 @@ fn visit_city(
                 } else {
                     println!("Gludin #{step} — {kind} {id}, цель {point:?}");
                 }
-                let mut outcome = walk_to(run, stream, &world, candidate, radius, &mut record);
+                let mut outcome = if target.kind == 1 {
+                    players::challenge(run, stream, position, candidate, attempt, &mut record)
+                        .map(|_| false)
+                } else {
+                    walk_to(run, stream, &world, candidate, radius, &mut record)
+                };
+                if target.kind == 1 && matches!(outcome, Err(NavFailure::Lost)) {
+                    let reason = run.city.as_ref().unwrap().players.stop_reason(id);
+                    record(&format!("event=city_chase_stopped id={id} reason={reason}"))?;
+                    continue;
+                }
                 if matches!(&outcome, Err(NavFailure::Fatal(reason)) if reason == NPC_FOUND) {
                     let survey = run.city.as_mut().unwrap();
                     survey.sectors.push(primary);
@@ -1577,6 +1598,7 @@ fn visit_city(
                     }
                 }
                 match outcome {
+                    Ok(_) if target.kind == 1 => continue,
                     Ok(opened) => {
                         dialog = opened;
                         true
@@ -1741,6 +1763,7 @@ fn visit_city(
         ))?;
     }
     run.city.as_mut().unwrap().coverage.flush(&mut record)?;
+    run.city.as_mut().unwrap().players.flush(&mut record)?;
     navigation_stats(run, &mut record)?;
     let survey = run.city.take().unwrap();
     let seen = survey.seen.len();
@@ -1758,7 +1781,8 @@ fn visit_city(
     let passing = survey.passing_sectors;
     let estimated = survey.coverage.estimated();
     let summary = format!(
-        "seen={seen} visited={visited} skipped={skipped} sectors={total} missed_sectors={missed} passing_sectors={passing} estimated_sectors={estimated} unavailable_sectors={unavailable}"
+        "seen={seen} visited={visited} skipped={skipped} sectors={total} missed_sectors={missed} passing_sectors={passing} estimated_sectors={estimated} unavailable_sectors={unavailable} ignored_players={}",
+        survey.players.ignored_count()
     );
     run.steering.log_latency(&mut record)?;
     println!("Gludin — посещено {visited} из {seen} обнаруженных персонажей. Районов без подтверждения {missed} из {total}, без безопасной площадки {unavailable}, обследовано по пути {passing}, осталось проверить по оценке видимости {estimated}.");

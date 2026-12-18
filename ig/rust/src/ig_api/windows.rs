@@ -48,6 +48,11 @@ pub(super) fn login(
     let legacy = std::env::var("EIDOLON_LEGACY_DOORS").as_deref() == Ok("1");
     let ((_guard, mut stream), agent, extended) = protocol::negotiate_doors(mapped, legacy, open)?;
     let doors = mapped && agent.capabilities & protocol::AGENT_CAP_DOORS != 0;
+    let format = live_state::WorldFormat::negotiated(extended, agent.capabilities);
+    log.record(format_args!(
+        "event=world_format summon_kind={} doors_revision={extended}",
+        format.summon_kind
+    ))?;
     if mapped {
         let mode = if extended {
             "extended"
@@ -95,7 +100,7 @@ pub(super) fn login(
                             &session,
                             check.server_id,
                             &check.character,
-                            extended,
+                            format,
                             |event| worker_log.record(event),
                         )
                         .map(|mut snapshot| {
@@ -289,7 +294,8 @@ fn connect_and_handshake(
                 .map_err(|error| format!("ERR-IG-023: не удалось открыть канал агента: {error}"))
                 .and_then(|mut stream| {
                     log.record("event=connected")?;
-                    let agent = protocol::handshake(&mut stream, flags, |event| log.record(event))?;
+                    let agent =
+                        live_state::negotiate_world(&mut stream, flags, |event| log.record(event))?;
                     // После дедлайна получателя нет. Поток не отправляет LaunchClient сам.
                     Ok((stream, agent))
                 });

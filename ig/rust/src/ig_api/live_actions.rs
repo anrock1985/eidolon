@@ -308,6 +308,7 @@ fn obstacles(world: &WorldSnapshot, target_id: u32) -> impl Iterator<Item = Posi
     world
         .actors
         .iter()
+        .chain(world.excluded.iter().flatten().map(|(actor, _)| actor))
         .filter(move |actor| actor.id != 0 && actor.id != world.own.id && actor.id != target_id)
         .filter(|actor| !actor.dead && matches!(actor.kind, 1 | 2))
         .map(|actor| actor.position)
@@ -1031,6 +1032,7 @@ impl Transfer {
 
 #[derive(Default)]
 struct Steering {
+    summon_kind: bool,
     // Для диагностики сохраняем исходный снимок до проекции координат Pawn.
     world_position: Position,
     calibration: arrival::Calibration,
@@ -1170,7 +1172,10 @@ impl ActionRun {
             }
         }
         Ok(Self {
-            steering: Steering::default(),
+            steering: Steering {
+                summon_kind: initial.excluded.is_some(),
+                ..Default::default()
+            },
             traffic,
             door_api,
             world_lost: false,
@@ -2179,8 +2184,13 @@ impl ActionRun {
     fn next_seq(&mut self) -> Result<u32, String> {
         self.check_teleport()?;
         let now = Instant::now();
-        if self.city.as_ref().is_some_and(|city| city.expired(now)) {
-            return Err("ERR-IG-025: истёк час обхода города, обход не завершён".into());
+        if let Some(city) = &self.city {
+            if city.expired(now) {
+                return Err("ERR-IG-025: истёк час обхода города, обход не завершён".into());
+            }
+            if city.follow_expired(now) {
+                return Err(city::TARGET_TIMEOUT.into());
+            }
         }
         if now >= self.deadline {
             return Err(TIMEOUT.into());
@@ -2273,7 +2283,11 @@ impl ActionRun {
                 .door_api
                 .as_ref()
                 .is_some_and(|api| api.doors_revision.is_some());
-            let snapshot = decode_world(&reply, self.session_id, extended)?;
+            let format = super::live_state::WorldFormat {
+                doors_revision: extended,
+                summon_kind: self.steering.summon_kind,
+            };
+            let snapshot = decode_world(&reply, self.session_id, format)?;
             if snapshot.own.id != self.own_id
                 || !snapshot.own_name.eq_ignore_ascii_case(&self.own_name)
                 || snapshot.generation != self.generation
@@ -2476,6 +2490,21 @@ impl ActionRun {
             _ => return Ok(()),
         }
         let kind = u16::from_le_bytes(take(&mut payload)?);
+        if self.steering.summon_kind && matches!(kind, 3 | 8) {
+            let (id, value) = if kind == 3 {
+                let (actor, _, value) = read_actor(&mut payload, true)?;
+                (actor.id, Some(value))
+            } else {
+                (u32::from_le_bytes(take(&mut payload)?), None)
+            };
+            if !payload.is_empty() {
+                return Err(INVALID_FRAME.into());
+            }
+            if let Some(city) = &mut self.city {
+                city.observe_summon_event(id, value, revision);
+            }
+            return Ok(());
+        }
         if kind == 32 && matches!(evidence, Evidence::Selection { approach: None, .. }) {
             return Ok(());
         }
@@ -2586,7 +2615,10 @@ impl ActionRun {
                 *dialog = direct.then_some(revision);
             }
             (1 | 2, Evidence::Movement(observation)) => {
-                let (actor, _) = read_actor(&mut payload)?;
+                let (actor, _, _) = read_actor(&mut payload, self.steering.summon_kind)?;
+                if !payload.is_empty() {
+                    return Err(INVALID_FRAME.into());
+                }
                 if actor.id == self.own_id && !actor.dead && observation.accept(revision) {
                     let source = if kind == 1 {
                         "CharacterInfo"

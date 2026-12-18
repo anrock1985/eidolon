@@ -130,6 +130,7 @@ fn scene() -> WorldSnapshot {
     let own = actor(1, 1, -82000);
     WorldSnapshot {
         run_dir: None,
+        excluded: None,
         doors_revision: None,
         generation: 1,
         revision: 1,
@@ -1806,7 +1807,7 @@ fn replay_door(reports: &[(u64, Position)], left_corridor: bool, returned: bool)
 }
 
 #[test]
-fn disappearing_npc_does_not_cancel_player_visit_or_trigger_an_action() {
+fn disappearing_npc_does_not_cancel_the_single_invitation_to_a_nearby_player() {
     // Один проходимый блок в центре города, остальные выше на 3120 единиц.
     let root = crate::run_log::create_run_directory(&std::env::temp_dir(), "city-visit").unwrap();
     std::fs::create_dir(root.join("geodata")).unwrap();
@@ -1823,6 +1824,8 @@ fn disappearing_npc_does_not_cancel_player_visit_or_trigger_an_action() {
         data.push(1);
         let other = if revision <= 6 {
             actor(2, 2, -82016)
+        } else if revision == 11 {
+            actor(3, 1, -77000)
         } else {
             actor(3, 1, -81984)
         };
@@ -1879,7 +1882,14 @@ fn disappearing_npc_does_not_cancel_player_visit_or_trigger_an_action() {
     }
     let snapshot = |revision| snapshot(revision, 0);
     let mut replies = Vec::new();
-    for seq in 6..=11 {
+    for seq in 6..=15u32 {
+        if seq == 10 {
+            let mut ack = 1u32.to_le_bytes().to_vec();
+            ack.extend(seq.to_le_bytes());
+            ack.extend([0; 6]);
+            write_frame(&mut replies, 0x31, seq, &ack).unwrap();
+            continue;
+        }
         write_frame(&mut replies, 0x53, seq, &snapshot(seq)).unwrap();
     }
     let mut events = Vec::new();
@@ -1897,7 +1907,10 @@ fn disappearing_npc_does_not_cancel_player_visit_or_trigger_an_action() {
     );
     std::fs::remove_dir_all(root).unwrap();
     assert_eq!(result.unwrap(), "city_tour=partial");
-    assert!(stream.1.is_empty());
+    let mut say = vec![4, 0, 0, 0, 0, 0];
+    super::super::put_string(&mut say, "Спорим, не убежишь от меня?").unwrap();
+    say.extend([0, 0]);
+    assert_eq!(stream.1, [say]);
     assert!(events
         .iter()
         .any(|line| line.contains("reason=nearby_actor") && line.contains("city_step=1")));
