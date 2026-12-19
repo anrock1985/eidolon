@@ -229,6 +229,7 @@ enum Evidence {
     Dialog {
         target: u32,
         before: u32,
+        release_previous: bool,
         opened: Option<u32>,
         approach: Option<u32>,
         linked: Option<(u32, u32)>,
@@ -1640,16 +1641,21 @@ impl ActionRun {
                         turn.elapsed().as_micros()
                     ))?;
                 }
+                let crossing = self
+                    .navigator
+                    .as_ref()
+                    .and_then(|nav| nav.passage_to(waypoint));
                 let outcome =
-                    self.walk_leg(stream, &leg, target, radius, Some(&mut corrections), record)?;
+                    self.walk_leg(stream, &leg, target, radius, Some(&mut corrections), record);
+                if let Some(city) = &mut self.city {
+                    let timed_out = matches!(&outcome, Err(error) if error.starts_with(crate::navigation::LEG_TIMEOUT_PREFIX));
+                    city.observe_passage(target.id, crossing, timed_out);
+                }
+                let outcome = outcome?;
                 if let Some(timer) = &mut target_budget {
                     match &outcome {
                         LegOutcome::Turn(turn) => {
-                            let crossed = self
-                                .navigator
-                                .as_ref()
-                                .is_some_and(|nav| nav.passage_to(waypoint).is_some());
-                            timer.observe(*turn, crossed, Instant::now());
+                            timer.observe(*turn, crossing.is_some(), Instant::now());
                         }
                         LegOutcome::Replan {
                             position, reason, ..
@@ -2518,6 +2524,28 @@ impl ActionRun {
                 } else {
                     u32::from_le_bytes(take(&mut payload)?)
                 };
+                // При смене NPC сервер может сначала снять прежнюю цель.
+                // После первого ответа цепочка выбора снова должна быть непрерывной.
+                if let Evidence::Dialog {
+                    before,
+                    release_previous,
+                    approach,
+                    opened,
+                    linked,
+                    ..
+                } = evidence
+                {
+                    if revision > *before
+                        && std::mem::take(release_previous)
+                        && kind == 15
+                        && approach.is_none()
+                        && opened.is_none()
+                        && linked.is_none()
+                    {
+                        *before = revision;
+                        return Ok(());
+                    }
+                }
                 if let Evidence::Selection { target, before, .. }
                 | Evidence::Dialog { target, before, .. } = evidence
                 {
@@ -2564,6 +2592,7 @@ impl ActionRun {
                     approach,
                     opened: dialog,
                     linked,
+                    ..
                 },
             ) if revision > *before => {
                 let actor = u32::from_le_bytes(take(&mut payload)?);
@@ -2598,6 +2627,7 @@ impl ActionRun {
                     approach,
                     opened: dialog,
                     linked,
+                    ..
                 },
             ) if revision > *before && approach.is_none_or(|start| revision > start) => {
                 let id = u32::from_le_bytes(take(&mut payload)?);

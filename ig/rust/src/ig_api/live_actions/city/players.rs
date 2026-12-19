@@ -60,6 +60,7 @@ impl Survey {
 
     pub(in crate::ig_api::live_actions) fn follow_expired(&self, now: Instant) -> bool {
         self.players.follow_deadline.is_some_and(|end| now >= end)
+            || self.dialog_deadline.is_some_and(|end| now >= end)
     }
 
     pub(super) fn observe_players(&mut self, world: &WorldSnapshot) {

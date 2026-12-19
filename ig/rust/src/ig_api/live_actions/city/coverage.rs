@@ -117,6 +117,19 @@ impl Coverage {
         self.estimated.len()
     }
 
+    pub(super) fn estimates(&self) -> impl Iterator<Item = &Position> {
+        self.estimated.iter()
+    }
+
+    pub(super) fn take_estimate(&mut self, goal: Position) -> bool {
+        if !self.estimated.remove(&goal) {
+            return false;
+        }
+        self.recheck.remove(&goal);
+        self.require_visit(goal);
+        true
+    }
+
     pub(super) fn stats(&self) -> String {
         format!(
             "event=city_coverage_stats samples={} estimated={} controls={} late={} dropped={}",

@@ -117,7 +117,7 @@ dependencies = [
 
 [[package]]
 name = "lineage2-ig"
-version = "0.2.93"
+version = "0.2.97"
 dependencies = [
  "crc32fast",
  "rusqlite",

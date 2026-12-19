@@ -1,0 +1,35 @@
+digraph DistrictPlanning {
+    graph [bgcolor="white", pad=0.25, nodesep=0.35, ranksep=0.40]
+    node [shape=box, style="rounded,filled", fontname="Arial", fontsize=14,
+          margin="0.18,0.12", color="#447aa1", fillcolor="#edf6ff", fontcolor="#152c42"]
+    edge [fontname="Arial", fontsize=12, color="#496075", fontcolor="#243e57", arrowsize=0.7]
+
+    start [label="Перебор районов с одной позиции"]
+    exit [label="Можно безопасно сменить позицию?\nПроверяем выход при повторном сужении,\nзатяжном поиске или тесном старте", fillcolor="#fff3cd", color="#b68021"]
+    move [label="Промежуточный шаг\nВернуть район в очередь\nСверить фактическую позицию"]
+    time [label="Осталось время из двух секунд?", fillcolor="#fff3cd", color="#b68021"]
+    direction [label="Есть проверенный путь или цель\nвне повторного сужения?", fillcolor="#fff3cd", color="#b68021"]
+    defer [label="Отложить район без зачёта\nЗаписать причину", fillcolor="#fcebec", color="#af5157"]
+    pause [label="Сохранить очередь целиком\nПроверить доступные цели", fillcolor="#fff3cd", color="#b68021"]
+    resume [label="Продолжить обход после выбора\nперсонажа или смены позиции"]
+    partial [label="Завершить с пропусками\nУказать остаток очереди", fillcolor="#fcebec", color="#af5157"]
+    route [label="Применить лимиты района\nПроверить маршрут и безопасность"]
+    arrival [label="Движение и проверка прибытия\nпо фактической позиции", fillcolor="#def5ea", color="#398261"]
+    retry [label="Записать отказ\nПересмотреть подход"]
+
+    start -> exit
+    exit -> move [label="Да"]
+    exit -> time [label="Нет или выход не нужен"]
+    time -> pause [label="Нет"]
+    pause -> resume [label="Есть действие"]
+    globalplan [label="Есть безопасный шаг к другой группе\nрайонов и остался лимит?", fillcolor="#fff3cd", color="#b68021"]
+    shift [label="Проверить фактическое смещение\nОт 128 единиц — вернуть отложенные\nточки и оценки в очередь", fillcolor="#def5ea", color="#398261"]
+    pause -> globalplan [label="Два снимка без действий"]
+    globalplan -> shift [label="Да"]
+    globalplan -> partial [label="Нет"]
+    time -> direction [label="Да"]
+    direction -> defer [label="Нет"]
+    direction -> route [label="Да"]
+    route -> arrival [label="Путь безопасен"]
+    route -> retry [label="Отказ"]
+}

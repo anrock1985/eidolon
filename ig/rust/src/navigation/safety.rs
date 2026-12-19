@@ -337,6 +337,19 @@ impl Navigator {
         retry: bool,
         log: &mut impl FnMut(&str) -> Result<(), String>,
     ) -> Result<bool, String> {
+        Ok(self.survey_path_check(from, goal, path, retry, log)?.0)
+    }
+
+    // Возвращаем место сужения только при отказе, который сохраняется
+    // даже при более мягкой проверке повторного обхода.
+    pub(crate) fn survey_path_check(
+        &mut self,
+        from: Position,
+        goal: Position,
+        path: &[Position],
+        retry: bool,
+        log: &mut impl FnMut(&str) -> Result<(), String>,
+    ) -> Result<(bool, Option<Position>), String> {
         let profile = self.profile(from, path)?;
         if let Some((point, distance, reason)) = profile.bottleneck {
             log(&format!("event=route_bottleneck origin={from:?} point={point:?} distance={distance} reason={reason} width={}", profile.width))?;
@@ -358,12 +371,16 @@ impl Navigator {
         } else if self.site(end)?.is_none() {
             "arrival"
         } else {
-            return Ok(true);
+            return Ok((true, None));
         };
         log(&format!(
             "event=city_sector_rejected point={goal:?} end={end:?} reason={reason}"
         ))?;
-        Ok(false)
+        let narrow = match profile.bottleneck {
+            Some((point, _, "side_clearance")) if profile.width < 64 => Some(point),
+            _ => None,
+        };
+        Ok((false, narrow))
     }
 
     pub(crate) fn rated_sector(

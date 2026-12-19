@@ -13,8 +13,13 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Copy)]
 enum DialogPhase {
     Ready,
-    Selecting(u32),
+    Selecting,
     Waiting,
+}
+
+struct DialogMotion {
+    anchor: Position,
+    pending: Option<Evidence>,
 }
 
 impl ActionRun {
@@ -340,12 +345,112 @@ impl ActionRun {
             .map_err(Into::into)
     }
 
+    pub(super) fn city_dialog(
+        &mut self,
+        stream: &mut (impl Read + Write),
+        target: ActorSummary,
+        radius: u32,
+        started: Instant,
+        record: &mut impl FnMut(&str) -> Result<(), String>,
+    ) -> Result<bool, NavFailure> {
+        let mut motion = DialogMotion {
+            anchor: target.position,
+            pending: None,
+        };
+        let id = target.id;
+        let opened = self.dialog_attempt(stream, id, radius, None, Some(&mut motion), record)?;
+        let Some(mut pending) = motion.pending else {
+            return Ok(opened);
+        };
+
+        let city = self.city.as_mut().unwrap();
+        city.moved_npcs.insert(id);
+        city.dialog_deadline = Some(started + super::NAVIGATION_TIMEOUT);
+        // Ограничение относится только к одной коррекции в текущей попытке.
+        let result = self.correct_dialog_range(stream, id, radius, &mut pending, record);
+        self.city.as_mut().unwrap().dialog_deadline = None;
+        result
+    }
+
+    fn correct_dialog_range(
+        &mut self,
+        stream: &mut (impl Read + Write),
+        id: u32,
+        radius: u32,
+        pending: &mut Evidence,
+        record: &mut impl FnMut(&str) -> Result<(), String>,
+    ) -> Result<bool, NavFailure> {
+        self.deadline = Instant::now() + ACTION_TIMEOUT;
+        let world = self.snapshot(stream, pending)?;
+        let npc = current_target(&world, id).map_err(|_| NavFailure::Lost)?;
+        let from = self.route_position.unwrap_or(world.own.position);
+        let bounds = self.city.as_ref().unwrap().bounds();
+        if npc.kind != 2
+            || npc.attackable
+            || world.target_id != id
+            || !bounds.contains(npc.position)
+            || !bounds.contains(from)
+        {
+            return Err(NavFailure::Lost);
+        }
+        if let Some((revision, correlation)) = pending.confirmed_dialog(&world) {
+            record(&format!("event=npc_dialog_confirmed target_id={id} revision={revision} correlation={correlation} phase=before_reapproach"))?;
+            return Ok(true);
+        }
+        if matches!(
+            pending,
+            Evidence::Dialog {
+                opened: Some(_),
+                ..
+            } | Evidence::Dialog {
+                linked: Some(_),
+                ..
+            }
+        ) || distance_squared(from, npc.position) > super::NPC_NEIGHBORHOOD
+        {
+            return Err(NavFailure::Lost);
+        }
+        self.update_actors(&world, id);
+        self.refresh_doors(stream, &mut Evidence::Idle, from, record)?;
+        if distance_squared(from, npc.position) > u128::from(radius).pow(2) {
+            record(&format!(
+                "event=npc_dialog_reapproach target_id={id} origin={from:?} npc={:?}",
+                npc.position
+            ))?;
+            self.navigate(
+                stream,
+                from,
+                Candidate {
+                    actor: npc,
+                    preview: None,
+                },
+                radius,
+                WalkMode::Route,
+                record,
+            )?;
+        }
+        self.try_dialog(stream, id, radius, None, record)
+            .map_err(Into::into)
+    }
+
     pub(super) fn try_dialog(
         &mut self,
         stream: &mut (impl Read + Write),
         id: u32,
         radius: u32,
         contact_target: Option<Position>,
+        record: &mut impl FnMut(&str) -> Result<(), String>,
+    ) -> Result<bool, String> {
+        self.dialog_attempt(stream, id, radius, contact_target, None, record)
+    }
+
+    fn dialog_attempt(
+        &mut self,
+        stream: &mut (impl Read + Write),
+        id: u32,
+        radius: u32,
+        contact_target: Option<Position>,
+        mut motion: Option<&mut DialogMotion>,
         record: &mut impl FnMut(&str) -> Result<(), String>,
     ) -> Result<bool, String> {
         // В 0.2.73 ответ на один Action приходил с задержкой до 8,75 с.
@@ -356,6 +461,7 @@ impl ActionRun {
             DIALOG_WAIT
         };
         let mut delayed = false;
+        let mut moved_logged = false;
         if contact_target.is_none() {
             self.deadline = Instant::now() + dialog_wait + POLL_INTERVAL * 2;
         }
@@ -368,7 +474,7 @@ impl ActionRun {
         let mut rechecked = false;
         let mut started = Instant::now();
         loop {
-            let selecting = matches!(phase, DialogPhase::Selecting(_));
+            let selecting = matches!(phase, DialogPhase::Selecting);
             let requested = !matches!(phase, DialogPhase::Ready);
             if self.city.is_some()
                 && requested
@@ -405,6 +511,17 @@ impl ActionRun {
                 .as_ref()
                 .is_some_and(|city| !city.bounds().contains(npc.position) || npc.kind != 2)
             {
+                return Err(city::TARGET_LOST.into());
+            }
+            if self
+                .city
+                .as_ref()
+                .is_some_and(|city| city.dialog_deadline.is_some())
+                && (world.target_id != id || npc.attackable)
+            {
+                record(&format!(
+                    "event=npc_dialog_interrupted target_id={id} reason=correction_target_changed"
+                ))?;
                 return Err(city::TARGET_LOST.into());
             }
             let previous_target = self.city.is_some()
@@ -484,6 +601,30 @@ impl ActionRun {
                 distance_squared(position, npc.position) <= u128::from(radius).pow(2)
                     && self.clear_to_target(position, npc.position)?
             };
+            if let Some(tracking) = motion.as_mut() {
+                if allowed {
+                    tracking.anchor = npc.position;
+                } else if !dialog_only
+                    && !npc.attackable
+                    && world.target_id == id
+                    && npc.position != tracking.anchor
+                    && distance_squared(position, npc.position) > u128::from(radius).pow(2)
+                {
+                    if !moved_logged {
+                        record(&format!("event=npc_moved_out_of_range target_id={id} previous={:?} current={:?} requested={requested}", tracking.anchor, npc.position))?;
+                        moved_logged = true;
+                    }
+                    // Сохраняем корреляцию до конца окна ответа. Страница
+                    // того же NPC может прийти уже после его перемещения.
+                    if requested && started.elapsed() < dialog_wait {
+                        thread::sleep(POLL_INTERVAL);
+                        world = self.snapshot(stream, &mut evidence)?;
+                        continue;
+                    }
+                    tracking.pending = Some(evidence);
+                    return Ok(false);
+                }
+            }
             if !allowed {
                 if self.city.is_some() {
                     let squared = distance_squared(position, npc.position);
@@ -511,9 +652,10 @@ impl ActionRun {
                     if revision > world.revision
             );
             let selected_now = !pending_page
+                && selecting
                 && matches!(
-                    phase,
-                    DialogPhase::Selecting(before) if world.target_id == id && world.revision > before
+                    evidence,
+                    Evidence::Dialog { before, .. } if world.target_id == id && world.revision > before
                 );
             if requested
                 && !delayed
@@ -563,6 +705,10 @@ impl ActionRun {
                 evidence = Evidence::Dialog {
                     target: id,
                     before: world.revision,
+                    release_previous: !requested
+                        && self.city.is_some()
+                        && world.target_id != 0
+                        && world.target_id != id,
                     approach: None,
                     opened: None,
                     linked: None,
@@ -573,7 +719,7 @@ impl ActionRun {
                     "event=npc_selection_requested target_id={id} previous={} revision={}",
                     world.target_id, world.revision
                 ))?;
-                phase = DialogPhase::Selecting(world.revision);
+                phase = DialogPhase::Selecting;
                 started = Instant::now();
                 self.command(stream, 6, &id.to_le_bytes(), &mut evidence)?;
             } else if !requested || selected_now {

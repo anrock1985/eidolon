@@ -9,6 +9,8 @@ const POSITION_POLLS: usize = 8;
 
 #[derive(Default)]
 pub(super) struct Rollback {
+    pending_passage: Option<(u32, Passage)>,
+    pub(super) timed_out_passage: Option<(u32, Passage)>,
     pub(super) pending: Option<ReturnGoal>,
     exits: Vec<Position>,
     exit_rechecked: bool,
@@ -21,6 +23,24 @@ pub(super) struct Rollback {
 struct GoalHistory {
     attempts: usize,
     rollbacks: usize,
+}
+
+impl Survey {
+    pub(in crate::ig_api::live_actions) fn observe_passage(
+        &mut self,
+        id: u32,
+        passage: Option<Passage>,
+        timed_out: bool,
+    ) {
+        // Свежая попытка по пути к другой цели важнее подсказки прошлого обхода.
+        if self
+            .previous_timeout
+            .is_some_and(|(_, link)| Some(link) == passage)
+        {
+            self.previous_timeout = None;
+        }
+        self.rollback.pending_passage = passage.filter(|_| timed_out).map(|link| (id, link));
+    }
 }
 
 impl Rollback {
@@ -134,6 +154,11 @@ fn wait_for_position(
     println!("Ожидаю свежую позицию клиента. Движение приостановлено.");
     let mut snapshots = 0;
     let initial_revision = run.oldest_revision;
+    let initial_tick = run.client_tick;
+    let passage = run
+        .city
+        .as_mut()
+        .and_then(|city| city.rollback.pending_passage.take());
     while now() < deadline {
         let result = refresh(run, stream, true, 1, record);
         let received = now();
@@ -163,6 +188,15 @@ fn wait_for_position(
     } else {
         "position_stale"
     };
+    if let (Some((id, link)), "position_stale", true) =
+        (passage, state, run.client_tick == initial_tick)
+    {
+        record(&format!(
+            "event=city_passage_timeout id={id} start={:?} end={:?} state={state}",
+            link.start, link.end
+        ))?;
+        run.city.as_mut().unwrap().rollback.timed_out_passage = Some((id, link));
+    }
     let age = run
         .client_report_at
         .map(|time| finished.saturating_duration_since(time).as_millis());
@@ -493,6 +527,7 @@ pub(super) fn recover(
     }
     run.deadline = Instant::now() + NAVIGATION_TIMEOUT;
     let here = if let Some(position) = refresh(run, stream, needs_report, POSITION_POLLS, record)? {
+        run.city.as_mut().unwrap().rollback.pending_passage = None;
         position
     } else {
         record(&format!(
@@ -654,6 +689,84 @@ mod observation_tests {
         body.extend(2u32.to_le_bytes());
         body.extend([0; 6]);
         write_frame(replies, 0x40, 0, &body).unwrap();
+    }
+
+    #[test]
+    fn passage_hint_requires_a_live_world_and_a_missing_client_report() {
+        for revision in [1, 2] {
+            let mut run = super::super::super::tests::flat_navigation();
+            let link = Passage {
+                start: [-84328, 150088, -3112],
+                end: [-84536, 150088, -3112],
+            };
+            let mut survey = Survey::new(GLUDIN, vec![]);
+            survey.previous_timeout = Some((7, link));
+            survey.observe_passage(2, Some(link), true);
+            assert!(survey.previous_timeout.is_none());
+            run.city = Some(survey);
+            run.client_tick = Some(100);
+            run.oldest_revision = 1;
+            let mut replies = Vec::new();
+            write_frame(&mut replies, 0x53, 6, &hall_snapshot(link.start, revision)).unwrap();
+            let mut stream = Snapshots(Cursor::new(replies), Vec::new());
+            let start = Instant::now();
+            let mut times = [start, start, start].into_iter();
+            let result = wait_for_position(&mut run, &mut stream, &mut |_| Ok(()), || {
+                times.next().unwrap_or(start + POSITION_WAIT)
+            });
+            assert!(result.unwrap_err().starts_with("ERR-IG-025"));
+            assert_eq!(
+                run.city.unwrap().rollback.timed_out_passage,
+                (revision > 1).then_some((2, link))
+            );
+            assert!(stream.1.is_empty());
+        }
+    }
+
+    #[test]
+    fn switching_nearby_npc_allows_only_the_initial_release_of_the_previous_target() {
+        let start = [-84596, 152191, -3125];
+        for (changes, accepted) in [
+            (vec![0, 2], true),
+            (vec![0, 7, 2], false),
+            (vec![2, 0, 2], false),
+            (vec![0, 0, 2], false),
+        ] {
+            let mut run = super::super::super::tests::flat_navigation();
+            run.navigator = None;
+            run.snapshot_position = start;
+            run.city = Some(Survey::new(GLUDIN, Vec::new()));
+            let mut replies = Vec::new();
+            write_frame(&mut replies, 0x53, 6, &hall_with_target(start, 6, 9)).unwrap();
+            ack(&mut replies, 7);
+            for (index, selected) in changes.into_iter().enumerate() {
+                let mut body = 1u32.to_le_bytes().to_vec();
+                body.extend((7 + index as u32).to_le_bytes());
+                body.extend(2u16.to_le_bytes());
+                if selected == 0 {
+                    body.extend(15u16.to_le_bytes());
+                    body.extend(run.own_id.to_le_bytes());
+                } else {
+                    body.extend(28u16.to_le_bytes());
+                    body.extend((selected as u32).to_le_bytes());
+                }
+                write_frame(&mut replies, 0x40, 0, &body).unwrap();
+            }
+            write_frame(&mut replies, 0x53, 8, &hall_with_target(start, 10, 2)).unwrap();
+            ack(&mut replies, 9);
+            dialog(&mut replies, 11);
+            write_frame(&mut replies, 0x53, 10, &hall_with_target(start, 11, 2)).unwrap();
+            let mut stream = Snapshots(Cursor::new(replies), Vec::new());
+            let result = run.try_dialog(&mut stream, 2, 80, None, &mut |_| Ok(()));
+            if accepted {
+                assert_eq!(result, Ok(true));
+                assert_eq!(stream.1.len(), 2);
+                assert_eq!(&stream.1[1][..2], &3u16.to_le_bytes());
+            } else {
+                assert_eq!(result, Err(TARGET_LOST.into()));
+                assert_eq!(stream.1.len(), 1);
+            }
+        }
     }
 
     #[test]

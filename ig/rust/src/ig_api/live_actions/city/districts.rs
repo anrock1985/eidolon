@@ -57,6 +57,10 @@ impl Districts {
         }
     }
 
+    pub(super) fn has_deferred_route(&self, primary: Position) -> bool {
+        self.deferred_routes.contains(&primary)
+    }
+
     pub(super) fn take_deferred_route(&mut self, primary: Position) -> bool {
         self.deferred_routes.remove(&primary)
     }

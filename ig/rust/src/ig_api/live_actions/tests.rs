@@ -1050,6 +1050,7 @@ fn npc_interaction_requires_matching_events_in_order() {
     let mut action = Evidence::Dialog {
         target: 30,
         before: 172,
+        release_previous: false,
         approach: None,
         opened: None,
         linked: None,

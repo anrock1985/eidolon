@@ -1,5 +1,5 @@
 //! Направленные наблюдения по карте. SQLite используется только между прогонами.
-use super::{Node, Position};
+use super::{Node, Passage, Position};
 use rusqlite::{params, Connection};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -36,6 +36,10 @@ impl Memory {
             profile TEXT NOT NULL, x INTEGER, y INTEGER, z INTEGER, dx INTEGER, dy INTEGER,
             score INTEGER NOT NULL, updated INTEGER NOT NULL,
             PRIMARY KEY(profile,x,y,z,dx,dy)) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS passage_timeouts(
+            profile TEXT NOT NULL, server INTEGER, actor INTEGER, target INTEGER,
+            x INTEGER, y INTEGER, z INTEGER, ex INTEGER, ey INTEGER, ez INTEGER, updated INTEGER NOT NULL,
+            PRIMARY KEY(profile,server,actor)) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS recent_positions(
             profile TEXT NOT NULL, server INTEGER, actor INTEGER, seq INTEGER,
             x INTEGER, y INTEGER, z INTEGER, updated INTEGER NOT NULL,
@@ -156,6 +160,62 @@ impl Memory {
 }
 
 impl super::Navigator {
+    pub(crate) fn save_passage_timeout(
+        &mut self,
+        server: u8,
+        actor: u32,
+        target: u32,
+        link: Passage,
+    ) -> rusqlite::Result<bool> {
+        let Some((db, profile)) = &mut self.memory.store else {
+            return Ok(false);
+        };
+        let [x, y, z] = link.start;
+        let [ex, ey, ez] = link.end;
+        let tx = db.transaction()?;
+        tx.execute(
+            "DELETE FROM passage_timeouts WHERE updated < unixepoch()-900",
+            [],
+        )?;
+        tx.execute(
+            "INSERT OR REPLACE INTO passage_timeouts VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,unixepoch())",
+            params![profile.as_str(), server, actor, target, x, y, z, ex, ey, ez],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    pub(crate) fn take_passage_timeout(
+        &mut self,
+        server: u8,
+        actor: u32,
+    ) -> rusqlite::Result<Option<(u32, Passage)>> {
+        use rusqlite::OptionalExtension;
+        let Some((db, profile)) = &mut self.memory.store else {
+            return Ok(None);
+        };
+        db.query_row(
+            "DELETE FROM passage_timeouts
+             WHERE profile=?1 AND server=?2 AND actor=?3 AND updated BETWEEN unixepoch()-900 AND unixepoch()
+             RETURNING target,x,y,z,ex,ey,ez",
+            params![profile.as_str(), server, actor],
+            |row| {
+                let link = Passage {
+                    start: [row.get(1)?, row.get(2)?, row.get(3)?],
+                    end: [row.get(4)?, row.get(5)?, row.get(6)?],
+                };
+                Ok((row.get(0)?, link))
+            },
+        )
+        .optional()
+    }
+
+    // Исторический отказ можно снять, если другого пути нет.
+    pub(crate) fn defer_timed_out_passage(&mut self, link: Passage) {
+        self.record_passage(link, false);
+        self.passages.attempted.remove(&link);
+    }
+
     pub(crate) fn load_positions(
         &self,
         server: u8,
@@ -250,6 +310,71 @@ impl Drop for Memory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "Нужна локальная геодата Gludin"]
+    fn gludin_092_prefers_another_entry_after_position_timeout() {
+        use super::super::{CityBounds, Navigator, Route};
+        let mut nav = Navigator::new(std::env::var("EIDOLON_GEODATA_SAMPLE").unwrap());
+        let origin = [-84676, 150834, -3129];
+        let goal = [-84661, 149989, -3127];
+        let link = Passage {
+            start: [-84328, 150088, -3112],
+            end: [-84536, 150088, -3112],
+        };
+        nav.city_sectors(
+            origin,
+            CityBounds {
+                center: [-82000, 151000],
+                radius: 4096,
+            },
+        )
+        .unwrap();
+        for deferred in [false, true] {
+            nav.reset_obstacles();
+            if deferred {
+                nav.defer_timed_out_passage(link);
+            }
+            let route = nav
+                .route_with_passages(origin, goal, 80, &mut |_| Ok(()))
+                .unwrap();
+            assert!(matches!(route, Route::Found(_)));
+            assert_eq!(
+                nav.passages.planned.contains(&link),
+                !deferred,
+                "{:?}",
+                nav.passages.planned
+            );
+        }
+    }
+
+    #[test]
+    fn passage_timeout_is_directional_short_lived_and_consumed_once() {
+        let mut nav = super::super::Navigator::new(String::new());
+        let map = Connection::open_in_memory().unwrap();
+        map.execute_batch("CREATE TABLE regions(id,size,crc)")
+            .unwrap();
+        nav.memory
+            .open(&map, Connection::open_in_memory().unwrap())
+            .unwrap();
+        let link = Passage {
+            start: [1, 2, 3],
+            end: [4, 5, 6],
+        };
+        assert!(nav.save_passage_timeout(1, 2, 3, link).unwrap());
+        assert_eq!(nav.take_passage_timeout(2, 2).unwrap(), None);
+        assert_eq!(nav.take_passage_timeout(1, 3).unwrap(), None);
+        assert_eq!(nav.take_passage_timeout(1, 2).unwrap(), Some((3, link)));
+        assert_eq!(nav.take_passage_timeout(1, 2).unwrap(), None);
+        nav.defer_timed_out_passage(link);
+        assert!(!nav.rejected_in_attempt(link));
+        nav.save_passage_timeout(1, 2, 3, link).unwrap();
+        let (db, _) = nav.memory.store.as_ref().unwrap();
+        db.execute("UPDATE passage_timeouts SET updated=unixepoch()-901", [])
+            .unwrap();
+        assert_eq!(nav.take_passage_timeout(1, 2).unwrap(), None);
+    }
+
     #[test]
     fn restart_hints_require_same_world_actor_map_time_and_position() {
         let mut nav = super::super::Navigator::new(String::new());

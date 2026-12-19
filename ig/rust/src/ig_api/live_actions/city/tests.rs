@@ -414,7 +414,7 @@ fn planning_rechecks_on_motion_door_or_actor_change_and_keeps_real_paths() {
     state.observe(from, &world, now);
     for i in 0..3 {
         assert!(state.allow_search(primary, primary, false, false));
-        state.reject([1480 + i * 96, 1000, 0]);
+        state.reject([1480 + i * 96, 1000, 0], 0);
     }
     world.actors.reverse();
     assert!(!state.obstacles_changed(&world));
@@ -472,7 +472,7 @@ fn three_failures_or_two_seconds_trigger_one_open_step() {
                     .check(from, goal, &survey, &mut nav, &mut log)
                     .unwrap()
                     .is_none());
-                state.reject(goal);
+                state.reject(goal, 0);
             }
         }
         let (step, exit) = state

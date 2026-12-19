@@ -57,6 +57,38 @@ pub(super) enum Maneuver {
 // через 281–313 мс. Окно привязано к отчёту, а не к длительности команды.
 const SETTLE: Duration = Duration::from_millis(450);
 
+// Остановка сервера сама по себе не даёт опоры. Нужен новый отчёт
+// той же команды в этом опросе и согласие с позицией в снимке.
+fn stopped_on_report(
+    observation: MovementObservation,
+    previous: Option<MovementObservation>,
+    world: Position,
+) -> bool {
+    let Some(("Stopped", stop)) = observation.actual else {
+        return false;
+    };
+    let Some(client) = observation.client else {
+        return false;
+    };
+    let (Some(sent), Some((tick, position))) = (client.observed_tick, client.report) else {
+        return false;
+    };
+    observation.stale == 0
+        && observation.destination.is_some()
+        && previous.is_some_and(|old| {
+            old.actual.is_none()
+                && old.destination == observation.destination
+                && old.client.is_some_and(|prior| {
+                    prior.command_id == client.command_id
+                        && prior.report.is_some_and(|(last, _)| tick > last)
+                })
+        })
+        && tick > sent
+        && stop == world
+        && super::trail::xy(position, stop) <= 16 * 16
+        && position[2].abs_diff(stop[2]) <= 16
+}
+
 struct PendingEnd {
     since: Instant,
     settle: Duration,
@@ -960,6 +992,24 @@ impl ActionRun {
                         }
                     }
                     let result = self.evaluate_position(leg, target, actor, radius, report)?;
+                    if result.is_none()
+                        && can_check_endpoint
+                        && corrections.is_some()
+                        && actor.kind == 2
+                        && source == CLIENT_REPORT
+                        && !self.steering.returning
+                        && stopped_on_report(observation, old, self.steering.world_position)
+                    {
+                        record(&format!(
+                            "event=route_stopped_replan command={command} position={position:?} server={:?} waypoint={:?}",
+                            self.steering.world_position, leg.waypoint
+                        ))?;
+                        return Ok(LegOutcome::Replan {
+                            position,
+                            target: actor,
+                            reason: ReplanReason::NoProgress,
+                        });
+                    }
                     // Область дополняет обычное окно поворота. Приоритет остаётся
                     // у прибытия и отказов, включая смену слоя и потерю цели.
                     let result = match result {
@@ -1686,6 +1736,33 @@ impl ActionRun {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gludin_096_stop_needs_a_matching_new_client_report() {
+        let leg = RouteLeg {
+            origin: [-84610, 150762, -3129],
+            waypoint: [-84792, 150952, -3112],
+            next: None,
+            source: WalkMode::Route,
+        };
+        let server = [-84616, 150760, -3120];
+        let mut old = MovementObservation::for_leg(913, 1050, &leg);
+        old.destination = Some([-84792, 150952, -3120]);
+        let client = old.client.as_mut().unwrap();
+        client.observed_tick = Some(85718500);
+        client.report = Some((85718937, [-84612, 150775, -3119]));
+        let mut current = old;
+        current.actual = Some(("Stopped", server));
+        assert!(!stopped_on_report(current, Some(old), server));
+        current.client.as_mut().unwrap().report = Some((85719140, [-84612, 150775, -3130]));
+        assert!(stopped_on_report(current, Some(old), server));
+        assert!(!stopped_on_report(current, Some(current), server));
+        assert!(!stopped_on_report(current, Some(old), leg.origin));
+        current.actual = Some(("PositionValidated", server));
+        assert!(!stopped_on_report(current, Some(old), server));
+        current.actual = Some(("Stopped", leg.waypoint));
+        assert!(!stopped_on_report(current, Some(old), leg.waypoint));
+    }
 
     #[test]
     fn stale_world_of_0_2_89_is_distinct_from_missing_client_reports() {
