@@ -167,6 +167,7 @@ impl LostNpc {
 }
 
 pub(super) struct Survey {
+    pub(super) metrics: super::movement::MotionStats,
     bounds: CityBounds,
     deadline: Instant,
     initial_exit: Option<Passage>,
@@ -490,6 +491,7 @@ impl Survey {
         Self {
             bounds,
             deadline: Instant::now() + TOUR_TIMEOUT,
+            metrics: Default::default(),
             initial_exit: None,
             previous_timeout: None,
             seen: HashSet::new(),
@@ -1251,6 +1253,8 @@ fn navigation_stats(
     record: &mut impl FnMut(&str) -> Result<(), String>,
 ) -> Result<(), String> {
     if let Some(city) = &run.city {
+        record(&city.relocations.stats())?;
+        city.metrics.log(run.steering.search_us, record)?;
         record(&city.districts.stats())?;
         record(&city.coverage.stats())?;
         city.coverage.distribution(record)?;
@@ -1451,6 +1455,9 @@ fn visit_city(
                         planning::depart(run, stream, &world, primary, (step, None), &mut record)?;
                         let actual = run.route_position.unwrap_or(position);
                         let survey = run.city.as_mut().unwrap();
+                        survey
+                            .relocations
+                            .finish_step(position, actual, goal, &mut record)?;
                         if distance_squared(actual, position) >= 128 * 128 {
                             survey.resume_after_relocation(actual, retry_goal, &mut record)?;
                         }
@@ -1646,6 +1653,10 @@ fn visit_city(
         let mut route = navigator.route_with_passages(position, point, radius, &mut record)?;
         run.steering.searches += 1;
         let search_us = started.elapsed().as_micros();
+        let slow_sector = id == 0 && search_us >= 500_000;
+        if slow_sector {
+            run.city.as_mut().unwrap().metrics.slow_sectors += 1;
+        }
         if search_us >= 500_000 {
             let outcome = match &route {
                 Route::Found(_) => "found",
@@ -1685,6 +1696,10 @@ fn visit_city(
                 || latest.doors_revision != world.doors_revision
                 || blocked
             {
+                if slow_sector {
+                    survey.metrics.discarded += 1;
+                    survey.metrics.rejected_us += search_us;
+                }
                 record(&format!("event=city_plan_discarded primary={primary:?} origin={position:?} current={current:?} blocked={blocked} search_us={search_us} poll_us={poll_us}"))?;
                 run.navigator
                     .as_mut()
@@ -1745,6 +1760,10 @@ fn visit_city(
                 &mut record,
             )?;
             safe = accepted;
+            if slow_sector && !accepted {
+                survey.metrics.unsafe_sectors += 1;
+                survey.metrics.rejected_us += search_us;
+            }
             if let Some(narrow) = bottleneck {
                 planning.note_bottleneck(narrow);
             }

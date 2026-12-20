@@ -10,7 +10,13 @@ pub(super) struct Relocations {
     anchors: std::collections::VecDeque<Position>,
     origins: Vec<Position>,
     last_progress: usize,
+    last_visits: usize,
     without_progress: usize,
+    branch: Option<(Position, Position, Position)>,
+    last_advance: Option<(Position, Position)>,
+    credited: HashSet<Position>,
+    maneuvers: usize,
+    paired: usize,
 }
 
 impl Relocations {
@@ -30,6 +36,39 @@ impl Relocations {
 
     pub(super) fn clear_anchors(&mut self) {
         self.anchors.clear();
+        self.branch = None;
+        self.last_advance = None;
+    }
+
+    // Учитываем только подтверждённое сближение с одной и той же целью.
+    // Уменьшаем счётчик один раз на район после двух последовательных шагов.
+    pub(super) fn finish_step(
+        &mut self,
+        from: Position,
+        actual: Position,
+        goal: Position,
+        record: &mut impl FnMut(&str) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let before = distance_squared(from, goal).isqrt();
+        let after = distance_squared(actual, goal).isqrt();
+        let advanced = after + 128 <= before;
+        let consecutive = self.last_advance == Some((goal, from));
+        let credit = advanced && consecutive && self.credited.insert(goal);
+        if credit {
+            self.without_progress = self.without_progress.saturating_sub(1);
+        }
+        self.last_advance = advanced.then_some((goal, actual));
+        record(&format!("event=city_relocation_result goal={goal:?} actual={actual:?} before={before} after={after} advanced={advanced} credit={credit} without_progress={}", self.without_progress))
+    }
+
+    pub(super) fn stats(&self) -> String {
+        format!(
+            "event=city_maneuver_stats steps={} maneuvers={} paired={} progress_credits={}",
+            self.origins.len(),
+            self.maneuvers,
+            self.paired,
+            self.credited.len()
+        )
     }
 
     pub(super) fn choose(
@@ -41,13 +80,20 @@ impl Relocations {
         record: &mut impl FnMut(&str) -> Result<(), String>,
     ) -> Result<Option<(Position, Position)>, String> {
         let progress = survey.passing_sectors + survey.direct_sectors;
-        if progress > self.last_progress {
+        if progress > self.last_progress || survey.visited.len() > self.last_visits {
             self.last_progress = progress;
+            self.last_visits = survey.visited.len();
             self.without_progress = 0;
+            self.branch = None;
+            self.last_advance = None;
         }
+        let branch = self
+            .branch
+            .take()
+            .filter(|&(point, _, _)| distance_squared(point, from) <= 64 * 64);
         let reason = if self.origins.len() >= 12 {
             Some("relocation_limit")
-        } else if self.without_progress >= 3 {
+        } else if self.without_progress >= 3 && branch.is_none() {
             Some("no_coverage_gain")
         } else if self
             .origins
@@ -70,7 +116,25 @@ impl Relocations {
         let mut excluded = local.departures.clone();
         excluded.extend_from_slice(&self.origins);
         let mut probes = Probes::default();
-        let mut choice = probes.forward(from, &goals, &excluded, nav, record)?;
+        // План развилки не заменяет проверку с фактической позиции.
+        let mut choice = None;
+        if let Some((_, goal, exit)) = branch {
+            if goals.contains(&goal) {
+                choice = probes
+                    .forward(from, &[goal], &excluded, nav, record)?
+                    .filter(|&(_, step)| distance_squared(exit, step) <= 96 * 96);
+            }
+        }
+        let paired = choice.is_some();
+        if !paired && self.without_progress >= 3 {
+            record(&format!(
+                "event=city_queue_stopped reason=no_coverage_gain origin={from:?}"
+            ))?;
+            return Ok(None);
+        }
+        if !paired {
+            choice = probes.forward(from, &goals, &excluded, nav, record)?;
+        }
         let mut kind = "forward";
         let mut stop_reason = "no_safe_relocation";
         if choice.is_none() && !goals.is_empty() {
@@ -90,6 +154,7 @@ impl Relocations {
                 if let Some((goal, exit)) = probes.forward(back, &goals, &avoided, nav, record)? {
                     record(&format!("event=city_junction origin={from:?} point={back:?} exit={exit:?} goal={goal:?}"))?;
                     choice = Some((goal, back));
+                    self.branch = Some((back, goal, exit));
                     break;
                 }
                 record(&format!(
@@ -100,10 +165,15 @@ impl Relocations {
         record(&format!("event=city_relocation_stats origin={from:?} goals={} checks={} cache_hits={} elapsed_us={}", goals.len(), probes.checks, probes.hits, started.elapsed().as_micros()))?;
         if let Some((goal, step)) = choice {
             self.origins.push(from);
-            self.without_progress += 1;
+            if paired {
+                self.paired += 1;
+            } else {
+                self.maneuvers += 1;
+                self.without_progress += 1;
+            }
             record(&format!(
-                "event=city_relocation origin={from:?} goal={goal:?} step={step:?} attempt={} without_progress={} reached={progress} kind={kind}",
-                self.origins.len(), self.without_progress
+                "event=city_relocation origin={from:?} goal={goal:?} step={step:?} attempt={} without_progress={} reached={progress} kind={kind} maneuver={} paired={paired}",
+                self.origins.len(), self.without_progress, self.maneuvers
             ))?;
         } else {
             record(&format!(
@@ -680,6 +750,75 @@ mod tests {
         );
         assert!(!survey.closer_npc(&npc, closer, 1));
         assert_eq!(survey.attempts[&npc.id], 2);
+    }
+
+    #[test]
+    fn approach_credit_needs_two_observed_steps_and_cannot_repeat() {
+        let mut moves = Relocations {
+            without_progress: 3,
+            ..Default::default()
+        };
+        let mut log = |_: &str| Ok(());
+        let goal = [3000, 1000, 0];
+        for i in 0..4 {
+            let x = 500 + i * 256;
+            moves
+                .finish_step([x, 1000, 0], [x + 256, 1000, 0], goal, &mut log)
+                .unwrap();
+            assert_eq!(moves.without_progress, if i == 0 { 3 } else { 2 });
+        }
+        assert_eq!(moves.credited.len(), 1);
+        moves.clear_anchors();
+        assert!(moves.last_advance.is_none());
+    }
+
+    #[test]
+    fn junction_exit_uses_the_same_maneuver_but_counts_towards_twelve() {
+        let mut nav = super::super::super::tests::flat_navigation()
+            .navigator
+            .unwrap();
+        let from = [1000, 1000, 0];
+        let bounds = CityBounds {
+            center: [1000, 1000],
+            radius: 896,
+        };
+        nav.city_sectors(from, bounds).unwrap();
+        let goal = [1750, 1000, 0];
+        let survey = Survey::new(bounds, vec![goal]);
+        let mut log = |_: &str| Ok(());
+        let mut moves = Relocations {
+            origins: vec![[300, 1000, 0]; 11],
+            maneuvers: 11,
+            without_progress: 3,
+            ..Default::default()
+        };
+        let plan = Planning::default();
+        moves.branch = Some((from, goal, [1000, 1400, 0]));
+        assert!(moves
+            .choose(from, &survey, &plan, &mut nav, &mut log)
+            .unwrap()
+            .is_none());
+        let exit = nav
+            .street_step(from, goal, &moves.origins)
+            .unwrap()
+            .unwrap();
+        moves.branch = Some((from, goal, exit));
+        assert_eq!(
+            moves
+                .choose(from, &survey, &plan, &mut nav, &mut log)
+                .unwrap(),
+            Some((goal, exit))
+        );
+        assert_eq!(
+            (moves.maneuvers, moves.without_progress, moves.paired),
+            (11, 3, 1)
+        );
+        moves.without_progress = 0;
+        assert!(moves
+            .choose(exit, &survey, &plan, &mut nav, &mut log)
+            .unwrap()
+            .is_none());
+        assert_eq!(moves.origins.len(), 12);
     }
 
     #[test]

@@ -1,5 +1,7 @@
 # Требования Eidolon
 
+[Правила выпуска и допуск по задачам](infrastructure/release.md) · [Матрица подготовки](infrastructure/preflight.md) · [Порядок сборки](../release-cycle.md)
+
 Перед разбором проблемы, новой функции или улучшения выполните [правило чтения актуальной документации протокола](project/README.md#requirement-eid-doc-09).
 
 [Как формировать имена и идентификаторы](infrastructure/naming.md) · [Пример требования проекта](project/README.md#requirement-eid-ig-01)

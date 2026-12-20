@@ -18,9 +18,9 @@
 | <a id="requirement-doc-02"></a>`DOC-02` | [REQUIREMENT-INFRA-DOC-02](infrastructure/README.md#requirement-infra-doc-02) |
 | <a id="requirement-doc-03"></a>`DOC-03` | [REQUIREMENT-INFRA-DOC-03](infrastructure/README.md#requirement-infra-doc-03) |
 | <a id="requirement-doc-04"></a>`DOC-04` | [REQUIREMENT-INFRA-DOC-04](infrastructure/README.md#requirement-infra-doc-04) |
-| <a id="requirement-doc-05"></a>`DOC-05` | [REQUIREMENT-INFRA-DOC-05](infrastructure/README.md#requirement-infra-doc-05) · [REQUIREMENT-EID-DOC-05](project/README.md#requirement-eid-doc-05) |
+| <a id="requirement-doc-05"></a>`DOC-05` | [REQUIREMENT-INFRA-RELEASE-04](infrastructure/release.md#requirement-infra-release-04) · [REQUIREMENT-EID-DOC-05](project/README.md#requirement-eid-doc-05) |
 | <a id="requirement-doc-06"></a>`DOC-06` | [REQUIREMENT-INFRA-DOC-06](infrastructure/README.md#requirement-infra-doc-06) |
-| <a id="requirement-doc-07"></a>`DOC-07` | [REQUIREMENT-INFRA-DOC-07](infrastructure/README.md#requirement-infra-doc-07) · [REQUIREMENT-EID-DOC-07](project/README.md#requirement-eid-doc-07) |
+| <a id="requirement-doc-07"></a>`DOC-07` | [REQUIREMENT-INFRA-RELEASE-05](infrastructure/release.md#requirement-infra-release-05) · [REQUIREMENT-EID-DOC-07](project/README.md#requirement-eid-doc-07) |
 | <a id="requirement-game-01"></a>`GAME-01` | [REQUIREMENT-EID-GAME-01](project/README.md#requirement-eid-game-01) |
 | <a id="requirement-game-02"></a>`GAME-02` | [REQUIREMENT-EID-GAME-02](project/README.md#requirement-eid-game-02) |
 | <a id="requirement-game-03"></a>`GAME-03` | [REQUIREMENT-EID-GAME-03](project/README.md#requirement-eid-game-03) |

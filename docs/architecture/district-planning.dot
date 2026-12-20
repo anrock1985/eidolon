@@ -24,6 +24,8 @@ digraph DistrictPlanning {
     pause -> resume [label="Есть действие"]
     globalplan [label="До восьми групп районов\nс учётом непосещённых NPC.\nЕсть безопасный прямой шаг?", fillcolor="#fff3cd", color="#b68021"]
     junction [label="Можно вернуться к развилке\nс проверенным выходом?", fillcolor="#fff3cd", color="#b68021"]
+    progress [label="Сверить продвижение к цели\nВозврат и подтверждённый выход —\nодин манёвр, два шага из 12"]
+    shift -> progress
     shift [label="Проверить фактическое смещение\nОт 128 единиц — вернуть отложенные\nточки и оценки в очередь", fillcolor="#def5ea", color="#398261"]
     pause -> globalplan [label="Два снимка без действий"]
     globalplan -> shift [label="Да"]

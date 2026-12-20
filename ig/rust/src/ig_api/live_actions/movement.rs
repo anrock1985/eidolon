@@ -15,6 +15,75 @@ use std::time::{Duration, Instant};
 
 const FLOOR_PROBE_RADIUS: u32 = 16;
 
+#[derive(Default)]
+struct Travel {
+    samples: u64,
+    distance: f64,
+    moving_ms: u64,
+    still_ms: u64,
+    gaps: u64,
+}
+
+impl Travel {
+    fn add(&mut self, from: Position, to: Position, ms: u64) {
+        let xy = (super::trail::xy(from, to) as f64).sqrt();
+        if !(1..=1500).contains(&ms) || xy > 32.0 + ms as f64 / 3.0 || from[2].abs_diff(to[2]) > 64
+        {
+            self.gaps += 1;
+        } else if xy == 0.0 {
+            self.still_ms += ms;
+        } else {
+            self.samples += 1;
+            self.distance += xy;
+            self.moving_ms += ms;
+        }
+    }
+
+    fn summary(&self, source: &str) -> String {
+        let speed = if self.moving_ms == 0 {
+            "unknown".to_owned()
+        } else {
+            format!("{:.1}", self.distance * 1000.0 / self.moving_ms as f64)
+        };
+        format!("event=city_travel source={source} speed_xy_per_s={speed} samples={} distance_xy={:.1} moving_ms={} still_ms={} excluded={}", self.samples, self.distance, self.moving_ms, self.still_ms, self.gaps)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct MotionStats {
+    client: Travel,
+    world: Travel,
+    leg_time: Duration,
+    first_wait: Duration,
+    waiting_since: Option<Instant>,
+    pub(super) slow_sectors: u32,
+    pub(super) unsafe_sectors: u32,
+    pub(super) discarded: u32,
+    pub(super) rejected_us: u128,
+}
+
+impl MotionStats {
+    fn finish_wait(&mut self) {
+        if let Some(started) = self.waiting_since.take() {
+            self.first_wait += started.elapsed();
+        }
+    }
+
+    pub(super) fn log(
+        &self,
+        search_us: u128,
+        record: &mut impl FnMut(&str) -> Result<(), String>,
+    ) -> Result<(), String> {
+        record(&self.client.summary("client_tick"))?;
+        record(&self.world.summary("world_snapshot"))?;
+        record(&format!(
+            "event=city_time_stats leg_ms={} first_report_wait_ms={} search_us={search_us} slow_sectors={} slow_unsafe={} slow_discarded={} slow_rejected_us={}",
+            self.leg_time.as_millis(), self.first_wait.as_millis(), self.slow_sectors,
+            self.unsafe_sectors, self.discarded, self.rejected_us
+        ))
+    }
+}
+
 struct WorldWatch {
     revision: u32,
     changed: Instant,
@@ -57,23 +126,20 @@ pub(super) enum Maneuver {
 // через 281–313 мс. Окно привязано к отчёту, а не к длительности команды.
 const SETTLE: Duration = Duration::from_millis(450);
 
-// Остановка сервера сама по себе не даёт опоры. Нужен новый отчёт
-// той же команды в этом опросе и согласие с позицией в снимке.
-fn stopped_on_report(
+// Даже для проверки по карте нужен новый отчёт той же команды
+// в одном опросе с остановкой и совпадение остановки со снимком.
+fn stopped_pair(
     observation: MovementObservation,
     previous: Option<MovementObservation>,
     world: Position,
-) -> bool {
+) -> Option<(Position, Position)> {
     let Some(("Stopped", stop)) = observation.actual else {
-        return false;
+        return None;
     };
-    let Some(client) = observation.client else {
-        return false;
-    };
-    let (Some(sent), Some((tick, position))) = (client.observed_tick, client.report) else {
-        return false;
-    };
-    observation.stale == 0
+    let client = observation.client?;
+    let (tick, position) = client.report?;
+    let sent = client.observed_tick?;
+    (observation.stale == 0
         && observation.destination.is_some()
         && previous.is_some_and(|old| {
             old.actual.is_none()
@@ -85,11 +151,39 @@ fn stopped_on_report(
         })
         && tick > sent
         && stop == world
-        && super::trail::xy(position, stop) <= 16 * 16
-        && position[2].abs_diff(stop[2]) <= 16
+        && position[2].abs_diff(stop[2]) <= 16)
+        .then_some((position, stop))
+}
+
+fn stop_basis(
+    nav: &mut crate::navigation::Navigator,
+    position: Position,
+    stop: Position,
+) -> Result<&'static str, String> {
+    let gap = super::trail::xy(position, stop);
+    if gap <= 16 * 16 {
+        return Ok("strict");
+    }
+    if gap > 64 * 64 {
+        return Ok("too_far");
+    }
+    let (Some((client_floor, true)), Some((server_floor, true))) =
+        (nav.trail_floor(position)?, nav.trail_floor(stop)?)
+    else {
+        return Ok("floor_mismatch");
+    };
+    if client_floor.abs_diff(server_floor) > 16 {
+        return Ok("floor_mismatch");
+    }
+    if !nav.can_walk(position, stop)? || !nav.can_walk(stop, position)? {
+        return Ok("blocked");
+    }
+    Ok("bidirectional")
 }
 
 struct PendingEnd {
+    command: u32,
+    rejected_step: bool,
     since: Instant,
     settle: Duration,
     report: (u64, Position),
@@ -103,19 +197,28 @@ impl PendingEnd {
         let report = client.report?;
         let end = observation.destination?;
         let position = report.1;
+        // Короткий шаг вернулся к исходному XY, но сервер указал другую
+        // высоту. Менять слой нельзя. После выдержки можно признать отказ.
+        let length = super::trail::xy(client.origin, client.destination);
+        let rejected_step = observation.stale == 0
+            && position == client.origin
+            && (32 * 32..=64 * 64).contains(&length)
+            && super::trail::xy(position, end) <= 8 * 8
+            && (17..=48).contains(&position[2].abs_diff(end[2]));
         // Клиент мог остановиться у препятствия или сместиться назад.
         // Здесь проверяем согласие с Moved, а не достижение исходной цели.
         if report.0 <= client.observed_tick?
             || observation.actual.is_some()
             || super::trail::xy(position, end) > 12 * 12
-            || position[2].abs_diff(end[2]) > 16
+            || (position[2].abs_diff(end[2]) > 16 && !rejected_step)
         {
             return None;
         }
         // На большом остатке или при сносе назад назначение ещё менялось
         // через 528–532 мс в 0.2.77–78. Даём один дополнительный опрос.
         let remaining = super::trail::xy(position, client.destination);
-        let settle = if remaining > 48 * 48
+        let settle = if rejected_step
+            || remaining > 48 * 48
             || remaining > super::trail::xy(client.origin, client.destination)
         {
             SETTLE + POLL_INTERVAL
@@ -123,6 +226,8 @@ impl PendingEnd {
             SETTLE
         };
         Some(Self {
+            command: client.command_id,
+            rejected_step,
             since: now,
             settle,
             report,
@@ -133,7 +238,9 @@ impl PendingEnd {
 
     fn valid(&self, observation: MovementObservation, now: Instant) -> bool {
         now.duration_since(self.since) <= self.settle + POLL_INTERVAL
-            && observation.client.and_then(|client| client.report) == Some(self.report)
+            && observation.client.is_some_and(|client| {
+                client.command_id == self.command && client.report == Some(self.report)
+            })
             && observation.destination == Some(self.end)
             && observation.actual.is_none()
             && observation.stale == self.stale
@@ -144,6 +251,9 @@ impl PendingEnd {
     }
 
     fn reason(&self, leg: &RouteLeg) -> ReplanReason {
+        if self.rejected_step {
+            return ReplanReason::NoProgress;
+        }
         if self.report.1[2].abs_diff(leg.waypoint[2]) > 48 {
             ReplanReason::HeightCorrection
         } else if super::trail::xy(self.report.1, leg.waypoint)
@@ -480,6 +590,24 @@ impl ActionRun {
         leg: &RouteLeg,
         target: ActorSummary,
         radius: u32,
+        corrections: Option<&mut CorrectionHistory>,
+        record: &mut impl FnMut(&str) -> Result<(), String>,
+    ) -> Result<LegOutcome, String> {
+        let started = Instant::now();
+        let outcome = self.execute_leg(stream, leg, target, radius, corrections, record);
+        if let Some(city) = &mut self.city {
+            city.metrics.finish_wait();
+            city.metrics.leg_time += started.elapsed();
+        }
+        outcome
+    }
+
+    fn execute_leg(
+        &mut self,
+        stream: &mut (impl Read + Write),
+        leg: &RouteLeg,
+        target: ActorSummary,
+        radius: u32,
         mut corrections: Option<&mut CorrectionHistory>,
         record: &mut impl FnMut(&str) -> Result<(), String>,
     ) -> Result<LegOutcome, String> {
@@ -583,6 +711,10 @@ impl ActionRun {
         ))?;
         let issued = Instant::now();
         let mut evidence = self.start_leg(stream, leg, target.id, record)?;
+        if let Some(city) = &mut self.city {
+            city.metrics.waiting_since = Some(issued);
+        }
+        let mut world_sample = None;
         let ack_ms = issued.elapsed().as_millis();
         let mut sent = false;
         let mut destination_seen = false;
@@ -736,6 +868,30 @@ impl ActionRun {
                 }
             }
             let sample = observation.fresh_sample(old);
+            if let Some(city) = &mut self.city {
+                let metrics = &mut city.metrics;
+                if sample.is_some() {
+                    metrics.finish_wait();
+                }
+                let point = self.steering.world_position;
+                let ms = issued.elapsed().as_millis() as u64;
+                if let Some((last, prior)) = world_sample {
+                    if point != prior && !reset_speed {
+                        metrics.world.add(prior, point, ms - last);
+                    }
+                }
+                if world_sample.is_none_or(|(_, prior)| prior != point) || reset_speed {
+                    world_sample = Some((ms, point));
+                }
+                if sample.is_some() && !reset_speed {
+                    if let (Some((last, prior)), Some((tick, point))) = (
+                        old.and_then(|obs| obs.client?.report),
+                        observation.client.and_then(|client| client.report),
+                    ) {
+                        metrics.client.add(prior, point, tick.saturating_sub(last));
+                    }
+                }
+            }
             if previous != Some(state) {
                 record(&format!(
                     "event=movement_observation navigation_position={:?} destination={:?} actual={:?} stale={} revision={} client={:?} world_position={:?}",
@@ -755,11 +911,17 @@ impl ActionRun {
                 let conflict = !report_seen && watch.divergent(now, navigation, world);
                 if (!silence_logged && silence >= LEG_START_TIMEOUT) || conflict {
                     silence_logged = true;
+                    let evidence = match observation.actual {
+                        Some(("Stopped", _)) => "server_stop",
+                        Some(_) => "server_correction",
+                        None if !report_seen => "missing_first_report",
+                        None => "reports_interrupted",
+                    };
                     record(&format!(
-                        "event=route_observation_health command={command} state={} revision={} unchanged_ms={} no_report_ms={} navigation={navigation:?} world={world:?} gap_xy={:.0} stop={conflict}",
+                        "event=route_observation_health command={command} state={} revision={} unchanged_ms={} no_report_ms={} navigation={navigation:?} world={world:?} gap_xy={:.0} stop={conflict} evidence={evidence} gap_z={}",
                         watch.diagnosis(now, progress.last_report_at), snapshot.revision,
                         now.duration_since(watch.changed).as_millis(), silence.as_millis(),
-                        (super::trail::xy(navigation, world) as f64).sqrt()
+                        (super::trail::xy(navigation, world) as f64).sqrt(), navigation[2].abs_diff(world[2])
                     ))?;
                 }
                 if conflict {
@@ -998,17 +1160,26 @@ impl ActionRun {
                         && actor.kind == 2
                         && source == CLIENT_REPORT
                         && !self.steering.returning
-                        && stopped_on_report(observation, old, self.steering.world_position)
                     {
-                        record(&format!(
-                            "event=route_stopped_replan command={command} position={position:?} server={:?} waypoint={:?}",
-                            self.steering.world_position, leg.waypoint
-                        ))?;
-                        return Ok(LegOutcome::Replan {
-                            position,
-                            target: actor,
-                            reason: ReplanReason::NoProgress,
-                        });
+                        if let (Some((client, stop)), Some(nav)) = (
+                            stopped_pair(observation, old, self.steering.world_position),
+                            self.navigator.as_mut(),
+                        ) {
+                            let basis = stop_basis(nav, client, stop)?;
+                            let gap = (super::trail::xy(client, stop) as f64).sqrt();
+                            record(&format!("event=route_stop_check command={command} basis={basis} gap_xy={gap:.1} gap_z={}", client[2].abs_diff(stop[2])))?;
+                            if matches!(basis, "strict" | "bidirectional") {
+                                record(&format!(
+                                    "event=route_stopped_replan command={command} position={position:?} server={stop:?} waypoint={:?}",
+                                    leg.waypoint
+                                ))?;
+                                return Ok(LegOutcome::Replan {
+                                    position,
+                                    target: actor,
+                                    reason: ReplanReason::NoProgress,
+                                });
+                            }
+                        }
                     }
                     // Область дополняет обычное окно поворота. Приоритет остаётся
                     // у прибытия и отказов, включая смену слоя и потерю цели.
@@ -1191,6 +1362,9 @@ impl ActionRun {
                 } else if end.ready(now) {
                     let reason = end.reason(leg);
                     let position = end.report.1;
+                    if end.rejected_step {
+                        record(&format!("event=route_step_rejected command={command} position={position:?} destination={:?} reason=origin_height_conflict", end.end))?;
+                    }
                     self.steering.arrival_stats.observe(
                         arrival.precision,
                         leg.origin,
@@ -1738,6 +1912,80 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "Нужна локальная геодата Gludin"]
+    fn gludin_098_stop_checks_the_segment_in_both_directions() {
+        let mut nav =
+            crate::navigation::Navigator::new(std::env::var("EIDOLON_GEODATA_SAMPLE").unwrap());
+        let client = [-84706, 150834, -3130];
+        let stop = [-84744, 150808, -3120];
+        nav.city_sectors(
+            client,
+            crate::navigation::CityBounds {
+                center: [-82000, 151000],
+                radius: 4096,
+            },
+        )
+        .unwrap();
+        assert_eq!(stop_basis(&mut nav, client, stop).unwrap(), "bidirectional");
+        nav.update_actors(std::iter::once([-84725, 150821, -3120]));
+        assert_eq!(stop_basis(&mut nav, client, stop).unwrap(), "blocked");
+    }
+
+    #[test]
+    fn travel_excludes_jumps_pauses_and_duplicate_ticks() {
+        let mut travel = Travel::default();
+        let origin = [0, 0, 0];
+        assert!(travel
+            .summary("client_tick")
+            .contains("speed_xy_per_s=unknown"));
+        travel.add(origin, [30, 40, 0], 500);
+        travel.add(origin, [30, 40, 0], 0);
+        travel.add(origin, [30, 40, 0], 2000);
+        travel.add(origin, [3500, 40, 0], 500);
+        travel.add(origin, origin, 300);
+        assert_eq!(
+            (
+                travel.samples,
+                travel.moving_ms,
+                travel.still_ms,
+                travel.gaps
+            ),
+            (1, 500, 300, 3)
+        );
+        assert!(travel
+            .summary("client_tick")
+            .contains("speed_xy_per_s=100.0"));
+    }
+
+    #[test]
+    fn gludin_098_short_step_can_only_replan_from_the_client() {
+        let leg = RouteLeg {
+            origin: [-81075, 149052, -3044],
+            waypoint: [-81027, 149052, -3024],
+            next: None,
+            source: WalkMode::Route,
+        };
+        let mut obs = MovementObservation::for_leg(184, 195, &leg);
+        obs.destination = Some([-81080, 149048, -3080]);
+        let client = obs.client.as_mut().unwrap();
+        client.observed_tick = Some(131902484);
+        client.report = Some((131902656, leg.origin));
+        let now = Instant::now();
+        let pending = PendingEnd::candidate(obs, now).unwrap();
+        assert!(!pending.ready(now + SETTLE));
+        let settled = now + SETTLE + POLL_INTERVAL;
+        assert!(pending.ready(settled) && pending.valid(obs, settled));
+        let mut next = obs;
+        next.client.as_mut().unwrap().command_id += 1;
+        assert!(!pending.valid(next, settled));
+        assert_eq!(pending.reason(&leg), ReplanReason::NoProgress);
+        assert_eq!(pending.report.1, leg.origin);
+        obs.stale = 1;
+        assert!(!pending.valid(obs, now));
+        assert!(PendingEnd::candidate(obs, now).is_none());
+    }
+
+    #[test]
     fn gludin_096_stop_needs_a_matching_new_client_report() {
         let leg = RouteLeg {
             origin: [-84610, 150762, -3129],
@@ -1753,15 +2001,20 @@ mod tests {
         client.report = Some((85718937, [-84612, 150775, -3119]));
         let mut current = old;
         current.actual = Some(("Stopped", server));
-        assert!(!stopped_on_report(current, Some(old), server));
+        assert!(stopped_pair(current, Some(old), server).is_none());
         current.client.as_mut().unwrap().report = Some((85719140, [-84612, 150775, -3130]));
-        assert!(stopped_on_report(current, Some(old), server));
-        assert!(!stopped_on_report(current, Some(current), server));
-        assert!(!stopped_on_report(current, Some(old), leg.origin));
+        let (point, stop) = stopped_pair(current, Some(old), server).unwrap();
+        let mut nav = super::super::tests::flat_navigation().navigator.unwrap();
+        assert_eq!(stop_basis(&mut nav, point, stop).unwrap(), "strict");
+        assert!(stopped_pair(current, Some(current), server).is_none());
+        assert!(stopped_pair(current, Some(old), leg.origin).is_none());
         current.actual = Some(("PositionValidated", server));
-        assert!(!stopped_on_report(current, Some(old), server));
+        assert!(stopped_pair(current, Some(old), server).is_none());
         current.actual = Some(("Stopped", leg.waypoint));
-        assert!(!stopped_on_report(current, Some(old), leg.waypoint));
+        assert!(stopped_pair(current, Some(old), leg.waypoint).is_none());
+        current.client.as_mut().unwrap().report = Some((85719140, [-84612, 150775, -3120]));
+        let (point, stop) = stopped_pair(current, Some(old), leg.waypoint).unwrap();
+        assert_eq!(stop_basis(&mut nav, point, stop).unwrap(), "too_far");
     }
 
     #[test]
