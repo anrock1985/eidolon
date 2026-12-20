@@ -601,6 +601,20 @@ impl ActionRun {
                 distance_squared(position, npc.position) <= u128::from(radius).pow(2)
                     && self.clear_to_target(position, npc.position)?
             };
+            // Событие диалога может опередить снимок мира. Не затираем его
+            // новой командой, пока снимок не дошёл до ревизии ответа.
+            let pending_page = matches!(
+                evidence,
+                Evidence::Dialog { opened: Some(revision), .. }
+                    | Evidence::Dialog { linked: Some((revision, _)), .. }
+                    if revision > world.revision
+            );
+            let selected_now = !pending_page
+                && selecting
+                && matches!(
+                    evidence,
+                    Evidence::Dialog { before, .. } if world.target_id == id && world.revision > before
+                );
             if let Some(tracking) = motion.as_mut() {
                 if allowed {
                     tracking.anchor = npc.position;
@@ -611,12 +625,20 @@ impl ActionRun {
                     && distance_squared(position, npc.position) > u128::from(radius).pow(2)
                 {
                     if !moved_logged {
-                        record(&format!("event=npc_moved_out_of_range target_id={id} previous={:?} current={:?} requested={requested}", tracking.anchor, npc.position))?;
+                        let action = matches!(phase, DialogPhase::Waiting);
+                        let stage = if selecting {
+                            "selection"
+                        } else if action {
+                            "action"
+                        } else {
+                            "ready"
+                        };
+                        record(&format!("event=npc_moved_out_of_range target_id={id} previous={:?} current={:?} requested={action} phase={stage}", tracking.anchor, npc.position))?;
                         moved_logged = true;
                     }
-                    // Сохраняем корреляцию до конца окна ответа. Страница
-                    // того же NPC может прийти уже после его перемещения.
-                    if requested && started.elapsed() < dialog_wait {
+                    // При подтверждённом выборе уже можно исправить дистанцию.
+                    // После запроса диалога ждём страницу даже при уходе NPC.
+                    if requested && !selected_now && started.elapsed() < dialog_wait {
                         thread::sleep(POLL_INTERVAL);
                         world = self.snapshot(stream, &mut evidence)?;
                         continue;
@@ -643,20 +665,6 @@ impl ActionRun {
                 }
                 return Err("ERR-IG-022: NPC вышел из зоны подхода или проход закрыт".into());
             }
-            // Событие диалога может опередить снимок мира. Не затираем его
-            // новой командой, пока снимок не дошёл до ревизии ответа.
-            let pending_page = matches!(
-                evidence,
-                Evidence::Dialog { opened: Some(revision), .. }
-                    | Evidence::Dialog { linked: Some((revision, _)), .. }
-                    if revision > world.revision
-            );
-            let selected_now = !pending_page
-                && selecting
-                && matches!(
-                    evidence,
-                    Evidence::Dialog { before, .. } if world.target_id == id && world.revision > before
-                );
             if requested
                 && !delayed
                 && !selected_now

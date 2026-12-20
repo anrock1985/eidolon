@@ -7,12 +7,31 @@ const SLOW: Duration = Duration::from_secs(2);
 // Ограничение относится ко всему обходу и не сбрасывается при выборе NPC.
 #[derive(Default)]
 pub(super) struct Relocations {
+    anchors: std::collections::VecDeque<Position>,
     origins: Vec<Position>,
     last_progress: usize,
     without_progress: usize,
 }
 
 impl Relocations {
+    pub(super) fn observe(&mut self, position: Position) {
+        if self
+            .anchors
+            .back()
+            .is_some_and(|&last| distance_squared(last, position) < 192 * 192)
+        {
+            return;
+        }
+        if self.anchors.len() == 32 {
+            self.anchors.pop_front();
+        }
+        self.anchors.push_back(position);
+    }
+
+    pub(super) fn clear_anchors(&mut self) {
+        self.anchors.clear();
+    }
+
     pub(super) fn choose(
         &mut self,
         from: Position,
@@ -46,6 +65,56 @@ impl Relocations {
             return Ok(None);
         }
 
+        let started = Instant::now();
+        let goals = Self::rank_goals(survey, from);
+        let mut excluded = local.departures.clone();
+        excluded.extend_from_slice(&self.origins);
+        let mut probes = Probes::default();
+        let mut choice = probes.forward(from, &goals, &excluded, nav, record)?;
+        let mut kind = "forward";
+        let mut stop_reason = "no_safe_relocation";
+        if choice.is_none() && !goals.is_empty() {
+            kind = "junction";
+            let mut avoided = excluded.clone();
+            avoided.push(from);
+            for back in self.junctions(from, survey.bounds, nav)? {
+                if started.elapsed() >= SLICE {
+                    stop_reason = "junction_budget";
+                    record(&format!("event=city_junction_rejected origin={from:?} point={back:?} reason=planning_budget"))?;
+                    break;
+                }
+                if let Some(reason) = nav.street_rejection(from, back)? {
+                    record(&format!("event=city_junction_rejected origin={from:?} point={back:?} reason={reason}"))?;
+                    continue;
+                }
+                if let Some((goal, exit)) = probes.forward(back, &goals, &avoided, nav, record)? {
+                    record(&format!("event=city_junction origin={from:?} point={back:?} exit={exit:?} goal={goal:?}"))?;
+                    choice = Some((goal, back));
+                    break;
+                }
+                record(&format!(
+                    "event=city_junction_rejected origin={from:?} point={back:?} reason=no_exit"
+                ))?;
+            }
+        }
+        record(&format!("event=city_relocation_stats origin={from:?} goals={} checks={} cache_hits={} elapsed_us={}", goals.len(), probes.checks, probes.hits, started.elapsed().as_micros()))?;
+        if let Some((goal, step)) = choice {
+            self.origins.push(from);
+            self.without_progress += 1;
+            record(&format!(
+                "event=city_relocation origin={from:?} goal={goal:?} step={step:?} attempt={} without_progress={} reached={progress} kind={kind}",
+                self.origins.len(), self.without_progress
+            ))?;
+        } else {
+            record(&format!(
+                "event=city_queue_stopped reason={stop_reason} origin={from:?} checked={}",
+                goals.len()
+            ))?;
+        }
+        Ok(choice)
+    }
+
+    fn rank_goals(survey: &Survey, from: Position) -> Vec<Position> {
         // Ранжируем группы незакрытых точек без запуска поиска для каждой.
         // Близкие по XY этажи не должны повышать ценность друг друга.
         let points: Vec<_> = survey
@@ -54,6 +123,16 @@ impl Relocations {
             .chain(&survey.postponed)
             .chain(survey.coverage.estimates())
             .copied()
+            .collect();
+        let pending: Vec<_> = survey
+            .npc_positions
+            .iter()
+            .filter(|(id, _)| {
+                !survey.visited.contains(*id)
+                    && !survey.inaccessible.contains_key(*id)
+                    && !survey.attempts.contains_key(*id)
+            })
+            .map(|(_, &position)| position)
             .collect();
         let mut ranked = Vec::new();
         for &goal in &points {
@@ -75,41 +154,124 @@ impl Relocations {
                 })
                 .sum();
             let elevation = u128::from(goal[2].abs_diff(from[2]));
+            // Последняя позиция NPC влияет только на приоритет района.
+            let nearby = pending
+                .iter()
+                .filter(|&&npc| {
+                    npc[2].abs_diff(goal[2]) <= 96 && distance_squared(npc, goal) <= 1024 * 1024
+                })
+                .count()
+                .min(4);
+            let gain = gain + 4 * nearby as u128;
             ranked.push(((distance + 512 + elevation * 4) * 1024 / gain, goal));
         }
         ranked.sort_unstable();
-        let mut excluded = local.departures.clone();
-        excluded.extend_from_slice(&self.origins);
-        let mut checked = Vec::new();
+        let mut goals = Vec::new();
         for (_, goal) in ranked {
-            if checked
+            if goals
                 .iter()
-                .any(|&old| distance_squared(goal, old) < 768 * 768)
+                .all(|&old| distance_squared(goal, old) >= 768 * 768)
             {
-                continue;
-            }
-            checked.push(goal);
-            if let Some(step) = nav.street_step(from, goal, &excluded)? {
-                if distance_squared(step, goal).isqrt() + 128
-                    <= distance_squared(from, goal).isqrt()
-                {
-                    self.origins.push(from);
-                    self.without_progress += 1;
-                    record(&format!(
-                        "event=city_relocation origin={from:?} goal={goal:?} step={step:?} attempt={} without_progress={} reached={progress}",
-                        self.origins.len(), self.without_progress
-                    ))?;
-                    return Ok(Some((goal, step)));
+                goals.push(goal);
+                if goals.len() == 8 {
+                    break;
                 }
             }
-            if checked.len() == 3 {
-                break;
-            }
         }
-        record(&format!(
-            "event=city_queue_stopped reason=no_safe_relocation origin={from:?} checked={}",
-            checked.len()
-        ))?;
+        goals
+    }
+
+    fn junctions(
+        &self,
+        from: Position,
+        bounds: CityBounds,
+        nav: &mut Navigator,
+    ) -> Result<Vec<Position>, String> {
+        // Старый след даёт кандидата, но не разрешение движения.
+        // Проверяем обратный путь и наличие другого выхода на текущем снимке.
+        let mut junctions: Vec<_> = self
+            .anchors
+            .iter()
+            .rev()
+            .filter(|&&back| {
+                (192 * 192..=1024 * 1024).contains(&distance_squared(from, back))
+                    && from[2].abs_diff(back[2]) <= 64
+                    && bounds.contains(back)
+                    && self
+                        .origins
+                        .iter()
+                        .all(|&old| distance_squared(old, back) >= 192 * 192)
+            })
+            .copied()
+            .take(6)
+            .collect();
+        // Фактическая остановка может быть у края площадки. Проверяем
+        // также соседние центры, не ослабляя критерии открытого места.
+        let mut nearby = nav.street_options(from, &self.origins)?;
+        nearby.sort_unstable_by_key(|&(_, p)| distance_squared(from, p));
+        let alternatives: Vec<_> = nearby
+            .into_iter()
+            .map(|(_, p)| p)
+            .filter(|&p| {
+                junctions
+                    .iter()
+                    .any(|&old| distance_squared(old, p) < 192 * 192)
+            })
+            .collect();
+        junctions.extend(alternatives);
+        Ok(junctions)
+    }
+}
+
+#[derive(Default)]
+struct Probes {
+    checks: usize,
+    hits: usize,
+}
+
+impl Probes {
+    fn forward(
+        &mut self,
+        from: Position,
+        goals: &[Position],
+        excluded: &[Position],
+        nav: &mut Navigator,
+        record: &mut impl FnMut(&str) -> Result<(), String>,
+    ) -> Result<Option<(Position, Position)>, String> {
+        // Результат проверки отрезка действителен только для одного начала
+        // и одного снимка препятствий. Между решениями его не переносим.
+        let mut options = nav.street_options(from, excluded)?;
+        let mut rejected = HashMap::new();
+        for &goal in goals {
+            let distance = distance_squared(from, goal).isqrt();
+            options
+                .sort_unstable_by_key(|&(cost, p)| (distance_squared(p, goal).isqrt() + cost, p));
+            let mut reasons = std::collections::BTreeMap::new();
+            for &(_, point) in &options {
+                if distance_squared(point, goal).isqrt() + 128 > distance {
+                    *reasons.entry("insufficient_gain").or_insert(0) += 1;
+                    continue;
+                }
+                let reason = if let Some(&known) = rejected.get(&point) {
+                    self.hits += 1;
+                    known
+                } else {
+                    self.checks += 1;
+                    let Some(reason) = nav.street_rejection(from, point)? else {
+                        return Ok(Some((goal, point)));
+                    };
+                    rejected.insert(point, reason);
+                    reason
+                };
+                *reasons.entry(reason).or_insert(0) += 1;
+            }
+            let reason = if options.is_empty() {
+                "no_floor_or_excluded"
+            } else {
+                "no_valid_step"
+            };
+            record(&format!("event=city_relocation_rejected origin={from:?} goal={goal:?} reason={reason} candidates={} counts={reasons:?}", options.len()))?;
+        }
         Ok(None)
     }
 }
@@ -518,6 +680,123 @@ mod tests {
         );
         assert!(!survey.closer_npc(&npc, closer, 1));
         assert_eq!(survey.attempts[&npc.id], 2);
+    }
+
+    #[test]
+    fn refusal_cache_is_local_to_one_comparison() {
+        let mut nav = super::super::super::tests::flat_navigation()
+            .navigator
+            .unwrap();
+        let from = [1000, 1000, 0];
+        let bounds = CityBounds {
+            center: [1000, 1000],
+            radius: 896,
+        };
+        nav.city_sectors(from, bounds).unwrap();
+        let goal = [1750, 1000, 0];
+        let excluded: Vec<_> = nav
+            .street_options(from, &[])
+            .unwrap()
+            .into_iter()
+            .map(|(_, p)| p)
+            .collect();
+        let mut probes = Probes::default();
+        let mut events = Vec::new();
+        assert!(probes
+            .forward(from, &[goal], &excluded, &mut nav, &mut |line| {
+                events.push(line.to_owned());
+                Ok(())
+            })
+            .unwrap()
+            .is_none());
+        assert!(events[0].contains("no_floor_or_excluded"));
+        nav.update_actors(excluded.iter().copied());
+        assert!(probes
+            .forward(from, &[goal, [1700, 1100, 0]], &[], &mut nav, &mut |_| Ok(
+                ()
+            ))
+            .unwrap()
+            .is_none());
+        assert!(probes.hits > 0);
+        nav.update_actors(std::iter::empty());
+        assert!(probes
+            .forward(from, &[goal], &[], &mut nav, &mut |_| Ok(()))
+            .unwrap()
+            .is_some());
+    }
+
+    #[test]
+    fn unvisited_npc_prioritizes_its_district_until_visited() {
+        let mut nav = super::super::super::tests::flat_navigation()
+            .navigator
+            .unwrap();
+        let from = [1000, 1000, 0];
+        let bounds = CityBounds {
+            center: [1000, 1000],
+            radius: 896,
+        };
+        nav.city_sectors(from, bounds).unwrap();
+        let west = [400, 1000, 0];
+        let east = [1750, 1000, 0];
+        let mut survey = Survey::new(bounds, vec![west, east]);
+        survey.npc_positions.insert(5, east);
+        for expected in [east, west] {
+            let (goal, _) = Relocations::default()
+                .choose(from, &survey, &Planning::default(), &mut nav, &mut |_| {
+                    Ok(())
+                })
+                .unwrap()
+                .unwrap();
+            assert_eq!(goal, expected);
+            survey.visited.insert(5);
+        }
+    }
+
+    #[test]
+    #[ignore = "Нужна локальная геодата Gludin"]
+    fn gludin_097_leaves_the_northern_block_in_attempt_42() {
+        let mut nav = Navigator::new(std::env::var("EIDOLON_GEODATA_SAMPLE").unwrap());
+        let from = [-81285, 149069, -3123];
+        nav.city_sectors(from, GLUDIN).unwrap();
+        let survey = Survey::new(
+            GLUDIN,
+            vec![
+                [-81304, 154264, -3168],
+                [-81304, 154168, -3168],
+                [-83704, 154200, -3168],
+                [-81880, 150344, -3112],
+                [-80808, 154776, -3168],
+            ],
+        );
+        let plan = Planning {
+            departures: vec![
+                [-81913, 149011, -3123],
+                [-82161, 149013, -3123],
+                [-81693, 148826, -3123],
+                [-81454, 148917, -3123],
+                [-81448, 149297, -3129],
+                [-81198, 149303, -3129],
+            ],
+            ..Default::default()
+        };
+        let mut choices = Relocations::default();
+        for &origin in &plan.departures {
+            choices.observe(origin);
+        }
+        let mut events = Vec::new();
+        let (_, step) = choices
+            .choose(from, &survey, &plan, &mut nav, &mut |line| {
+                events.push(line.to_owned());
+                Ok(())
+            })
+            .unwrap()
+            .unwrap_or_else(|| panic!("{events:?}"));
+        assert!(events.iter().any(|line| line.contains("kind=junction")));
+        assert!(events
+            .iter()
+            .any(|line| line.starts_with("event=city_relocation_rejected ")));
+        assert!(GLUDIN.contains(step));
+        assert!(nav.street_rejection(from, step).unwrap().is_none());
     }
 
     #[test]

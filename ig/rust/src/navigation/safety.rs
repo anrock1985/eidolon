@@ -193,6 +193,21 @@ impl Navigator {
         goal: Position,
         visited: &[Position],
     ) -> Result<Option<Position>, String> {
+        let mut options = self.street_options(from, visited)?;
+        options.sort_unstable_by_key(|&(cost, p)| (distance_squared(p, goal).isqrt() + cost, p));
+        for (_, p) in options {
+            if self.street_rejection(from, p)?.is_none() {
+                return Ok(Some(p));
+            }
+        }
+        Ok(None)
+    }
+
+    pub(crate) fn street_options(
+        &mut self,
+        from: Position,
+        visited: &[Position],
+    ) -> Result<Vec<(u128, Position)>, String> {
         let mut options = Vec::new();
         for radius in [256, 384, 512, 768] {
             for i in 0..16 {
@@ -216,19 +231,28 @@ impl Navigator {
                 if from[2].abs_diff(p[2]) > 64 || !self.on_city_floor(p)? {
                     continue;
                 }
-                let cost = distance_squared(p, goal).isqrt() + (radius as u128 * 3 / 4);
-                options.push((cost, p));
+                options.push((radius as u128 * 3 / 4, p));
             }
         }
-        options.sort_unstable();
-        for (_, p) in options {
-            if self.can_walk(from, p)?
-                && self.can_walk(p, from)?
-                && self.profile(from, &[p])?.safe(false)
-                && self.open_departure(p)?
-            {
-                return Ok(Some(p));
-            }
+        Ok(options)
+    }
+
+    pub(crate) fn street_rejection(
+        &mut self,
+        from: Position,
+        point: Position,
+    ) -> Result<Option<&'static str>, String> {
+        if !self.can_walk(from, point)? {
+            return Ok(Some("blocked"));
+        }
+        if !self.can_walk(point, from)? {
+            return Ok(Some("no_return"));
+        }
+        if !self.profile(from, &[point])?.safe(false) {
+            return Ok(Some("unsafe_approach"));
+        }
+        if !self.open_departure(point)? {
+            return Ok(Some("closed_site"));
         }
         Ok(None)
     }

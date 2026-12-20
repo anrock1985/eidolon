@@ -55,6 +55,37 @@ fn page(replies: &mut Vec<u8>, seq: u32) {
 }
 
 #[test]
+fn gludin_097_selection_is_not_a_pending_dialog_when_npc_moves() {
+    let (mut run, npc) = setup();
+    let mut replies = Vec::new();
+    let mut initial = snapshot(6, NEAR);
+    let offset = initial.len() - 2 - 51 - 6;
+    initial[offset..offset + 4].copy_from_slice(&7u32.to_le_bytes());
+    write_frame(&mut replies, 0x53, 6, &initial).unwrap();
+    ack(&mut replies, 7);
+    write_frame(&mut replies, 0x53, 8, &snapshot(8, FAR)).unwrap();
+    for seq in [9, 10] {
+        write_frame(&mut replies, 0x53, seq, &snapshot(seq, NEAR)).unwrap();
+    }
+    ack(&mut replies, 11);
+    page(&mut replies, 12);
+    write_frame(&mut replies, 0x53, 12, &snapshot(12, NEAR)).unwrap();
+    let mut io = Snapshots(Cursor::new(replies), Vec::new());
+    let mut events = Vec::new();
+    let result = run.city_dialog(&mut io, npc, 80, Instant::now(), &mut |line| {
+        events.push(line.to_owned());
+        Ok(())
+    });
+    assert!(matches!(result, Ok(true)), "{result:?} {events:?}");
+    assert!(events
+        .iter()
+        .any(|line| line.contains("requested=false phase=selection")));
+    assert_eq!(io.1.len(), 2);
+    assert_eq!(&io.1[0][..2], &6u16.to_le_bytes());
+    assert_eq!(&io.1[1][..2], &3u16.to_le_bytes());
+}
+
+#[test]
 fn delayed_page_after_npc_moves_prevents_another_command() {
     let (mut run, npc) = setup();
     let mut replies = Vec::new();

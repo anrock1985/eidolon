@@ -172,6 +172,7 @@ pub(super) struct Survey {
     initial_exit: Option<Passage>,
     previous_timeout: Option<(u32, Passage)>,
     seen: HashSet<u32>,
+    npc_positions: HashMap<u32, Position>,
     visited: HashSet<u32>,
     players: players::Encounters,
     attempts: HashMap<u32, u8>,
@@ -492,6 +493,7 @@ impl Survey {
             initial_exit: None,
             previous_timeout: None,
             seen: HashSet::new(),
+            npc_positions: HashMap::new(),
             visited: HashSet::new(),
             players: players::Encounters::default(),
             attempts: HashMap::new(),
@@ -617,6 +619,9 @@ impl Survey {
             }
             if actor.kind == 2 && self.eligible(actor, world.own.id) {
                 self.seen.insert(actor.id);
+                self.npc_positions.insert(actor.id, actor.position);
+            } else {
+                self.npc_positions.remove(&actor.id);
             }
         }
     }
@@ -1217,6 +1222,8 @@ impl Survey {
     }
 
     pub(super) fn after_transfer(&mut self) {
+        self.npc_positions.clear();
+        self.relocations.clear_anchors();
         self.paused_at = None;
         self.reset_motion();
         self.rollback.defer_actor_once = None;
@@ -1351,6 +1358,9 @@ fn visit_city(
             navigator.update_actors(super::obstacles(&world, 0));
             run.recover_threshold(stream, position, &mut record)?;
             continue;
+        }
+        if run.route_position.is_some() {
+            survey.relocations.observe(position);
         }
         if !matches!(survey.refresh_area, AreaRefresh::Idle) && navigator.on_city_floor(position)? {
             let started = Instant::now();
@@ -1636,6 +1646,16 @@ fn visit_city(
         let mut route = navigator.route_with_passages(position, point, radius, &mut record)?;
         run.steering.searches += 1;
         let search_us = started.elapsed().as_micros();
+        if search_us >= 500_000 {
+            let outcome = match &route {
+                Route::Found(_) => "found",
+                Route::Unreachable => "unreachable",
+                Route::UnknownArea => "unknown_area",
+                Route::BudgetExceeded => "budget_exceeded",
+            };
+            let retry = run.city.as_ref().unwrap().retrying_sectors;
+            record(&format!("event=city_slow_search id={id} origin={position:?} goal={point:?} search_us={search_us} outcome={outcome} retry={retry}"))?;
+        }
         run.steering.search_times.push(search_us as u64);
         run.steering.search_us += search_us;
         let mut poll_us = 0;
@@ -2046,11 +2066,22 @@ fn visit_city(
     let missed = survey.districts.report(&mut record)? + queued;
     let unavailable = survey.districts.unavailable();
     let passing = survey.passing_sectors;
+    let exploration = if queued > 0 {
+        "interrupted"
+    } else {
+        "exhausted"
+    };
+    let reached = passing + survey.direct_sectors;
     let summary = format!(
-        "seen={seen} visited={visited} skipped={skipped} sectors={total} missed_sectors={missed} passing_sectors={passing} estimated_sectors={estimated} unavailable_sectors={unavailable} ignored_players={} queued_sectors={queued}",
+        "seen={seen} visited={visited} skipped={skipped} sectors={total} missed_sectors={missed} passing_sectors={passing} estimated_sectors={estimated} unavailable_sectors={unavailable} ignored_players={} queued_sectors={queued} exploration={exploration} reached_sectors={reached}",
         survey.players.ignored_count()
     );
     run.steering.log_latency(&mut record)?;
+    if queued > 0 {
+        println!("Обследование прервано. В очереди осталось районов: {queued}.");
+    } else {
+        println!("Очередь районов обработана полностью.");
+    }
     println!("Gludin — посещено {visited} из {seen} обнаруженных персонажей. Районов без подтверждения {missed} из {total}, без безопасной площадки {unavailable}, обследовано по пути {passing}, осталось проверить по оценке видимости {estimated}.");
     if visited == 0 {
         record(&format!("event=city_incomplete reason=no_visits {summary}"))?;
