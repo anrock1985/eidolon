@@ -418,7 +418,7 @@ def bump_workspace(
     _, packages = metadata(manifest_dir)
     names = {str(package["name"]) for package in packages}
     edit_toml_version(toml, section, old, new)
-    edit_lock_versions(root / "Cargo.lock", names, old, new)
+    edit_lock_versions(manifest_dir / "Cargo.lock", names, old, new)
     actual, _, _ = workspace_info(manifest_dir)
     if actual != new:
         raise ReleaseError(f"{label}: после правки версия workspace равна {actual}, ожидалось {new}")
@@ -608,8 +608,9 @@ def update_plan(
         f"`{eidolon_version}` / API IG `{service_version}` от {date_dot}. "
         f"`builds/eidolon-{eidolon_version}.zip`, SHA-256 `{eidolon_sha}`; "
         f"исходный архив сервиса IG {service_version}, SHA-256 `{service_sha}`. "
-        f"{summary} Автономные проверки, форматирование, статический анализ, пять офлайн-повторов "
-        f"и проверка состава обоих ZIP прошли. [Порядок проверки на Windows](release-operator.md). "
+        f"{summary} Автономные проверки, форматирование, статический анализ, "
+        f"проверка сборки под Windows-цели и проверка состава обоих ZIP прошли. "
+        f"[Порядок проверки на Windows](release-operator.md). "
         f"Windows не проверена. {tasks_phrase}"
     )
     marker = "## Текущая итерация"

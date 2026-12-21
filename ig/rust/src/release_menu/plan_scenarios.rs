@@ -1,11 +1,13 @@
 //! Каталог проверок планов. Отсутствие обработчика не считается успехом.
 use super::{fallback_logs, open_attempt, show, RunLog};
+#[cfg(feature = "standalone")]
 use std::io::BufRead;
 use std::path::Path;
 
 type ScenarioCheck = fn(&RunLog) -> Result<(), String>;
 
-struct Scenario {
+#[derive(Clone, Copy)]
+pub(super) struct Scenario {
     code: &'static str,
     plan: &'static str,
     title: &'static str,
@@ -31,7 +33,7 @@ const SCENARIOS: &[Scenario] = &[
     Scenario {
         code: "303",
         plan: "PLAN-0003",
-        title: "Потеря ответа при создании",
+        title: "Потеря ответа на записи и восстановление списка",
         expected: "Список восстановлен до следующего решения. Повторного создания вслепую нет.",
         check: None,
     },
@@ -97,6 +99,14 @@ const SCENARIOS: &[Scenario] = &[
         plan: "PLAN-0003",
         title: "Нет геоданных",
         expected: "Проверка остановлена до движения с кодом ERR-IG-034.",
+        check: None,
+    },
+    #[cfg(not(feature = "standalone"))]
+    Scenario {
+        code: "313",
+        plan: "PLAN-0003",
+        title: "Все записи 301–309 и сверка живых прогонов",
+        expected: "Обе ветки входа, повторный вход, отказы и подход к NPC и игроку проверены.",
         check: None,
     },
     Scenario {
@@ -165,25 +175,90 @@ const SCENARIOS: &[Scenario] = &[
     },
 ];
 
-fn catalog() -> String {
+#[cfg(feature = "standalone")]
+fn scenarios() -> impl Iterator<Item = Scenario> {
+    SCENARIOS.iter().copied()
+}
+
+#[cfg(not(feature = "standalone"))]
+fn scenarios() -> impl Iterator<Item = Scenario> {
+    use crate::stage1::menu_checks;
+
+    SCENARIOS.iter().copied().filter_map(|mut item| {
+        item.check = Some(match item.code {
+            "301" => menu_checks::existing,
+            "302" => menu_checks::create,
+            "303" => menu_checks::lost_reply,
+            "304" => menu_checks::repeat_login,
+            "305" => menu_checks::npc,
+            "306" => menu_checks::player,
+            "307" => menu_checks::tie,
+            "308" => menu_checks::reselect,
+            "309" => menu_checks::denied,
+            "313" => suite,
+            _ => return None,
+        });
+        Some(item)
+    })
+}
+
+#[cfg(not(feature = "standalone"))]
+fn suite(log: &RunLog) -> Result<(), String> {
+    for item in scenarios().filter(|item| item.code != "313") {
+        log.record(format_args!("event=case_started scenario={}", item.code))?;
+        let check = item.check.ok_or("Нет обработчика проверки")?;
+        if let Err(error) = check(log) {
+            log.record(format_args!(
+                "event=case_finished scenario={} result=FAIL",
+                item.code
+            ))?;
+            return Err(format!("Сценарий {}: {error}", item.code));
+        }
+        log.record(format_args!(
+            "event=case_finished scenario={} result=PASS",
+            item.code
+        ))?;
+    }
+    Ok(())
+}
+
+pub(super) fn find(code: &str) -> Option<Scenario> {
+    scenarios().find(|item| item.code == code)
+}
+
+pub(super) fn catalog() -> String {
+    #[cfg(feature = "standalone")]
     let mut text = String::from("\nПроверки планов Eidolon\n");
+    #[cfg(not(feature = "standalone"))]
+    let mut text = String::from("\nЭтап 1 · LS [x10]");
     let mut group = "";
-    for item in SCENARIOS {
+    for item in scenarios() {
         if group != item.plan {
             group = item.plan;
             text.push_str(&format!("\n{group}\n"));
         }
+        #[cfg(feature = "standalone")]
         let label = if item.check.is_none() {
             " [заготовка]"
         } else {
             ""
         };
+        #[cfg(not(feature = "standalone"))]
+        let label = match super::release_login::Acceptance::parse(item.code) {
+            Some(super::release_login::Acceptance::Create) => " [ИГРА · создаёт EidolonTest]",
+            Some(case) if case.character() == "Pawn" => " [ИГРА · Pawn]",
+            Some(_) => " [ИГРА · EidolonTest]",
+            None if item.code == "313" => " [журналы]",
+            None => " [запись]",
+        };
         text.push_str(&format!("  {}. {}{label}\n", item.code, item.title));
     }
+    #[cfg(feature = "standalone")]
     text.push_str("\n0. В главное меню\nВыберите номер и нажмите Enter: ");
     text
 }
 
+#[cfg(feature = "standalone")]
 pub(super) fn select(
     root: &Path,
     menu: &RunLog,
@@ -202,15 +277,11 @@ pub(super) fn select(
         {
             return menu.record("event=plan_menu_closed");
         }
-        let Some(item) = SCENARIOS.iter().find(|item| item.code == line.trim()) else {
+        let Some(item) = find(line.trim()) else {
             menu.record("event=plan_selection action=invalid")?;
             show(menu, "Неизвестный номер. Повторите выбор или введите 0: ")?;
             continue;
         };
-        menu.record(format_args!(
-            "event=plan_selection plan={} scenario={}",
-            item.plan, item.code
-        ))?;
         run(root, menu, launch_id, item)?;
         show(
             menu,
@@ -219,7 +290,34 @@ pub(super) fn select(
     }
 }
 
-fn run(root: &Path, menu: &RunLog, launch_id: &str, item: &Scenario) -> Result<(), String> {
+#[cfg(not(feature = "standalone"))]
+pub(super) fn execute(
+    root: &Path,
+    menu: &RunLog,
+    launch_id: &str,
+    item: Scenario,
+) -> Result<(), String> {
+    use super::{release_login, LoginMode};
+    run(root, menu, launch_id, item)?;
+    if let Some(case) = release_login::Acceptance::parse(item.code) {
+        show(
+            menu,
+            "Начинается отдельная проверка в игре. Её итог — в журнале живого запуска.\n",
+        )?;
+        menu.record(format_args!(
+            "event=plan_selection plan={} scenario={} mode=live",
+            item.plan, item.code
+        ))?;
+        release_login::start(root, menu, LoginMode::Acceptance(case))?;
+    }
+    Ok(())
+}
+
+fn run(root: &Path, menu: &RunLog, launch_id: &str, item: Scenario) -> Result<(), String> {
+    menu.record(format_args!(
+        "event=plan_selection plan={} scenario={} mode=offline",
+        item.plan, item.code
+    ))?;
     let mode = format!("plan-{}", item.code);
     let (directory, log) = open_attempt(
         &root.join("logs"),
@@ -227,8 +325,13 @@ fn run(root: &Path, menu: &RunLog, launch_id: &str, item: &Scenario) -> Result<(
         &mode,
         "debug.log",
     )?;
+    let source = if item.code == "313" {
+        "offline_and_logs"
+    } else {
+        "offline"
+    };
     log.record(format_args!(
-        "event=plan_started launch_id={launch_id} plan={} scenario={} version={}",
+        "event=plan_started launch_id={launch_id} plan={} scenario={} mode={source} version={}",
         item.plan,
         item.code,
         env!("CARGO_PKG_VERSION")
@@ -240,7 +343,7 @@ fn run(root: &Path, menu: &RunLog, launch_id: &str, item: &Scenario) -> Result<(
     show(
         menu,
         &format!(
-            "\n{} / {} — {}\nКритерий проверки: {}\nЖурналы: {}\n",
+            "\n{} / {} — {}\nКритерий на записи: {}\nЖурналы: {}\n",
             item.plan,
             item.code,
             item.title,
@@ -249,22 +352,40 @@ fn run(root: &Path, menu: &RunLog, launch_id: &str, item: &Scenario) -> Result<(
         ),
     )?;
 
-    let (result, message) = match item.check.map(|check| check(&log)) {
+    let outcome = item.check.map(|check| check(&log));
+    #[cfg(not(feature = "standalone"))]
+    let outcome = if item.code == "313" && matches!(outcome, Some(Ok(()))) {
+        Some(super::acceptance_summary::verify(root, &log))
+    } else {
+        outcome
+    };
+    let (result, message) = match outcome {
         None => (
             "NOT_IMPLEMENTED",
             "Проверка ещё не реализована. Критерий не оценивался.".to_owned(),
         ),
-        Some(Ok(())) => ("PASS", "Критерий подтверждён.".to_owned()),
+        Some(Ok(())) if item.code == "313" => (
+            "PASS",
+            "Проверены записи и подтверждения живых запусков 301–306.".to_owned(),
+        ),
+        Some(Ok(())) => (
+            "PASS",
+            "Проверка на записи пройдена. Игра не запускалась.".to_owned(),
+        ),
         Some(Err(error)) => ("FAIL", error),
     };
     log.finish(format_args!(
         "event=plan_finished result={result} message={message:?}"
     ))?;
     menu.record(format_args!(
-        "event=scenario_finished plan={} scenario={} result={result}",
+        "event=scenario_finished plan={} scenario={} mode={source} result={result}",
         item.plan, item.code
     ))?;
-    show(menu, &format!("{result} — {message}\n"))
+    show(menu, &format!("{result} — {message}\n"))?;
+    if result == "FAIL" {
+        return Err(format!("Проверка {} на записи не прошла", item.code));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -275,7 +396,7 @@ mod tests {
     #[test]
     fn catalog_has_unique_selectable_codes() {
         let mut codes = std::collections::HashSet::new();
-        for item in SCENARIOS {
+        for item in scenarios() {
             assert!(codes.insert(item.code));
             assert_ne!(item.code, "0");
             assert!(!item.expected.is_empty());
@@ -283,6 +404,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "standalone")]
     #[test]
     fn missing_check_preserves_attempts_and_never_reports_success() {
         let root =
@@ -308,6 +430,50 @@ mod tests {
             assert!(text.contains(item.plan));
             assert!(text.contains("result=NOT_IMPLEMENTED"));
         }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(not(feature = "standalone"))]
+    #[test]
+    fn stage_one_selection_runs_offline_and_preserves_every_attempt() {
+        let root =
+            crate::run_log::create_run_directory(&std::env::temp_dir(), "plan-test").unwrap();
+        let menu = RunLog::create(&root.join("menu.log")).unwrap();
+        assert_eq!(
+            scenarios().map(|item| item.code).collect::<Vec<_>>(),
+            ["301", "302", "303", "304", "305", "306", "307", "308", "309", "313"]
+        );
+        for invalid in ["3", "99", "310", "501", "0313", ""] {
+            assert!(find(invalid).is_none());
+        }
+        for code in ["302", "302"] {
+            run(&root, &menu, "menu-test", find(code).unwrap()).unwrap();
+        }
+        drop(menu);
+        let logs = super::super::history(
+            &root.join("logs"),
+            None,
+            &RunLog::create(&root.join("history.log")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(logs.len(), 2);
+        for path in logs {
+            let text = fs::read_to_string(path.join("debug.log")).unwrap();
+            assert!(text.contains("launch_id=menu-test"));
+            assert!(text.contains("mode=offline"));
+            assert!(text.contains("event=plan_finished result=PASS"), "{text}");
+            assert_eq!(text.matches("decision=create_character").count(), 1);
+            assert!(text.contains("decision=refresh_roster"));
+        }
+        let report = RunLog::create(&root.join("suite.log")).unwrap();
+        suite(&report).unwrap();
+        assert!(super::super::acceptance_summary::verify(&root, &report).is_err());
+        drop(report);
+        let text = fs::read_to_string(root.join("suite.log")).unwrap();
+        assert_eq!(text.matches("event=case_finished").count(), 9);
+        assert!(text.contains("expected_failure stage=Create code=ERR-IG-023"));
+        assert!(text.contains("arrival=movement_confirmed target=20"));
+        assert!(text.contains("arrival=movement_confirmed target=21"));
         fs::remove_dir_all(root).unwrap();
     }
 }

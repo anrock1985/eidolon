@@ -1,4 +1,4 @@
-use super::{client_info, client_path, credential_store, series, LoginMode};
+use super::{client_info, client_path, credential_store, series, Acceptance, LoginMode};
 use crate::console::{run_child, show};
 use crate::ig_api::{self, ActionPlan, Backend, LoginSettings};
 use crate::run_log::{self, RunLog};
@@ -53,6 +53,7 @@ pub(crate) fn configure_account(log: &RunLog) -> Result<(), String> {
 pub(crate) fn start(release: &Path, log: &RunLog, mode: LoginMode) -> Result<(), String> {
     let legacy_doors = matches!(mode, LoginMode::CityTourLegacy);
     let (run_prefix, mode) = match mode {
+        LoginMode::Acceptance(case) => ("stage1-login", case.code()),
         LoginMode::WithoutLogin => ("stage1-login", "without-login"),
         LoginMode::AgentDefault => ("stage1-login", "agent-default"),
         LoginMode::Approach => ("stage1-login", "engine-packet"),
@@ -70,7 +71,7 @@ pub(crate) fn start(release: &Path, log: &RunLog, mode: LoginMode) -> Result<(),
         .and_then(OsStr::to_str)
         .ok_or("Некорректный ID прогона")?;
     let result = show(log, &format!("Журналы прогона: {}\n", directory.display())).and_then(|()| {
-        startup.record("event=login_process_requested")?;
+        startup.record(format_args!("event=login_process_requested mode={mode}"))?;
         let executable = std::env::current_exe().map_err(|error| error.to_string())?;
         let mut command = Command::new(executable);
         // Контрольный режим действует только на этот запуск из меню.
@@ -91,6 +92,7 @@ pub(crate) fn start(release: &Path, log: &RunLog, mode: LoginMode) -> Result<(),
 
 pub(crate) fn run(id: &OsStr, mode: &OsStr) -> Result<(), String> {
     let series_controller = mode == "city-series";
+    let acceptance = mode.to_str().and_then(Acceptance::parse);
     let series_attempt = mode == "city-tour-auto";
     let (backend, actions) = match mode.to_str() {
         Some("agent-default") => (
@@ -113,7 +115,12 @@ pub(crate) fn run(id: &OsStr, mode: &OsStr) -> Result<(), String> {
         Some("city-tour" | "city-tour-auto" | "city-series") => {
             (Backend::EnginePacket, Some(ActionPlan::CityTour))
         }
-        _ => return Err("Неизвестный режим подключения сервиса IG".into()),
+        _ => (
+            Backend::EnginePacket,
+            Some(ActionPlan::Acceptance(
+                acceptance.ok_or("Неизвестный режим подключения сервиса IG")?,
+            )),
+        ),
     };
     let id = id
         .to_str()
@@ -175,6 +182,10 @@ fn login(
     series_attempt: bool,
 ) -> Result<Completion, String> {
     let automatic = actions.is_some();
+    let character = match actions {
+        Some(ActionPlan::Acceptance(case)) => case.character(),
+        _ => LS_CHARACTER,
+    };
     show(log, &format!("Журналы: {}\n", directory.display()))?;
     if !series_attempt {
         show(log, "Закройте ранее открытый игровой клиент.\n")?;
@@ -197,7 +208,7 @@ fn login(
     let client_snapshot_info = client_info::ClientInfo::capture(&client)?;
     let client_snapshot = client_snapshot_info.write(directory)?;
     log.record(format_args!(
-        "event=client_checked profile=l2cat-ls-x10 server_id={LS_SERVER_ID} character={LS_CHARACTER} {}",
+        "event=client_checked profile=l2cat-ls-x10 server_id={LS_SERVER_ID} character={character} {}",
         client_snapshot_info.event()
     ))?;
     show(
@@ -210,7 +221,11 @@ fn login(
     )?;
     let account = automatic.then(credential_store::load).transpose()?;
     let capture = matches!(actions, Some(ActionPlan::Capture));
-    let profile = if capture {
+    let acceptance_profile;
+    let profile = if let Some(ActionPlan::Acceptance(case)) = actions {
+        acceptance_profile = format!("Проверка {} · LS [x10] · {character}.", case.code());
+        &acceptance_profile
+    } else if capture {
         "Профиль: LS [x10], персонаж Pawn. Запись событий без игровых команд."
     } else if matches!(actions, Some(ActionPlan::CityTour)) {
         "Профиль: LS [x10], персонаж Pawn. Обход NPC и игроков в границах города."
@@ -254,7 +269,7 @@ fn login(
                 game_path,
                 backend,
                 server_id: LS_SERVER_ID,
-                character: LS_CHARACTER,
+                character,
                 credentials: account
                     .as_ref()
                     .map(|account| (account.user.as_str(), account.password.as_str())),
@@ -277,9 +292,9 @@ fn monitor_login(
     log: &Arc<RunLog>,
     capture: bool,
     series_directory: Option<&Path>,
-    login: impl FnOnce(&AtomicBool) -> Result<String, String> + Send,
+    login: impl FnOnce(&Arc<AtomicBool>) -> Result<String, String> + Send,
 ) -> Result<Completion, String> {
-    let cancelled = AtomicBool::new(false);
+    let cancelled = Arc::new(AtomicBool::new(false));
     let (events, incoming) = mpsc::channel();
     thread::scope(|scope| {
         let input_events = events.clone();
@@ -326,6 +341,10 @@ fn monitor_login(
                             series::signal(directory, if partial { "partial" } else { "success" })?;
                         } else if partial {
                             show(log, "Обход Gludin завершён с пропусками. Нажмите Enter, чтобы завершить прогон.\n")?;
+                        } else if summary.contains("scenario=302 ")
+                            && summary.contains("created=false")
+                        {
+                            show(log, "Персонаж уже был в списке. Повторный вход выполнен, новое создание не засчитано. Нажмите Enter для выхода.\n")?;
                         } else if capture {
                             show(
                                 log,

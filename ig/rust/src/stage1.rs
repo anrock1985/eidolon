@@ -1,4 +1,6 @@
 mod interlude;
+#[cfg(not(feature = "standalone"))]
+pub(crate) mod menu_checks;
 mod preflight;
 mod scenario;
 mod session;

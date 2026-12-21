@@ -85,6 +85,7 @@ const GAME_DUMP_VARIABLE: &str = "GHOSTLINE_GAME_DUMP";
 pub(crate) use windows::{configure_account, run, start};
 
 pub(crate) enum LoginMode {
+    Acceptance(Acceptance),
     Approach,
     AgentDefault,
     WithoutLogin,
@@ -95,12 +96,62 @@ pub(crate) enum LoginMode {
     Capture,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Acceptance {
+    Existing,
+    Create,
+    Recover,
+    Repeat,
+    Npc,
+    Player,
+}
+
+impl Acceptance {
+    pub(crate) const CASES: [Self; 6] = [
+        Self::Existing,
+        Self::Create,
+        Self::Recover,
+        Self::Repeat,
+        Self::Npc,
+        Self::Player,
+    ];
+
+    pub(crate) fn code(self) -> &'static str {
+        match self {
+            Self::Existing => "301",
+            Self::Create => "302",
+            Self::Recover => "303",
+            Self::Repeat => "304",
+            Self::Npc => "305",
+            Self::Player => "306",
+        }
+    }
+
+    pub(crate) fn parse(code: &str) -> Option<Self> {
+        Self::CASES.into_iter().find(|case| case.code() == code)
+    }
+
+    pub(crate) fn character(self) -> &'static str {
+        match self {
+            Self::Create | Self::Recover | Self::Repeat => "EidolonTest",
+            _ => "Pawn",
+        }
+    }
+}
+
 #[cfg(not(windows))]
 pub(crate) fn start(
     _: &std::path::Path,
     _: &crate::run_log::RunLog,
-    _: LoginMode,
+    mode: LoginMode,
 ) -> Result<(), String> {
+    if let LoginMode::Acceptance(case) = mode {
+        return Err(format!(
+            "ERR-IG-002: проверка {} для {} доступна только в Windows",
+            case.code(),
+            case.character()
+        ));
+    }
     Err("Запуск клиента через API IG доступен только на Windows".into())
 }
 

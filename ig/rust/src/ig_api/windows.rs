@@ -1,10 +1,12 @@
 use super::channel::{self, Frame, Metrics};
 use super::{live_actions, live_state, protocol, ActionPlan};
+use crate::release_login::Acceptance;
 use crate::run_log::RunLog;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufReader, Read, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::path::Path;
 use std::sync::Mutex;
 use std::sync::{mpsc, Arc};
 use std::thread;
@@ -30,7 +32,7 @@ pub(super) fn login(
     world_check: Option<WorldCheck>,
     payload: Vec<u8>,
     log: Arc<RunLog>,
-    cancelled: &std::sync::atomic::AtomicBool,
+    cancelled: &Arc<std::sync::atomic::AtomicBool>,
     launched_session: Arc<std::sync::atomic::AtomicU32>,
 ) -> Result<String, String> {
     let mapped = matches!(
@@ -70,11 +72,36 @@ pub(super) fn login(
     let automatic = world_check.is_some();
     let server = world_check.as_ref().map(|check| check.server_id);
     let actions = world_check.as_ref().and_then(|check| check.actions);
+    let acceptance = match actions {
+        Some(ActionPlan::Acceptance(case)) => Some(case),
+        _ => None,
+    };
+    if let Some(case) = acceptance {
+        log.record(format_args!(
+            "event=acceptance_started scenario={} mode=live",
+            case.code()
+        ))?;
+        if agent.capabilities & 0x0040 == 0 {
+            return Err("ERR-IG-032: нет AGENT_CAP_CREATE_CHARACTER для выбора слота".into());
+        }
+    }
     if actions.is_some_and(|plan| !matches!(plan, ActionPlan::Capture))
         && agent.capabilities & live_actions::CLIENT_MOVEMENT_CAPABILITY == 0
     {
         return Err("ERR-IG-032: сервис IG не поддерживает AGENT_CAP_CLIENT_MOVEMENT".into());
     }
+    let expected_id = match (&world_check, acceptance) {
+        (Some(check), Some(Acceptance::Recover | Acceptance::Repeat)) => {
+            Some(read_identity(&check.directory)?)
+        }
+        _ => None,
+    };
+    let session_for_stop = Arc::clone(&launched_session);
+    let worker_cancelled = Arc::clone(cancelled);
+    let recovery_pipe = pipe.to_owned();
+    let recovery_stop =
+        Arc::new(Stop::new().map_err(|e| format!("ERR-IG-023: восстановление IG: {e}"))?);
+    let _recovery_guard = CancelOnDrop(Arc::clone(&recovery_stop));
     let (result_sender, result_receiver) = mpsc::channel();
     if cancelled.load(std::sync::atomic::Ordering::Acquire) {
         return Err("ERR-IG-025: запуск отменён оператором".into());
@@ -86,13 +113,46 @@ pub(super) fn login(
                 &mut stream,
                 agent,
                 payload,
-                automatic,
+                automatic && acceptance.is_none(),
                 |id| {
                     launched_session.store(id, std::sync::atomic::Ordering::Release);
                 },
                 |event| worker_log.record(event),
             )
             .and_then(|(agent, session)| {
+                let mut selection = None;
+                let mut stream = if let (Some(case), Some(check)) = (acceptance, &world_check) {
+                    let (restored, chosen) = super::characters::enter(
+                        stream,
+                        super::characters::EntryRequest {
+                            session: &session,
+                            server: check.server_id,
+                            case,
+                            expected_id,
+                        },
+                        &worker_cancelled,
+                        || {
+                            let (channel, hello) = connect_and_handshake(
+                                &recovery_pipe,
+                                0,
+                                &worker_log,
+                                recovery_stop,
+                                Instant::now() + Duration::from_secs(15),
+                            )?;
+                            if hello.version != agent.version
+                                || hello.capabilities != agent.capabilities
+                            {
+                                return Err("ERR-IG-027: изменился профиль API IG после обрыва".into());
+                            }
+                            Ok(channel)
+                        },
+                        |event| worker_log.record(event),
+                    )?;
+                    selection = Some(chosen);
+                    restored
+                } else {
+                    stream
+                };
                 let snapshot = world_check
                     .map(|check| {
                         live_state::verify_in_game(
@@ -103,26 +163,49 @@ pub(super) fn login(
                             format,
                             |event| worker_log.record(event),
                         )
-                        .map(|mut snapshot| {
+                        .and_then(|mut snapshot| {
+                            if let Some(chosen) = &selection {
+                                if chosen.created {
+                                    let path = identity_path(&check.directory)?;
+                                    std::fs::write(path, chosen.id.to_string()).map_err(|error| {
+                                        format!("ERR-IG-024: не сохранён ID персонажа: {error}")
+                                    })?;
+                                }
+                                worker_log.record(format_args!(
+                                    "event=verified_character character_id={} actor_id={} created={} recovered={}",
+                                    chosen.id, snapshot.own.id, chosen.created, chosen.recovered
+                                ))?;
+                            }
                             snapshot.run_dir = Some((check.directory, doors));
-                            snapshot
+                            Ok::<_, String>(snapshot)
                         })
                     })
                     .transpose()?;
-                Ok((stream, agent, session, snapshot))
+                Ok((stream, agent, session, snapshot, selection))
             });
             let _ = result_sender.send(result);
         })
         .map_err(|error| format!("ERR-IG-023: не удалось начать вход: {error}"))?;
 
-    let (mut stream, hello, session, snapshot) = result_receiver
-        .recv_timeout(Duration::from_secs(360))
-        .map_err(|error| match error {
-            mpsc::RecvTimeoutError::Timeout => {
-                "ERR-IG-025: истёк срок входа; исход запуска неизвестен"
+    let login_deadline = Instant::now() + Duration::from_secs(360);
+    let (mut stream, hello, session, snapshot, selection) = loop {
+        if cancelled.load(std::sync::atomic::Ordering::Acquire)
+            && acceptance.is_some()
+            && session_for_stop.load(std::sync::atomic::Ordering::Acquire) != 0
+        {
+            return Err("ERR-IG-025: отмена проверки этапа 1".into());
+        }
+        match result_receiver.recv_timeout(Duration::from_millis(100)) {
+            Ok(result) => break result?,
+            Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() < login_deadline => continue,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                return Err("ERR-IG-025: истёк срок входа; исход запуска неизвестен".into())
             }
-            mpsc::RecvTimeoutError::Disconnected => "ERR-IG-023: вход прерван",
-        })??;
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Err("ERR-IG-023: вход прерван".into())
+            }
+        }
+    };
 
     // Позднее подтверждение запуска нужно для закрытия сессии, а не для старта действий.
     if cancelled.load(std::sync::atomic::Ordering::Acquire) {
@@ -151,8 +234,22 @@ pub(super) fn login(
     }
     if let (Some(actions), Some(snapshot)) = (actions, snapshot) {
         println!("{summary}");
+        if let (Some(case), Some(choice)) = (acceptance, &selection) {
+            if matches!(case, Acceptance::Recover | Acceptance::Repeat) {
+                return Ok(format!(
+                    "{summary} scenario={} character_id={} recovered={} create_requested=false",
+                    case.code(),
+                    choice.id,
+                    choice.recovered
+                ));
+            }
+        }
         let (description, timeout, outcome) = match actions {
-            ActionPlan::Approach(_) => (
+            ActionPlan::Acceptance(Acceptance::Npc | Acceptance::Player) => (
+                "Eidolon проверяет выбор ближайшей цели и координаты сервера.",
+                live_actions::ACTION_TIMEOUT, "approach=confirmed position_source=server_snapshot"
+            ),
+            ActionPlan::Approach(_) | ActionPlan::Acceptance(_) => (
                 "Eidolon проверяет ближайшую цель и подход.",
                 live_actions::ACTION_TIMEOUT,
                 "approach=confirmed",
@@ -194,6 +291,24 @@ pub(super) fn login(
         thread::Builder::new()
             .spawn(move || {
                 let result = match actions {
+                    ActionPlan::Acceptance(case @ (Acceptance::Npc | Acceptance::Player)) => {
+                        live_actions::server_approach(
+                            &mut stream,
+                            &session,
+                            snapshot,
+                            case,
+                            |event| log.record(event),
+                        )
+                    }
+                    ActionPlan::Acceptance(_) => live_actions::approach_nearest(
+                        &mut stream,
+                        &session,
+                        snapshot,
+                        80,
+                        release,
+                        |event| log.record(event),
+                    )
+                    .map(|()| "approach=confirmed position_source=client"),
                     ActionPlan::Approach(radius) => live_actions::approach_nearest(
                         &mut stream,
                         &session,
@@ -239,9 +354,36 @@ pub(super) fn login(
             .map_err(|error| format!("ERR-IG-023: не удалось начать игровой сценарий: {error}"))?;
         let outcome =
             super::wait_for_action(result_receiver, timeout + Duration::from_secs(1), cancelled)?;
-        return Ok(format!("{summary} {outcome}"));
+        let detail = selection
+            .zip(acceptance)
+            .map(|(choice, case)| {
+                format!(
+                    " scenario={} character_id={} created={} recovered={}",
+                    case.code(),
+                    choice.id,
+                    choice.created,
+                    choice.recovered
+                )
+            })
+            .unwrap_or_default();
+        return Ok(format!("{summary} {outcome}{detail}"));
     }
     Ok(summary)
+}
+
+fn identity_path(directory: &Path) -> Result<std::path::PathBuf, String> {
+    Ok(directory
+        .parent()
+        .ok_or("ERR-IG-024: нет каталога журналов")?
+        .join(format!("ls-{}.id", Acceptance::Create.character())))
+}
+
+fn read_identity(directory: &Path) -> Result<u32, String> {
+    std::fs::read_to_string(identity_path(directory)?)
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .filter(|&id| id != 0)
+        .ok_or_else(|| "ERR-IG-022: нет подтверждённого ID создания в этом комплекте".into())
 }
 
 // Сценарий может уже освободить канал или ждать на нём ответ.

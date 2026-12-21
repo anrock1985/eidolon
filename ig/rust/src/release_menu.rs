@@ -9,7 +9,8 @@ use std::process::Command;
 use std::thread;
 use std::time::Instant;
 
-#[cfg(feature = "standalone")]
+#[cfg(not(feature = "standalone"))]
+mod acceptance_summary;
 mod plan_scenarios;
 
 const STARTING: &str = "Eidolon: запуск меню…\n";
@@ -26,7 +27,7 @@ const MENU: &str = "\nEidolon\n1. Verify release files\n2. Run offline scenarios
                     9. Offline logs\n10. Visit reachable NPCs and players in town\n\
                     11. Prepare or connect geodata\n\
                     12. Visit town with legacy door frames (control)\n\
-                    99. Repeat scenario 10 (1 run + 100 repeats, Enter to stop)\n0. Exit\nSelect a scenario and press Enter: ";
+                    99. Repeat scenario 10 (1 run + 100 repeats, Enter to stop)\n";
 
 const FIXTURES: &[(&str, &[u8])] = &[
     (
@@ -151,9 +152,16 @@ pub(crate) fn run(directory: &Path) -> Result<(), String> {
 
 fn menu(log: &RunLog, launch_id: &str) -> Result<(), String> {
     let release = std::env::current_dir().map_err(|error| error.to_string())?;
+    #[cfg(feature = "standalone")]
+    let prompt = MENU;
+    #[cfg(not(feature = "standalone"))]
+    let prompt = &format!(
+        "{MENU}{}\n0. Exit\nSelect a scenario and press Enter: ",
+        plan_scenarios::catalog()
+    );
     let mut selection = String::new();
     loop {
-        show(log, MENU)?;
+        show(log, prompt)?;
         selection.clear();
         if io::stdin()
             .read_line(&mut selection)
@@ -165,6 +173,15 @@ fn menu(log: &RunLog, launch_id: &str) -> Result<(), String> {
         }
 
         let choice = selection.trim();
+        #[cfg(not(feature = "standalone"))]
+        if let Some(item) = plan_scenarios::find(choice) {
+            log.record("event=menu_selection action=stage1")?;
+            if let Err(error) = plan_scenarios::execute(&release, log, launch_id, item) {
+                log.record(format_args!("event=plan_menu_failed error={error:?}"))?;
+                show(log, &format!("FAIL: {error}\n"))?;
+            }
+            continue;
+        }
         let action = action_for(choice);
         log.record(format_args!("event=menu_selection action={action}"))?;
         #[cfg(feature = "standalone")]
@@ -384,16 +401,16 @@ fn log_directories(root: &Path) -> io::Result<Vec<PathBuf>> {
     let mut paths = Vec::new();
     for entry in fs::read_dir(root)? {
         let entry = entry?;
-        if entry.file_type()?.is_dir()
-            && entry
-                .file_name()
-                .to_string_lossy()
-                .starts_with("stage1-replay-")
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let path = entry.path();
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if (name.starts_with("stage1-replay-") && path.join("launcher.log").is_file())
+            || (name.starts_with("plan-") && path.join("debug.log").is_file())
         {
-            let path = entry.path();
-            if path.join("launcher.log").is_file() {
-                paths.push(path);
-            }
+            paths.push(path);
         }
     }
     Ok(paths)
@@ -418,7 +435,16 @@ fn history(primary: &Path, fallback: Option<&Path>, log: &RunLog) -> Result<Vec<
     if !readable {
         return Err("ERR-IG-024: каталоги журналов недоступны".into());
     }
-    paths.sort_unstable_by(|a, b| b.file_name().cmp(&a.file_name()).then(b.cmp(a)));
+    // У plan-<номер> и stage1-replay время стоит после второго дефиса.
+    paths.sort_by_cached_key(|path| {
+        let timestamp = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.split('-').nth(2))
+            .and_then(|value| value.parse::<u128>().ok())
+            .unwrap_or_default();
+        std::cmp::Reverse(timestamp)
+    });
     paths.dedup();
     Ok(paths)
 }
@@ -502,8 +528,11 @@ mod tests {
             std::fs::create_dir_all(run).unwrap();
             std::fs::write(run.join("launcher.log"), "test").unwrap();
         }
+        let latest = primary.join("plan-302-1000-1-0");
+        std::fs::create_dir(&latest).unwrap();
+        std::fs::write(latest.join("debug.log"), "test").unwrap();
         let both = super::history(&primary, Some(&fallback), &log).unwrap();
-        assert_eq!(both, [newer.clone(), older]);
+        assert_eq!(both, [latest, newer.clone(), older]);
         let blocked = root.join("test.log");
         let remaining = super::history(&blocked, Some(&fallback), &log).unwrap();
         assert_eq!(remaining, [newer]);

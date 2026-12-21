@@ -163,6 +163,7 @@ pub(super) fn launch_payload(
     character: &str,
     credentials: Option<(&str, &str)>,
     log_dir: &str,
+    auto_enter: bool,
 ) -> Result<Vec<u8>, String> {
     let mut payload = Vec::new();
     put_string(&mut payload, game_path)?;
@@ -181,7 +182,9 @@ pub(super) fn launch_payload(
         &mut payload,
         if credentials.is_some() { character } else { "" },
     )?;
-    let flags = if credentials.is_some() {
+    let flags = if credentials.is_some() && !auto_enter {
+        REQUEST_SERVER_LIST | CLIENT_SERVER_LOGIN
+    } else if credentials.is_some() {
         AUTO_ENTER_WORLD | REQUEST_SERVER_LIST | CLIENT_SERVER_LOGIN | ENTER_WORLD_FALLBACK
     } else {
         0
@@ -891,6 +894,297 @@ mod tests {
         frame(0x31, seq, &payload)
     }
 
+    fn character_phase(seq: u32, phase: u8) -> Vec<u8> {
+        let mut reply = 1u16.to_le_bytes().to_vec();
+        reply.extend(7u32.to_le_bytes());
+        reply.extend(12u32.to_le_bytes());
+        reply.push(phase);
+        reply.extend(1u32.to_le_bytes());
+        reply.extend([0; 4]);
+        frame(0x51, seq, &reply)
+    }
+
+    fn characters(seq: u32, slots: &[(u32, &str, u32)], state: &[u8]) -> Vec<u8> {
+        let mut reply = 7u32.to_le_bytes().to_vec();
+        reply.extend([0; 4]);
+        reply.extend((slots.len() as u16).to_le_bytes());
+        for (slot, name, id) in slots {
+            reply.extend(slot.to_le_bytes());
+            put_string(&mut reply, name).unwrap();
+            reply.extend(id.to_le_bytes());
+        }
+        reply.extend(state);
+        reply.extend([0; 2]);
+        frame(0x55, seq, &reply)
+    }
+
+    fn selected_character(id: u32) -> Vec<u8> {
+        let mut data = 7u32.to_le_bytes().to_vec();
+        data.extend(42u32.to_le_bytes());
+        data.extend(2u16.to_le_bytes());
+        data.extend(24u16.to_le_bytes());
+        put_string(&mut data, "EidolonTest").unwrap();
+        data.extend(id.to_le_bytes());
+        frame(0x40, 0, &data)
+    }
+
+    #[test]
+    fn one_creation_survives_disconnect_and_selects_the_refreshed_slot() {
+        use crate::release_login::Acceptance;
+        let session = super::Session { id: 7, pid: 12 };
+        let request = launch_payload(
+            "l2.exe",
+            Backend::EnginePacket,
+            1,
+            "EidolonTest",
+            Some(("user", "pw")),
+            "logs",
+            false,
+        )
+        .unwrap();
+        assert!(request.ends_with(&6u32.to_le_bytes()));
+        for ack in [false, true] {
+            let mut first = character_phase(100001, 2);
+            first.extend(characters(100002, &[(0, "Pawn", 1)], &[1, 0, 0]));
+            if ack {
+                first.extend(action_ack(100003));
+            }
+            let mut second = character_phase(100004, 2);
+            second.extend(characters(100005, &[(0, "Pawn", 1)], &[1, 0, 1]));
+            second.extend(character_phase(100006, 2));
+            second.extend(characters(
+                100007,
+                &[(0, "Pawn", 1), (4, "EidolonTest", 19)],
+                &[1, 1, 1, 0, 0, 0, 0, 0],
+            ));
+            second.extend(selected_character(19));
+            second.extend(action_ack(100008));
+            second.extend(character_phase(100009, 2));
+            second.extend(action_ack(100010));
+            second.extend(character_phase(100011, 3));
+            let mut creates = 0;
+            let (stream, choice) = super::super::characters::enter(
+                FragmentedStream::new(first),
+                super::super::characters::EntryRequest {
+                    session: &session,
+                    server: 1,
+                    case: Acceptance::Create,
+                    expected_id: None,
+                },
+                &std::sync::atomic::AtomicBool::new(false),
+                || Ok(FragmentedStream::new(second)),
+                |line| {
+                    creates += usize::from(line.contains("event=create_requested"));
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert_eq!(creates, 1);
+            assert!(choice.created && choice.recovered);
+            assert_eq!(choice.id, 19);
+            let mut sent = Cursor::new(stream.outgoing);
+            let mut commands = Vec::new();
+            while sent.position() < sent.get_ref().len() as u64 {
+                let (kind, _, bytes) = super::read_frame(&mut sent).unwrap();
+                if kind == 0x30 {
+                    commands.push(bytes[8..].to_vec());
+                }
+            }
+            assert_eq!(commands, [vec![17, 0, 4, 0, 0, 0], vec![8, 0]]);
+        }
+    }
+
+    #[test]
+    fn missing_slot_wrong_identity_or_ambiguous_list_cannot_create() {
+        use crate::release_login::Acceptance;
+        let session = super::Session { id: 7, pid: 12 };
+        for (case, rows) in [
+            (Acceptance::Create, vec![]),
+            (
+                Acceptance::Create,
+                vec![
+                    (0, "Pawn", 1),
+                    (1, "a", 2),
+                    (2, "b", 3),
+                    (3, "c", 4),
+                    (4, "d", 5),
+                    (5, "e", 6),
+                    (6, "f", 7),
+                ],
+            ),
+            (Acceptance::Create, vec![(0, "Pawn", 1), (0, "Other", 2)]),
+            (Acceptance::Create, vec![(0, "Pawn", 1), (1, "PAWN", 2)]),
+            (
+                Acceptance::Repeat,
+                vec![(0, "Pawn", 1), (4, "EidolonTest", 18)],
+            ),
+            (Acceptance::Recover, vec![(0, "Pawn", 1)]),
+        ] {
+            let mut input = character_phase(100001, 2);
+            input.extend(characters(100002, &rows, &[1, 0, 0]));
+            let error = super::super::characters::enter(
+                FragmentedStream::new(input),
+                super::super::characters::EntryRequest {
+                    session: &session,
+                    server: 1,
+                    case,
+                    expected_id: Some(19),
+                },
+                &std::sync::atomic::AtomicBool::new(false),
+                || panic!("неожиданный повтор"),
+                |line| {
+                    assert!(!line.contains("event=create_requested"));
+                    Ok(())
+                },
+            )
+            .err()
+            .unwrap();
+            assert!(error.starts_with("ERR-IG-022:"), "{error}");
+        }
+    }
+
+    #[test]
+    fn operator_stop_after_roster_prevents_creation_before_channel_shutdown() {
+        use super::super::characters::{enter, EntryRequest};
+        use crate::release_login::Acceptance;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let cancelled = AtomicBool::new(false);
+        let mut input = character_phase(100001, 2);
+        input.extend(characters(100002, &[(0, "Pawn", 1)], &[1, 0, 0]));
+        let mut stream = FragmentedStream::new(input);
+        let request = EntryRequest {
+            session: &super::Session { id: 7, pid: 12 },
+            server: 1,
+            case: Acceptance::Create,
+            expected_id: None,
+        };
+        let result = enter(
+            &mut stream,
+            request,
+            &cancelled,
+            || panic!("после отмены переподключение запрещено"),
+            |line| {
+                if line.starts_with("event=initial_roster ") {
+                    cancelled.store(true, Ordering::Release);
+                }
+                Ok(())
+            },
+        );
+        assert!(result.err().unwrap().starts_with("ERR-IG-025:"));
+        let mut expected = frame(0x50, 100001, &[]);
+        expected.extend(frame(0x54, 100002, &7u32.to_le_bytes()));
+        assert_eq!(stream.outgoing, expected);
+    }
+
+    #[test]
+    fn existing_slot_is_never_created_again_and_reconnect_uses_the_same_session() {
+        use crate::release_login::Acceptance;
+        let session = super::Session { id: 7, pid: 12 };
+        for case in [Acceptance::Create, Acceptance::Recover, Acceptance::Repeat] {
+            let roster = [(0, "Pawn", 1), (4, "EidolonTest", 19)];
+            let mut first = character_phase(100001, 2);
+            first.extend(characters(100002, &roster, &[1, 0, 0]));
+            let mut second = character_phase(100003, 2);
+            second.extend(characters(100004, &roster, &[1, 0, 0]));
+            let restored = case == Acceptance::Recover;
+            let seq = if restored { 100005 } else { 100003 };
+            let source = if restored { &mut second } else { &mut first };
+            source.extend(action_ack(seq));
+            source.extend(selected_character(19));
+            source.extend(character_phase(seq + 1, 3));
+            let (stream, choice) = super::super::characters::enter(
+                FragmentedStream::new(first),
+                super::super::characters::EntryRequest {
+                    session: &session,
+                    server: 1,
+                    case,
+                    expected_id: Some(19),
+                },
+                &std::sync::atomic::AtomicBool::new(false),
+                || {
+                    assert!(restored);
+                    Ok(FragmentedStream::new(second))
+                },
+                |line| {
+                    assert!(!line.contains("event=create_requested"));
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert!(!choice.created);
+            assert_eq!(choice.recovered, restored);
+            let mut sent = Cursor::new(stream.outgoing);
+            let mut commands = Vec::new();
+            while sent.position() < sent.get_ref().len() as u64 {
+                let (kind, _, bytes) = super::read_frame(&mut sent).unwrap();
+                if kind == 0x30 {
+                    commands.push(bytes[8..].to_vec());
+                }
+            }
+            assert_eq!(commands, [vec![17, 0, 4, 0, 0, 0]]);
+        }
+    }
+
+    #[test]
+    fn acceptance_checks_both_layouts_against_server_coordinates() {
+        use crate::release_login::Acceptance;
+        for (case, npc_x, target, finish) in [
+            (Acceptance::Npc, 200, 30, 190),
+            (Acceptance::Player, 400, 40, 250),
+        ] {
+            let snapshot =
+                |revision, selected, x| approach_snapshot_at("Pawn", revision, selected, x, npc_x);
+            let mut input = frame(0x53, 6, &snapshot(2, 0, 0));
+            input.extend(action_ack(7));
+            input.extend(frame(0x53, 8, &snapshot(3, target, 0)));
+            input.extend(action_ack(9));
+            input.extend(frame(0x53, 10, &snapshot(4, target, finish)));
+            let mut stream = FragmentedStream::new(input);
+            let session = super::Session { id: 7, pid: 12 };
+            let result = super::super::live_actions::server_approach(
+                &mut stream,
+                &session,
+                world_snapshot(&snapshot(1, 0, 0), 7).unwrap(),
+                case,
+                |_| Ok(()),
+            )
+            .unwrap();
+            assert!(result.contains("position_source=server_snapshot"));
+        }
+    }
+
+    #[test]
+    fn wrong_layout_and_client_only_movement_do_not_pass() {
+        use crate::release_login::Acceptance;
+        let session = super::Session { id: 7, pid: 12 };
+        for (case, x) in [
+            (Acceptance::Player, 0),
+            (Acceptance::Npc, 150),
+            (Acceptance::Npc, 0),
+        ] {
+            let mut input = frame(0x53, 6, &approach_snapshot("Pawn", 2, 0, x));
+            input.extend(action_ack(7));
+            input.extend(frame(0x53, 8, &approach_snapshot("Pawn", 3, 30, 0)));
+            input.extend(movement_reports(9, 4, [0; 3], [200, 0, 0], [190, 0, 0]));
+            input.extend(action_ack(9));
+            input.extend(frame(0x53, 10, &approach_snapshot("Pawn", 4, 30, 0)));
+            let mut stream = FragmentedStream::new(input);
+            let initial = world_snapshot(&approach_snapshot("Pawn", 1, 0, x), 7).unwrap();
+            assert!(super::super::live_actions::server_approach(
+                &mut stream,
+                &session,
+                initial,
+                case,
+                |_| Ok(())
+            )
+            .is_err());
+            if x != 0 || case == Acceptance::Player {
+                assert_eq!(stream.outgoing, frame(0x52, 6, &7u32.to_le_bytes()));
+            }
+        }
+    }
+
     fn movement_reports(
         seq: u32,
         revision: u32,
@@ -1584,6 +1878,7 @@ mod tests {
             "hero",
             Some(("user", "pw")),
             "logs",
+            true,
         )
         .unwrap();
         let mut expected = frame(1, 1, &[2, 0, 1, 0, 0, 0, 0, 0]);
@@ -1662,6 +1957,7 @@ mod tests {
             "hero",
             Some(("user", "pw")),
             "",
+            true,
         )
         .unwrap();
 
@@ -1678,6 +1974,7 @@ mod tests {
             "",
             Some(("user", "pw")),
             "logs",
+            true,
         )
         .unwrap();
 
@@ -1692,8 +1989,16 @@ mod tests {
         input.extend(launch_ack());
         let mut stream = FragmentedStream::new(input);
         let agent = handshake(&mut stream, 0, |_| Ok(())).unwrap();
-        let request =
-            launch_payload("l2.exe", Backend::EnginePacket, 1, "not used", None, "logs").unwrap();
+        let request = launch_payload(
+            "l2.exe",
+            Backend::EnginePacket,
+            1,
+            "not used",
+            None,
+            "logs",
+            true,
+        )
+        .unwrap();
 
         assert!(request.ends_with(&[0; 19]));
         let (_, session) =

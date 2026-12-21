@@ -82,7 +82,7 @@ pub(super) fn verify_in_game(
     let characters = character_state(&reply, session.id)?;
     record(&format!(
         "event=character_state session_id={} count={} list_ready={} creation_pending={} creation={:?}",
-        session.id, characters.count, characters.ready, characters.pending, characters.creation
+        session.id, characters.entries.len(), characters.ready, characters.pending, characters.creation
     ))?;
     Ok(world)
 }
@@ -124,7 +124,15 @@ pub(super) fn request_with_events(
     }
 }
 
-fn current_server(mut payload: &[u8], session: &Session) -> Result<u32, String> {
+fn current_server(payload: &[u8], session: &Session) -> Result<u32, String> {
+    let (phase, server) = session_state(payload, session)?;
+    if phase != 3 {
+        return Err("ERR-IG-022: сессия находится вне мира".into());
+    }
+    Ok(server)
+}
+
+pub(super) fn session_state(mut payload: &[u8], session: &Session) -> Result<(u8, u32), String> {
     let count = u16::from_le_bytes(take(&mut payload)?);
     let mut current = None;
     for _ in 0..count {
@@ -135,10 +143,10 @@ fn current_server(mut payload: &[u8], session: &Session) -> Result<u32, String> 
         take_string(&mut payload)?; // Имя персонажа и аккаунт не пишутся в журнал.
         take_string(&mut payload)?;
         if id == session.id {
-            if current.is_some() || pid != session.pid || phase != 3 {
+            if current.is_some() || pid != session.pid || phase > 4 {
                 return Err("ERR-IG-022: сводка агента не подтверждает ту же сессию в мире".into());
             }
-            current = Some(server);
+            current = Some((phase, server));
         }
     }
     end(payload)?;
@@ -260,14 +268,23 @@ pub(super) fn read_actor<'a>(
     ))
 }
 
-struct CharacterState {
-    count: u16,
-    ready: bool,
-    creation: Option<(bool, u32)>,
-    pending: bool,
+pub(super) struct CharacterState {
+    pub entries: Vec<Character>,
+    pub ready: bool,
+    pub creation: Option<(bool, u32)>,
+    pub pending: bool,
 }
 
-fn character_state(mut payload: &[u8], session_id: u32) -> Result<CharacterState, String> {
+pub(super) struct Character {
+    pub slot: u32,
+    pub name: String,
+    pub id: u32,
+}
+
+pub(super) fn character_state(
+    mut payload: &[u8],
+    session_id: u32,
+) -> Result<CharacterState, String> {
     if u32::from_le_bytes(take(&mut payload)?) != session_id {
         return Err(INVALID_FRAME.into());
     }
@@ -278,24 +295,32 @@ fn character_state(mut payload: &[u8], session_id: u32) -> Result<CharacterState
         ));
     }
     let count = u16::from_le_bytes(take(&mut payload)?);
+    let mut entries = Vec::new();
     for _ in 0..count {
-        take::<4>(&mut payload)?;
-        take_string(&mut payload)?;
-        take::<4>(&mut payload)?;
+        entries.push(Character {
+            slot: u32::from_le_bytes(take(&mut payload)?),
+            name: take_string(&mut payload)?.to_owned(),
+            id: u32::from_le_bytes(take(&mut payload)?),
+        });
     }
-    let ready = take::<1>(&mut payload)? != [0];
-    let creation = if take::<1>(&mut payload)? != [0] {
-        let ok = take::<1>(&mut payload)? != [0];
+    let flag = |bytes: &mut &[u8]| match take::<1>(bytes)? {
+        [0] => Ok(false),
+        [1] => Ok(true),
+        _ => Err(INVALID_FRAME),
+    };
+    let ready = flag(&mut payload)?;
+    let creation = if flag(&mut payload)? {
+        let ok = flag(&mut payload)?;
         let reason = u32::from_le_bytes(take(&mut payload)?);
         Some((ok, reason))
     } else {
         None
     };
-    let pending = take::<1>(&mut payload)? != [0];
+    let pending = flag(&mut payload)?;
     take_string(&mut payload)?;
     end(payload)?;
     Ok(CharacterState {
-        count,
+        entries,
         ready,
         creation,
         pending,

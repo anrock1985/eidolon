@@ -1,5 +1,7 @@
 #[cfg(any(test, windows))]
 mod channel;
+#[cfg(any(test, windows))]
+mod characters;
 #[cfg(any(windows, test))]
 mod resources;
 #[cfg(windows)]
@@ -71,6 +73,7 @@ fn logged_login(
 #[cfg(windows)]
 #[derive(Clone, Copy)]
 pub(crate) enum ActionPlan {
+    Acceptance(crate::release_login::Acceptance),
     Approach(u32),
     ApproachOnMap(u32),
     CityTour,
@@ -97,7 +100,7 @@ pub(crate) struct LoginSettings<'a> {
 pub(crate) fn login_from_release(
     directory: &Path,
     settings: LoginSettings<'_>,
-    cancelled: &AtomicBool,
+    cancelled: &Arc<AtomicBool>,
 ) -> Result<String, String> {
     logged_login(directory, cancelled, |log| {
         login_configured(directory, settings, log, cancelled)
@@ -161,7 +164,7 @@ fn login_on_platform(
             launched_session: Arc::default(),
         },
         log,
-        &AtomicBool::new(false),
+        &Arc::new(AtomicBool::new(false)),
     )
 }
 
@@ -198,7 +201,7 @@ fn login_configured(
     directory: &Path,
     settings: LoginSettings<'_>,
     log: &Arc<RunLog>,
-    cancelled: &AtomicBool,
+    cancelled: &Arc<AtomicBool>,
 ) -> Result<String, String> {
     let agent_log_dir = directory
         .to_str()
@@ -224,6 +227,7 @@ fn login_configured(
             settings.character,
             settings.credentials,
             agent_log_dir,
+            !matches!(settings.actions, Some(ActionPlan::Acceptance(_))),
         )?,
         Arc::clone(log),
         cancelled,

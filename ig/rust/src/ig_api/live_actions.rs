@@ -11,7 +11,9 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
+mod acceptance;
 mod arrival;
+pub(super) use acceptance::server_approach;
 pub(super) mod city;
 mod door_sync;
 mod interaction;
