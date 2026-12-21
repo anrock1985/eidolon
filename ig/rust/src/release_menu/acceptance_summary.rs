@@ -15,7 +15,7 @@ fn field<'a>(line: &'a str, name: &str) -> Option<&'a str> {
 
 struct Proof {
     case: Acceptance,
-    character: u32,
+    world_id: u32,
     client: String,
     agent: String,
     run: String,
@@ -73,14 +73,21 @@ fn proof(dir: &Path) -> Option<Proof> {
                 && field(last, "approach")? == "confirmed"
         }
     };
-    let character = field(last, "character_id")?.parse().ok()?;
+    // У старых журналов character_id взят из списка и может совпадать у всех слотов.
+    let verified = debug
+        .lines()
+        .find(|line| field(line, "event") == Some("verified_character"))?;
+    let world_id: u32 = field(verified, "world_id")?.parse().ok()?;
+    if world_id == 0 || field(last, "world_id")?.parse::<u32>().ok()? != world_id {
+        return None;
+    }
     let sha = field(client, "sha256")?;
-    if !meets || character == 0 || sha.len() != 64 || !sha.bytes().all(|c| c.is_ascii_hexdigit()) {
+    if !meets || sha.len() != 64 || !sha.bytes().all(|c| c.is_ascii_hexdigit()) {
         return None;
     }
     Some(Proof {
         case,
-        character,
+        world_id,
         client: sha.to_owned(),
         agent: field(last, "agent_version")?.to_owned(),
         run: run.to_owned(),
@@ -115,16 +122,20 @@ pub(super) fn verify(root: &Path, log: &RunLog) -> Result<(), String> {
                 .get("301")
                 .is_some_and(|base| base.client == item.client && base.agent == item.agent);
             let same_character = latest.get(reference).is_some_and(|base| {
-                base.character == item.character && (reference != "302" || item.time >= base.time)
+                base.world_id == item.world_id && (reference != "302" || item.time >= base.time)
             });
+            let distinct_characters = reference != "302"
+                || latest
+                    .get("301")
+                    .is_none_or(|pawn| pawn.world_id != item.world_id);
             show(
                 log,
                 &format!(
-                    "Пункт {code} · {} · профиль={same_profile} · персонаж={same_character}\n",
+                    "Пункт {code} · {} · профиль={same_profile} · персонаж={same_character} · разные персонажи={distinct_characters}\n",
                     item.run
                 ),
             )?;
-            if same_profile && same_character {
+            if same_profile && same_character && distinct_characters {
                 continue;
             }
         }
@@ -166,7 +177,7 @@ mod tests {
             }
         };
         fs::write(dir.join("debug.log"), format!(
-            "event=run_started eidolon_version={}\nutc_ms={code} result={result} scenario={code} agent_version=0.1.309 character_id={id} {fields}\n",
+            "event=run_started eidolon_version={}\nevent=verified_character world_id={id}\nutc_ms={code} result={result} scenario={code} agent_version=0.1.309 world_id={id} {fields}\n",
             env!("CARGO_PKG_VERSION")
         )).unwrap();
     }
@@ -198,12 +209,19 @@ mod tests {
             original.replace("created=true", "created=false"),
             original.replace("recovered=true", "recovered=false"),
             original.replace("approach=confirmed", "approach=missing"),
+            original.replace("world_id=", "character_id="),
+            original.replacen("world_id=23", "world_id=42", 1),
+            original.replace("world_id=23", "world_id=0"),
         ] {
             fs::write(&creation, invalid).unwrap();
             assert!(verify(&root, &log).unwrap_err().ends_with("302, 303, 304"));
         }
         fs::write(&creation, original.replace("utc_ms=302", "utc_ms=305")).unwrap();
         assert!(verify(&root, &log).unwrap_err().ends_with("303, 304"));
+        for case in [Acceptance::Create, Acceptance::Recover, Acceptance::Repeat] {
+            write_case(&root, case, 12, "success", 'a');
+        }
+        assert!(verify(&root, &log).unwrap_err().ends_with("302, 303, 304"));
         drop(log);
         fs::remove_dir_all(root).unwrap();
     }

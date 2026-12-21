@@ -918,14 +918,63 @@ mod tests {
         frame(0x55, seq, &reply)
     }
 
-    fn selected_character(id: u32) -> Vec<u8> {
+    fn selected_character(name: &str, id: u32) -> Vec<u8> {
         let mut data = 7u32.to_le_bytes().to_vec();
         data.extend(42u32.to_le_bytes());
         data.extend(2u16.to_le_bytes());
         data.extend(24u16.to_le_bytes());
-        put_string(&mut data, "EidolonTest").unwrap();
+        put_string(&mut data, name).unwrap();
         data.extend(id.to_le_bytes());
         frame(0x40, 0, &data)
+    }
+
+    #[test]
+    fn ls_shared_roster_id_selects_only_the_named_slot_and_checks_confirmation() {
+        use super::super::characters::{enter, EntryRequest};
+        use crate::release_login::Acceptance;
+
+        for confirmed in ["Pawn", "Other"] {
+            let rows = [(0, "Other", 77), (1, "pAwN", 77), (2, "Third", 77)];
+            let mut input = character_phase(100001, 2);
+            input.extend(characters(100002, &rows, &[1, 0, 0]));
+            input.extend(action_ack(100003));
+            input.extend(selected_character(confirmed, 91));
+            input.extend(character_phase(100004, 3));
+            let mut stream = FragmentedStream::new(input);
+            let mut events = Vec::new();
+            let result = enter(
+                &mut stream,
+                EntryRequest {
+                    session: &super::Session { id: 7, pid: 12 },
+                    server: 1,
+                    case: Acceptance::Existing,
+                },
+                &std::sync::atomic::AtomicBool::new(false),
+                || panic!("переподключение при обычном входе"),
+                |event| {
+                    events.push(event.to_owned());
+                    Ok(())
+                },
+            );
+            if confirmed == "Pawn" {
+                assert!(result.is_ok(), "{:?}", result.err());
+            } else {
+                assert!(result.err().unwrap().contains("другой персонаж"));
+            }
+            assert!(events.iter().any(|e| e.contains("distinct_ids=1")));
+            assert!(events
+                .iter()
+                .all(|e| !e.contains("Other") && !e.contains("Third")));
+            let mut sent = Cursor::new(stream.outgoing);
+            let mut commands = Vec::new();
+            while sent.position() < sent.get_ref().len() as u64 {
+                let (kind, _, bytes) = super::read_frame(&mut sent).unwrap();
+                if kind == 0x30 {
+                    commands.push(bytes[8..].to_vec());
+                }
+            }
+            assert_eq!(commands, [vec![17, 0, 1, 0, 0, 0]]);
+        }
     }
 
     #[test]
@@ -954,10 +1003,10 @@ mod tests {
             second.extend(character_phase(100006, 2));
             second.extend(characters(
                 100007,
-                &[(0, "Pawn", 1), (4, "EidolonTest", 19)],
+                &[(0, "Pawn", 1), (4, "EidolonTest", 1)],
                 &[1, 1, 1, 0, 0, 0, 0, 0],
             ));
-            second.extend(selected_character(19));
+            second.extend(selected_character("EidolonTest", 19));
             second.extend(action_ack(100008));
             second.extend(character_phase(100009, 2));
             second.extend(action_ack(100010));
@@ -969,7 +1018,6 @@ mod tests {
                     session: &session,
                     server: 1,
                     case: Acceptance::Create,
-                    expected_id: None,
                 },
                 &std::sync::atomic::AtomicBool::new(false),
                 || Ok(FragmentedStream::new(second)),
@@ -981,7 +1029,6 @@ mod tests {
             .unwrap();
             assert_eq!(creates, 1);
             assert!(choice.created && choice.recovered);
-            assert_eq!(choice.id, 19);
             let mut sent = Cursor::new(stream.outgoing);
             let mut commands = Vec::new();
             while sent.position() < sent.get_ref().len() as u64 {
@@ -995,7 +1042,7 @@ mod tests {
     }
 
     #[test]
-    fn missing_slot_wrong_identity_or_ambiguous_list_cannot_create() {
+    fn missing_character_full_or_ambiguous_list_cannot_create() {
         use crate::release_login::Acceptance;
         let session = super::Session { id: 7, pid: 12 };
         for (case, rows) in [
@@ -1014,10 +1061,9 @@ mod tests {
             ),
             (Acceptance::Create, vec![(0, "Pawn", 1), (0, "Other", 2)]),
             (Acceptance::Create, vec![(0, "Pawn", 1), (1, "PAWN", 2)]),
-            (
-                Acceptance::Repeat,
-                vec![(0, "Pawn", 1), (4, "EidolonTest", 18)],
-            ),
+            (Acceptance::Create, vec![(0, "Pawn", 1), (1, " ", 1)]),
+            (Acceptance::Create, vec![(0, "Pawn", 0)]),
+            (Acceptance::Repeat, vec![(0, "Pawn", 1), (4, "Other", 1)]),
             (Acceptance::Recover, vec![(0, "Pawn", 1)]),
         ] {
             let mut input = character_phase(100001, 2);
@@ -1028,7 +1074,6 @@ mod tests {
                     session: &session,
                     server: 1,
                     case,
-                    expected_id: Some(19),
                 },
                 &std::sync::atomic::AtomicBool::new(false),
                 || panic!("неожиданный повтор"),
@@ -1057,7 +1102,6 @@ mod tests {
             session: &super::Session { id: 7, pid: 12 },
             server: 1,
             case: Acceptance::Create,
-            expected_id: None,
         };
         let result = enter(
             &mut stream,
@@ -1082,16 +1126,20 @@ mod tests {
         use crate::release_login::Acceptance;
         let session = super::Session { id: 7, pid: 12 };
         for case in [Acceptance::Create, Acceptance::Recover, Acceptance::Repeat] {
-            let roster = [(0, "Pawn", 1), (4, "EidolonTest", 19)];
+            let roster = [(0, "Pawn", 1), (4, "EidolonTest", 1)];
             let mut first = character_phase(100001, 2);
             first.extend(characters(100002, &roster, &[1, 0, 0]));
             let mut second = character_phase(100003, 2);
-            second.extend(characters(100004, &roster, &[1, 0, 0]));
+            second.extend(characters(
+                100004,
+                &[(0, "Pawn", 22), (2, "EidolonTest", 22)],
+                &[1, 0, 0],
+            ));
             let restored = case == Acceptance::Recover;
             let seq = if restored { 100005 } else { 100003 };
             let source = if restored { &mut second } else { &mut first };
             source.extend(action_ack(seq));
-            source.extend(selected_character(19));
+            source.extend(selected_character("EidolonTest", 19));
             source.extend(character_phase(seq + 1, 3));
             let (stream, choice) = super::super::characters::enter(
                 FragmentedStream::new(first),
@@ -1099,7 +1147,6 @@ mod tests {
                     session: &session,
                     server: 1,
                     case,
-                    expected_id: Some(19),
                 },
                 &std::sync::atomic::AtomicBool::new(false),
                 || {
@@ -1122,7 +1169,8 @@ mod tests {
                     commands.push(bytes[8..].to_vec());
                 }
             }
-            assert_eq!(commands, [vec![17, 0, 4, 0, 0, 0]]);
+            let expected_slot = if restored { 2 } else { 4 };
+            assert_eq!(commands, [vec![17, 0, expected_slot, 0, 0, 0]]);
         }
     }
 

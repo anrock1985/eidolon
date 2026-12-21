@@ -6,7 +6,6 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, BufReader, Read, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::path::Path;
 use std::sync::Mutex;
 use std::sync::{mpsc, Arc};
 use std::thread;
@@ -90,9 +89,9 @@ pub(super) fn login(
     {
         return Err("ERR-IG-032: сервис IG не поддерживает AGENT_CAP_CLIENT_MOVEMENT".into());
     }
-    let expected_id = match (&world_check, acceptance) {
+    let expected_world_id = match (&world_check, acceptance) {
         (Some(check), Some(Acceptance::Recover | Acceptance::Repeat)) => {
-            Some(read_identity(&check.directory)?)
+            Some(super::characters::read_world_id(&check.directory)?)
         }
         _ => None,
     };
@@ -128,7 +127,6 @@ pub(super) fn login(
                             session: &session,
                             server: check.server_id,
                             case,
-                            expected_id,
                         },
                         &worker_cancelled,
                         || {
@@ -142,7 +140,9 @@ pub(super) fn login(
                             if hello.version != agent.version
                                 || hello.capabilities != agent.capabilities
                             {
-                                return Err("ERR-IG-027: изменился профиль API IG после обрыва".into());
+                                return Err(
+                                    "ERR-IG-027: изменился профиль API IG после обрыва".into()
+                                );
                             }
                             Ok(channel)
                         },
@@ -165,15 +165,14 @@ pub(super) fn login(
                         )
                         .and_then(|mut snapshot| {
                             if let Some(chosen) = &selection {
-                                if chosen.created {
-                                    let path = identity_path(&check.directory)?;
-                                    std::fs::write(path, chosen.id.to_string()).map_err(|error| {
-                                        format!("ERR-IG-024: не сохранён ID персонажа: {error}")
-                                    })?;
-                                }
+                                chosen.verify_world_id(
+                                    &check.directory,
+                                    snapshot.own.id,
+                                    expected_world_id,
+                                )?;
                                 worker_log.record(format_args!(
-                                    "event=verified_character character_id={} actor_id={} created={} recovered={}",
-                                    chosen.id, snapshot.own.id, chosen.created, chosen.recovered
+                                    "event=verified_character world_id={} created={} recovered={}",
+                                    snapshot.own.id, chosen.created, chosen.recovered
                                 ))?;
                             }
                             snapshot.run_dir = Some((check.directory, doors));
@@ -233,13 +232,13 @@ pub(super) fn login(
         ));
     }
     if let (Some(actions), Some(snapshot)) = (actions, snapshot) {
+        let world_id = snapshot.own.id;
         println!("{summary}");
         if let (Some(case), Some(choice)) = (acceptance, &selection) {
             if matches!(case, Acceptance::Recover | Acceptance::Repeat) {
                 return Ok(format!(
-                    "{summary} scenario={} character_id={} recovered={} create_requested=false",
+                    "{summary} scenario={} world_id={world_id} recovered={} create_requested=false",
                     case.code(),
-                    choice.id,
                     choice.recovered
                 ));
             }
@@ -358,9 +357,8 @@ pub(super) fn login(
             .zip(acceptance)
             .map(|(choice, case)| {
                 format!(
-                    " scenario={} character_id={} created={} recovered={}",
+                    " scenario={} world_id={world_id} created={} recovered={}",
                     case.code(),
-                    choice.id,
                     choice.created,
                     choice.recovered
                 )
@@ -369,21 +367,6 @@ pub(super) fn login(
         return Ok(format!("{summary} {outcome}{detail}"));
     }
     Ok(summary)
-}
-
-fn identity_path(directory: &Path) -> Result<std::path::PathBuf, String> {
-    Ok(directory
-        .parent()
-        .ok_or("ERR-IG-024: нет каталога журналов")?
-        .join(format!("ls-{}.id", Acceptance::Create.character())))
-}
-
-fn read_identity(directory: &Path) -> Result<u32, String> {
-    std::fs::read_to_string(identity_path(directory)?)
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .filter(|&id| id != 0)
-        .ok_or_else(|| "ERR-IG-022: нет подтверждённого ID создания в этом комплекте".into())
 }
 
 // Сценарий может уже освободить канал или ждать на нём ответ.
