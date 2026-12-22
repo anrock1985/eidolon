@@ -12,3 +12,4 @@
 - [L2JBrasil](https://github.com/L2jBrasil/L2jBrasil)
 - [L2jFrozen](https://github.com/Shyla-L2jFrozen/l2jfrozen)
 - [lineage2wireshark](https://github.com/eldarkg/lineage2wireshark)
+- [image-rs](https://github.com/image-rs/image)

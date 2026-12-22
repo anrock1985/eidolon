@@ -1,6 +1,9 @@
 //! Из меню доступны только сценарии с реальным игровым запуском.
-use super::release_login::{self, Acceptance, LoginMode};
+use super::release_login::Acceptance;
+#[cfg(not(windows))]
+use super::release_login::{self, LoginMode};
 use super::RunLog;
+#[cfg(not(windows))]
 use std::path::Path;
 
 pub(super) fn catalog() -> String {
@@ -8,7 +11,7 @@ pub(super) fn catalog() -> String {
     for case in Acceptance::CASES {
         let title = match case {
             Acceptance::Existing => "Вход существующим персонажем · Pawn",
-            Acceptance::Create => "Создание при непустом списке · ввод имени в консоли",
+            Acceptance::Create => "Создание при непустом списке · имя нового персонажа",
             Acceptance::Recover => "Восстановление списка · персонаж из 302",
             Acceptance::Repeat => "Повторный вход · персонаж из 302",
         };
@@ -17,6 +20,7 @@ pub(super) fn catalog() -> String {
     text
 }
 
+#[cfg(not(windows))]
 pub(super) fn execute(root: &Path, menu: &RunLog, case: Acceptance) -> Result<(), String> {
     menu.record(format_args!(
         "event=plan_selection plan=PLAN-0003 scenario={} mode=live",

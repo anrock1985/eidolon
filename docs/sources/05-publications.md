@@ -1,8 +1,8 @@
 # 05. Статьи, справочники и инструменты
 
-<!-- sources: 3eb6c7212a79a36ca99929dc7f890077ee1a6de15beb278f28769ab66477f439 -->
+<!-- sources: fb5b7638237de440d87f2888e87408c94138c43adedb2a2330d1462b47dc4a9d -->
 
-[Каталог источников](README.md) · Уникальных адресов — 140.
+[Каталог источников](README.md) · Уникальных адресов — 146.
 
 Указатель создаёт `sync.py`. Исправляйте ссылки в указанных материалах. Префикс `Каталог/` обозначает этот раздел, `Протокол/` — [справочник](../protocol/README.md). Остальные пути начинаются с названия проекта.
 
@@ -20,7 +20,7 @@
 | [hunter-setup-instructions](https://adrenalinebot.com/en/pages/manuals/hunter-setup-instructions/) | `Eidolon/docs/research/02-adrenaline-features.md` |
 | [настройка зон](https://adrenalinebot.com/en/pages/manuals/setting-up-the-combat-zone-in-adrenaline-bot/) | `Eidolon/docs/requirements/project/README.md`, `Каталог/02-resources.md` |
 | [официальной странице готовых сценариев](https://adrenalinebot.com/en/ready-scripts/) | `Eidolon/docs/research/02-adrenaline-features.md` |
-| [Панель Adrenaline](https://adrenalinebot.com/pages/manuals/adrenaline-bot-interface-overview/) | `Eidolon/docs/requirements/project/README.md`, `Eidolon/docs/research/02-adrenaline-features.md`, `Каталог/02-resources.md` |
+| [Панель Adrenaline](https://adrenalinebot.com/pages/manuals/adrenaline-bot-interface-overview/) | `Eidolon/docs/plans/02-01-ig-interlude/design.md`, `Eidolon/docs/requirements/project/README.md`, `Eidolon/docs/research/02-adrenaline-features.md`, `Каталог/02-resources.md` |
 | [снимок карты с метками и границами зон](https://adrenalinebot.com/static/landing_new/images/general/sliders/about_bot/slide_1_580_ru.jpg) | `Eidolon/docs/requirements/project/README.md`, `Каталог/02-resources.md` |
 
 ## ai.stanford.edu
@@ -173,6 +173,12 @@
 |---|---|
 | [Mobius](https://l2jmobius.org/) | `Eidolon/docs/attributions/09-attributions.md`, `Каталог/02-resources.md`, `Протокол/client-reference/21-l2j-server.md` |
 
+## l2top-clan.ru
+
+| Источник | Где упоминается |
+|---|---|
+| [снимки форм настроек на L2Top-Clan](https://l2top-clan.ru/buy-adrenalin-bot-lineage-2-english/) | `Eidolon/docs/plans/02-01-ig-interlude/design.md` |
+
 ## learn.microsoft.com
 
 | Источник | Где упоминается |
@@ -233,6 +239,7 @@
 | Источник | Где упоминается |
 |---|---|
 | [L2J Master: непервичная публикация, не источник кода](https://maxcheaters.com/topic/234229-l2jmaster-sourcecode-2k19-full/) | `Протокол/research/22-l2j-forks.md` |
+| [Подборка умений](https://maxcheaters.com/topic/237920-all-lineage-2-class-skills-icons/) | `Eidolon/docs/client-artwork.md`, `Каталог/06-implementation-references.md` |
 
 ## mmo-dev.info
 
@@ -331,6 +338,7 @@
 |---|---|
 | [Варианты использования и лицензирование Windows на Mac](https://support.microsoft.com/en-us/windows/experience/platform-variants/options-for-using-windows-11-with-mac-computers-with-apple-m1-m2-and-m3-chips) | `Eidolon/docs/development/34-windows-from-mac.md` |
 | [Ограничения Windows on Arm](https://support.microsoft.com/en-us/windows/experience/platform-variants/windows-arm-based-pcs-faq) | `Eidolon/docs/development/34-windows-from-mac.md` |
+| [Диспетчер учётных данных](https://support.microsoft.com/en-us/windows/security/credential-manager-in-windows) | `Eidolon/docs/release-operator.md` |
 
 ## tokio.rs
 
@@ -355,6 +363,14 @@
 | Источник | Где упоминается |
 |---|---|
 | [D\* Lite](https://www.cs.cmu.edu/~maxim/files/dlite_tro05.pdf) | `Eidolon/docs/research/31-navigation-algorithms.md`, `Каталог/02-resources.md` |
+
+## www.gildor.org
+
+| Источник | Где упоминается |
+|---|---|
+| [UE Viewer](https://www.gildor.org/en/projects/umodel) | `Eidolon/docs/client-artwork.md`, `Каталог/06-implementation-references.md` |
+| [Совместимость](https://www.gildor.org/projects/umodel/compat) | `Eidolon/docs/client-artwork.md`, `Каталог/06-implementation-references.md` |
+| [Рекомендации автора по выбору корня игры](https://www.gildor.org/projects/umodel/faq) | `Eidolon/docs/client-artwork.md` |
 
 ## www.javatips.net
 

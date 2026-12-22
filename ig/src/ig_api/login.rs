@@ -23,6 +23,7 @@ pub(super) struct Login {
 }
 
 pub(super) struct Control<'a> {
+    pub panel: Option<&'a crate::sessions::Watch>,
     pub cancelled: &'a AtomicBool,
     pub launched_session: &'a AtomicU32,
 }
@@ -157,6 +158,7 @@ impl Login {
             let (restored, chosen) = characters::enter(
                 outcome.stream,
                 EntryRequest {
+                    panel: control.panel,
                     session: &outcome.session,
                     server: target.server,
                     name: &target.name,
@@ -180,14 +182,28 @@ impl Login {
         if control.cancelled.load(Ordering::Acquire) {
             return Err("ERR-IG-025: вход отменён оператором".into());
         }
-        outcome.snapshot = Some(live_state::verify_in_game(
+        let world = live_state::verify_in_game(
             &mut outcome.stream,
             &outcome.session,
             target.server,
             &target.name,
             format,
-            record,
-        )?);
+            &mut record,
+        )?;
+        #[cfg(windows)]
+        if !cfg!(test) && !control.cancelled.load(Ordering::Acquire) {
+            let pid = outcome.session.pid;
+            let result = crate::launch::set_character_title(pid, &world.own_name);
+            let failure = if result == "confirmed" {
+                ""
+            } else {
+                " code=ERR-IG-006"
+            };
+            record(&format!(
+                "event=client_title pid={pid} result={result}{failure}"
+            ))?;
+        }
+        outcome.snapshot = Some(world);
         Ok(outcome)
     }
 }

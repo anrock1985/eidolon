@@ -1,8 +1,8 @@
 # 04. Репозитории и исходные файлы
 
-<!-- sources: 3eb6c7212a79a36ca99929dc7f890077ee1a6de15beb278f28769ab66477f439 -->
+<!-- sources: fb5b7638237de440d87f2888e87408c94138c43adedb2a2330d1462b47dc4a9d -->
 
-[Каталог источников](README.md) · Уникальных адресов — 608.
+[Каталог источников](README.md) · Уникальных адресов — 610.
 
 Указатель создаёт `sync.py`. Исправляйте ссылки в указанных материалах. Префикс `Каталог/` обозначает этот раздел, `Протокол/` — [справочник](../protocol/README.md). Остальные пути начинаются с названия проекта.
 
@@ -232,6 +232,12 @@
 | [Декодер запросов Interlude](https://github.com/ignaciochemes/L2ex/blob/c028da9c7e32d3b274c2fcff8caaa9b55dbe5007/lib/l2e/packet/decoder.ex) | `Eidolon/docs/guide/04-catalog.md` |
 | [L2E.Packet.Server.Attack.encode/1](https://github.com/ignaciochemes/L2ex/blob/c028da9c7e32d3b274c2fcff8caaa9b55dbe5007/lib/l2e/packet/server/packets.ex) | `Eidolon/docs/guide/04-catalog.md`, `Eidolon/docs/guide/07-packet-integration.md`, `Eidolon/oog/fixtures/README.md`, `Протокол/client-reference/12-interlude.md`, `Протокол/client-reference/offline/interlude/05-l2ex-key-forms.md` |
 | [c028da9c7e32d3b274c2fcff8caaa9b55dbe5007](https://github.com/ignaciochemes/L2ex/tree/c028da9c7e32d3b274c2fcff8caaa9b55dbe5007) | `Протокол/client-reference/offline/interlude/README.md` |
+
+## github.com/image-rs/image
+
+| Источник | Где упоминается |
+|---|---|
+| [image-rs](https://github.com/image-rs/image) | `Eidolon/docs/attributions/09-attributions.md` |
 
 ## github.com/infinitygamestudioaps/swarmhive
 
@@ -556,6 +562,12 @@
 | [NpcInfo](https://github.com/Shyla-L2jFrozen/l2jfrozen/blob/624d29604b1626f379929f0100c6a3a431a7f89b/gameserver/trunk/head-src/com/l2jfrozen/gameserver/network/serverpackets/NpcInfo.java) | `Протокол/research/22-l2j-forks.md` |
 | [StatusUpdate](https://github.com/Shyla-L2jFrozen/l2jfrozen/blob/624d29604b1626f379929f0100c6a3a431a7f89b/gameserver/trunk/head-src/com/l2jfrozen/gameserver/network/serverpackets/StatusUpdate.java) | `Протокол/research/22-l2j-forks.md` |
 | [Shyla-L2jFrozen/l2jfrozen, 624d296](https://github.com/Shyla-L2jFrozen/l2jfrozen/tree/624d29604b1626f379929f0100c6a3a431a7f89b) | `Протокол/research/22-l2j-forks.md` |
+
+## github.com/Skache994/MultisellCreator
+
+| Источник | Где упоминается |
+|---|---|
+| [MultisellCreator](https://github.com/Skache994/MultisellCreator) | `Eidolon/docs/client-artwork.md`, `Каталог/06-implementation-references.md` |
 
 ## github.com/Ssttuudd/Rafflesia
 

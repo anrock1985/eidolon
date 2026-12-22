@@ -1,5 +1,9 @@
 //! Пункт 11. Рабочие потоки готовят регионы, одна транзакция публикует набор.
+#[cfg(any(test, windows))]
+mod cache;
 mod client;
+#[cfg(any(test, windows))]
+pub(crate) use cache::prepare_client;
 mod codec;
 #[cfg(test)]
 mod fixtures;
@@ -9,6 +13,7 @@ mod parallel;
 #[cfg(test)]
 mod tests;
 
+#[cfg(not(windows))]
 use crate::console::show;
 use crate::run_log::RunLog;
 use rusqlite::{params, Connection, OpenFlags};
@@ -42,6 +47,7 @@ pub(crate) fn directory(release: &Path) -> Result<PathBuf> {
     }
 }
 
+#[cfg(not(windows))]
 fn ask(log: &RunLog, prompt: &str) -> Result<String> {
     show(log, prompt)?;
     let mut value = String::new();
@@ -50,10 +56,43 @@ fn ask(log: &RunLog, prompt: &str) -> Result<String> {
     }
     Ok(value.trim().trim_matches('"').to_owned())
 }
+#[cfg(not(windows))]
 pub(crate) fn menu(release: &Path, log: &RunLog) -> Result<()> {
+    prepare(
+        release,
+        log,
+        |question, prompt| {
+            if matches!(question, Question::Publish) {
+                ask(
+                    log,
+                    &format!("{prompt} Введите 1 для замены или Enter для сохранения черновика: "),
+                )
+            } else {
+                ask(log, prompt)
+            }
+        },
+        |line| show(log, line),
+    )
+}
+
+pub(crate) enum Question {
+    Destination,
+    Rebuild,
+    Source,
+    Regions,
+    Publish,
+}
+
+pub(crate) fn prepare(
+    release: &Path,
+    log: &RunLog,
+    mut ask: impl FnMut(Question, &str) -> Result<String>,
+    mut report: impl FnMut(&str) -> Result<()>,
+) -> Result<()> {
+    log.record("event=geodata_started")?;
     let default = directory(release).unwrap_or_else(|_| root(release).join("data"));
     let path = ask(
-        log,
+        Question::Destination,
         &format!("Общая папка базы [Enter — {}]: ", default.display()),
     )?;
     let folder = if path.is_empty() {
@@ -68,22 +107,22 @@ pub(crate) fn menu(release: &Path, log: &RunLog) -> Result<()> {
     let exists = target.try_exists().map_err(error)?;
     let reuse = exists
         && ask(
-            log,
+            Question::Rebuild,
             "Enter — подключить существующую базу, 1 — пересоздать: ",
         )? != "1";
     if reuse {
         let db = open(&target)?;
         let count = validate(&db)?;
-        show(log, &format!("Готовая база, регионов: {count}\n"))?;
+        report(&format!("Готовая база, регионов: {count}\n"))?;
         if db.table_exists(None, "omissions").map_err(error)? {
             let omitted: String = db
                 .query_row("SELECT regions FROM omissions", [], |row| row.get(0))
                 .map_err(error)?;
-            show(log, &format!("В базе отсутствуют регионы: {omitted}\n"))?;
+            report(&format!("В базе отсутствуют регионы: {omitted}\n"))?;
         }
     } else {
         let source = PathBuf::from(ask(
-            log,
+            Question::Source,
             "Папка клиента (Maps, Textures, StaticMeshes) или папка .l2j: ",
         )?);
         if !source.is_absolute() {
@@ -91,7 +130,7 @@ pub(crate) fn menu(release: &Path, log: &RunLog) -> Result<()> {
         }
 
         let regions = ask(
-            log,
+            Question::Regions,
             "Регионы через пробел (пример 17_22), Enter — все, retry — продолжить неполный набор. Выбор заменяет весь набор: ",
         )?;
         let start = Instant::now();
@@ -100,30 +139,32 @@ pub(crate) fn menu(release: &Path, log: &RunLog) -> Result<()> {
             &source,
             &target,
             &regions,
-            |msg| show(log, &format!("{msg}\n")),
+            |msg| report(&format!("{msg}\n")),
             |count, missing| {
                 let pause = Instant::now();
                 let prompt = format!(
                     "Нет ресурсов для регионов {missing}. Опубликовать {count} готовых регионов \
-                     и заменить базу в {}? Введите 1, чтобы заменить, или Enter, чтобы оставить черновик: ",
+                     и заменить базу в {}?",
                     folder.display()
                 );
-                let answer = ask(log, &prompt)?;
+                let answer = ask(Question::Publish, &prompt)?;
                 waiting = pause.elapsed();
                 Ok(answer == "1")
             },
         )?;
-        show(
-            log,
-            &format!(
-                "event=geodata_encoded seconds={:.2} bytes={}\n",
-                start.elapsed().saturating_sub(waiting).as_secs_f64(),
-                fs::metadata(&target).map_err(error)?.len()
-            ),
-        )?;
+        report(&format!(
+            "event=geodata_encoded seconds={:.2} bytes={}\n",
+            start.elapsed().saturating_sub(waiting).as_secs_f64(),
+            fs::metadata(&target).map_err(error)?.len()
+        ))?;
     }
+    activate(release, &folder)?;
+    report(&format!("Геодата подключена: {}\n", target.display()))
+}
+
+fn activate(release: &Path, folder: &Path) -> Result<()> {
     let config = root(release).join("eidolon-geodata.path");
-    crate::doors::install(&folder)?;
+    crate::doors::install(folder)?;
     if folder != root(release).join("data") || config.exists() {
         let temp = config.with_extension(format!("{}.tmp", std::process::id()));
         fs::write(&temp, folder.to_string_lossy().as_bytes()).map_err(error)?;
@@ -134,10 +175,10 @@ pub(crate) fn menu(release: &Path, log: &RunLog) -> Result<()> {
             )
         })?;
     }
-    show(log, &format!("Геодата подключена: {}\n", target.display()))
+    Ok(())
 }
 
-fn open(path: &Path) -> Result<Connection> {
+pub(crate) fn open(path: &Path) -> Result<Connection> {
     let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(error)?;
     let app: i64 = db
         .query_row("PRAGMA application_id", [], |row| row.get(0))
@@ -199,7 +240,12 @@ fn validate(db: &Connection) -> Result<usize> {
 pub(crate) fn database(release: &Path) -> Result<Option<(PathBuf, Connection)>> {
     let path = directory(release)?.join(NAME);
     if path.try_exists().map_err(error)? {
-        return Ok(Some((path.clone(), open(&path)?)));
+        let db = open(&path)?;
+        #[cfg(windows)]
+        if db.table_exists(None, "client_cache").map_err(error)? {
+            cache::check_game(&db, &crate::release_login::client_path::game()?)?;
+        }
+        return Ok(Some((path, db)));
     }
     if root(release).join("eidolon-geodata.path").exists() {
         return Err(format!("Нет файла {}", path.display()));
@@ -459,7 +505,7 @@ fn resume(db: &Connection, source: &str, jobs: &mut Vec<(Region, PathBuf)>) -> R
 }
 
 #[cfg(test)]
-fn build(
+pub(crate) fn build(
     source: &Path,
     target: &Path,
     selection: &str,
@@ -472,8 +518,19 @@ fn build_with_confirmation(
     source: &Path,
     target: &Path,
     selection: &str,
+    progress: impl FnMut(&str) -> Result<()>,
+    confirm: impl FnOnce(usize, &str) -> Result<bool>,
+) -> Result<()> {
+    build_map(source, target, selection, progress, confirm, |_| Ok(()))
+}
+
+fn build_map(
+    source: &Path,
+    target: &Path,
+    selection: &str,
     mut progress: impl FnMut(&str) -> Result<()>,
     confirm: impl FnOnce(usize, &str) -> Result<bool>,
+    finalize: impl Fn(&Connection) -> Result<()>,
 ) -> Result<()> {
     let (client, mut jobs) = sources(source)?;
     let partial = target.with_extension("partial");
@@ -649,6 +706,7 @@ fn build_with_confirmation(
         ))?;
         let incomplete = !failed.is_empty() || !missing.is_empty();
         if !incomplete {
+            finalize(&db)?;
             db.execute_batch("DROP TABLE inputs; DROP TABLE batch;")
                 .map_err(error)?;
             db.pragma_update(None, "application_id", APP)
@@ -676,6 +734,7 @@ fn build_with_confirmation(
             .map_err(error)?;
             db.execute("INSERT INTO omissions VALUES (?1)", [&omitted])
                 .map_err(error)?;
+            finalize(&db)?;
             db.pragma_update(None, "application_id", APP)
                 .map_err(error)?;
             verify_and_sync(db, &temp, completed)?;

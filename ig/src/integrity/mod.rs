@@ -67,7 +67,13 @@ fn is_sha256(value: &str) -> bool {
 }
 
 pub(crate) fn sha256(path: &Path) -> Result<String, String> {
-    let output = Command::new(windows_tool("certutil.exe")?)
+    let mut command = Command::new(windows_tool("certutil.exe")?);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
+    let output = command
         .arg("-hashfile")
         .arg(path)
         .arg("SHA256")

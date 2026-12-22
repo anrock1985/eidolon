@@ -37,6 +37,9 @@ fn check_creation_slots(entries: &[Character], required: &str) -> Result<(), Str
             entries.len()
         ));
     }
+    if required.is_empty() {
+        return Ok(());
+    }
     if entries.is_empty() {
         return Err(format!(
             "ERR-IG-022: список пуст. Сценарий 302 требует аккаунт с персонажем {required}."
@@ -79,6 +82,7 @@ fn refusal_keeps_the_original_reason_even_for_unknown_codes() {
 #[test]
 fn creation_checks_the_profile_before_sending() {
     let mut entries = Vec::new();
+    check_creation_slots(&entries, "").unwrap();
     assert!(check_creation_slots(&entries, "Pawn")
         .unwrap_err()
         .contains("пуст"));
@@ -98,6 +102,7 @@ fn creation_checks_the_profile_before_sending() {
             check_creation_slots(&entries, "Pawn").unwrap();
         }
     }
+    assert!(check_creation_slots(&entries, "").is_err());
     assert!(check_creation_slots(&entries, "Pawn")
         .unwrap_err()
         .contains("7 из 7"));
@@ -106,6 +111,7 @@ fn creation_checks_the_profile_before_sending() {
 #[test]
 fn session_error_and_creation_refusal_with_the_same_number_are_distinct() {
     let mut choice = Choice {
+        panel: None,
         session: &Session { id: 7, pid: 42 },
         cancelled: &AtomicBool::new(false),
         server: 1,
@@ -141,6 +147,7 @@ fn session_error_and_creation_refusal_with_the_same_number_are_distinct() {
 }
 
 struct Choice<'a> {
+    pub panel: Option<&'a crate::sessions::Watch>,
     session: &'a Session,
     cancelled: &'a AtomicBool,
     server: u8,
@@ -245,6 +252,9 @@ impl Choice<'_> {
             return Err(format!(
                 "ERR-IG-022: неожиданный мир или стадия, server={server} phase={phase}"
             ));
+        }
+        if let Some(panel) = self.panel {
+            panel.login_phase(phase);
         }
         Ok(phase)
     }
@@ -518,10 +528,12 @@ pub(super) struct Selection {
 pub(super) enum SlotPolicy {
     Existing,
     Recover,
+    CreateNew,
     CreateIfMissing { required: &'static str },
 }
 
 pub(super) struct EntryRequest<'a> {
+    pub panel: Option<&'a crate::sessions::Watch>,
     pub session: &'a Session,
     pub server: u8,
     pub name: &'a str,
@@ -536,12 +548,14 @@ pub(super) fn enter<S: Read + Write>(
     mut record: impl FnMut(&str) -> Result<(), String>,
 ) -> Result<(S, Selection), String> {
     let EntryRequest {
+        panel,
         session,
         server,
         name,
         policy,
     } = request;
     let mut choice = Choice {
+        panel,
         cancelled,
         session,
         server,
@@ -564,6 +578,11 @@ pub(super) fn enter<S: Read + Write>(
     let refreshed;
     let mut recovered = false;
     let character = if let Some(entry) = existing {
+        if policy == SlotPolicy::CreateNew {
+            return Err(
+                "ERR-IG-022: имя уже есть в списке. Создание отменено. Выберите «Войти».".into(),
+            );
+        }
         if policy == SlotPolicy::Recover {
             drop(io);
             record("event=restore_requested reason=controlled_disconnect repeat_create=false")?;
@@ -575,10 +594,14 @@ pub(super) fn enter<S: Read + Write>(
             entry
         }
     } else {
-        let SlotPolicy::CreateIfMissing { required } = policy else {
-            return Err(
-                "ERR-IG-022: персонажа профиля нет, создание в этом сценарии запрещено".into(),
-            );
+        let required = match policy {
+            SlotPolicy::CreateIfMissing { required } => required,
+            SlotPolicy::CreateNew => "",
+            _ => {
+                return Err(
+                    "ERR-IG-022: персонажа профиля нет, создание в этом сценарии запрещено".into(),
+                )
+            }
         };
         check_creation_slots(&initial.entries, required)?;
         let mut fields = Vec::new();

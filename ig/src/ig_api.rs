@@ -18,7 +18,11 @@ mod live_state;
 #[cfg(any(test, windows))]
 mod login;
 #[cfg(any(test, windows))]
+mod party;
+#[cfg(any(test, windows))]
 mod protocol;
+#[cfg(any(test, windows))]
+mod step;
 
 use crate::run_log::{create_run_directory, RunLog};
 use std::ffi::OsString;
@@ -43,7 +47,7 @@ pub(crate) fn login(arguments: &[OsString]) -> Result<String, String> {
     })
 }
 
-fn logged_login(
+pub(crate) fn logged_login(
     directory: &Path,
     cancelled: &AtomicBool,
     login: impl FnOnce(&Arc<RunLog>) -> Result<String, String>,
@@ -55,7 +59,15 @@ fn logged_login(
     );
     println!("Журнал: {}", path.display());
     log.record(format_args!(
-        "event=run_started mode=stage1-login eidolon_version={} pid={}",
+        "event=run_started mode={} eidolon_version={} pid={}",
+        if directory
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with("panel-"))
+        {
+            "panel"
+        } else {
+            "stage1-login"
+        },
         env!("CARGO_PKG_VERSION"),
         std::process::id()
     ))?;
@@ -96,6 +108,7 @@ pub(crate) struct LoginSettings<'a> {
     pub character: &'a str,
     pub credentials: Option<(&'a str, &'a str)>,
     pub actions: Option<ActionPlan>,
+    pub panel: Option<Arc<crate::sessions::Watch>>,
     pub pipe: &'a str,
     pub launched_session: Arc<std::sync::atomic::AtomicU32>,
 }
@@ -164,6 +177,7 @@ fn login_on_platform(
             character,
             credentials: Some((&user, &password)),
             actions: None,
+            panel: None,
             pipe,
             launched_session: Arc::default(),
         },
@@ -201,7 +215,7 @@ fn wait_for_action(
 }
 
 #[cfg(windows)]
-fn login_configured(
+pub(crate) fn login_configured(
     directory: &Path,
     settings: LoginSettings<'_>,
     log: &Arc<RunLog>,
@@ -217,6 +231,14 @@ fn login_configured(
         settings.credentials.is_some()
     ))?;
     let selection = match settings.actions {
+        None if settings
+            .panel
+            .as_ref()
+            .is_some_and(|watch| watch.create.load(Ordering::Acquire)) =>
+        {
+            Some(characters::SlotPolicy::CreateNew)
+        }
+        None if settings.panel.is_some() => Some(characters::SlotPolicy::Existing),
         Some(ActionPlan::Acceptance(case)) => {
             if !case.accepts(settings.character) {
                 return Err("ERR-IG-001: имя не соответствует профилю проверки".into());
@@ -235,13 +257,11 @@ fn login_configured(
         selection,
     )?;
     windows::login(
-        settings.pipe,
+        settings,
         directory.to_owned(),
-        settings.actions,
         request,
         Arc::clone(log),
         cancelled,
-        settings.launched_session,
     )
 }
 

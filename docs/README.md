@@ -3,6 +3,7 @@
 | Задача | Начните здесь | Подробности |
 |---|---|---|
 | Запустить приложение | [Инструкция для Windows](release-operator.md) | [Возможности и ограничения](features.md) |
+| Управлять персонажами | [Панель и команды группы](panel.md) | [Иконки профессий](client-artwork.md) · [Макеты окон](plans/02-01-ig-interlude/mockups/README.md) |
 | Разобрать ошибку | [Каталоги журналов](release-operator.md#2-журналы-игровых-запусков) | [Ошибки создания](release-operator.md#ошибки-создания-персонажа) · [Диагностика движения](architecture/pathfinding.md#диагностика-движения) |
 | Разобраться в системе | [Архитектура](architecture/README.md) | [Реализация](architecture/implementation.md) · [Инварианты](../INVARIANTS.md) · [Граница IG](architecture/07-ig-contract.md) |
 | Изучить навигацию | [Поиск и исполнение маршрута](architecture/pathfinding.md) | [Подготовка карты](architecture/geodata-encoder.md) · [Хранение](architecture/sqlite.md) · [Подтверждение поворота](architecture/arrival.md) |

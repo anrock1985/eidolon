@@ -3,9 +3,9 @@
 #[cfg_attr(not(windows), allow(dead_code))]
 mod client_info;
 #[cfg(any(test, windows))]
-mod client_path;
+pub(crate) mod client_path;
 #[cfg(windows)]
-mod credential_store;
+pub(crate) mod credential_store;
 #[cfg(any(test, windows))]
 #[cfg_attr(not(windows), allow(dead_code))]
 mod series;
@@ -82,8 +82,9 @@ const AGENT_EXECUTABLE: &str = "ghostline-agent.exe";
 const GAME_DUMP_VARIABLE: &str = "GHOSTLINE_GAME_DUMP";
 
 #[cfg(windows)]
-pub(crate) use windows::{configure_account, run, start};
+pub(crate) use windows::{run, run_profile, start};
 
+#[derive(Clone, Copy)]
 pub(crate) enum LoginMode {
     Acceptance(Acceptance),
     Approach,

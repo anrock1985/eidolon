@@ -25,6 +25,9 @@
 | Проверки профиля Interlude | [`oog/fixtures`](oog/fixtures/INVARIANTS.md) |
 | Сборка и запуск Rust | [`ig`](ig/INVARIANTS.md) |
 | Сценарии, навигация и журналы | [`ig/src`](ig/src/INVARIANTS.md) |
+| Окно профилей и групп | [`ig/src/panel`](ig/src/panel/INVARIANTS.md) |
+| Реестр персонажей | [`ig/src/profiles`](ig/src/profiles/INVARIANTS.md) |
+| Попытки и контроль связи | [`ig/src/sessions`](ig/src/sessions/INVARIANTS.md) |
 | Меню релиза | [`ig/src/release_menu`](ig/src/release_menu/INVARIANTS.md) |
 | Вход в игру | [`ig/src/release_login`](ig/src/release_login/INVARIANTS.md) |
 | Вывод и дочерние процессы | [`ig/src/console`](ig/src/console/INVARIANTS.md) |

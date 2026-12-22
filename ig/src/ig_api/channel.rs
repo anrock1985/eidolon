@@ -87,7 +87,10 @@ impl Metrics {
         let data = frame.bytes.get_ref();
         let kind = u16::from_le_bytes(data[4..6].try_into().unwrap());
         let seq = u32::from_le_bytes(data[8..12].try_into().unwrap());
-        if matches!(kind, protocol::SESSION_EVENT | protocol::DOOR_EVENT) {
+        if matches!(
+            kind,
+            protocol::SESSION_EVENT | protocol::DOOR_EVENT | super::party::EVENT
+        ) {
             self.events += 1;
             return;
         }

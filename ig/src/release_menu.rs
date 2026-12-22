@@ -1,6 +1,10 @@
-use crate::console::{run_child, show};
-#[cfg(not(feature = "standalone"))]
-use crate::release_login::{self, LoginMode};
+#[cfg(any(not(windows), feature = "standalone"))]
+use crate::console::run_child;
+use crate::console::show;
+#[cfg(all(not(feature = "standalone"), any(not(windows), test)))]
+use crate::release_login;
+#[cfg(all(not(feature = "standalone"), not(windows)))]
+use crate::release_login::LoginMode;
 use crate::run_log::{self, RunLog};
 use std::fs;
 use std::io;
@@ -12,12 +16,14 @@ use std::time::Instant;
 #[cfg(test)]
 mod acceptance_summary;
 #[cfg(not(feature = "standalone"))]
+#[cfg(any(not(windows), test))]
 mod plan_scenarios;
 
+#[cfg(any(not(windows), feature = "standalone"))]
 const STARTING: &str = "Eidolon: запуск меню…\n";
 #[cfg(feature = "standalone")]
 const MENU: &str = "\nEidolon\n9. Game logs\n0. Exit\nSelect a scenario and press Enter: ";
-#[cfg(not(feature = "standalone"))]
+#[cfg(all(not(windows), not(feature = "standalone")))]
 const MENU: &str =
     "\nEidolon\n3. Launch game and log in (LS x10)\n4. Save or update account (LS x10)\n\
                     5. Launch game and log in (default IG mode)\n\
@@ -36,14 +42,22 @@ pub(crate) fn start(entry: Instant) -> Result<(), String> {
         .parent()
         .ok_or("ERR-IG-024: нет каталога релиза")?;
     bootstrap(release, entry, |directory, log| {
-        show(log, STARTING)?;
-        show(log, &format!("Журналы: {}\n", directory.display()))?;
-        let mut command = Command::new(&executable);
-        command
-            .current_dir(release)
-            .arg("release-menu")
-            .arg(directory);
-        run_child(&mut command, log)
+        #[cfg(all(windows, not(feature = "standalone")))]
+        {
+            log.record("event=interface_selected mode=gui")?;
+            run_in(directory, release)
+        }
+        #[cfg(any(not(windows), feature = "standalone"))]
+        {
+            show(log, STARTING)?;
+            show(log, &format!("Журналы: {}\n", directory.display()))?;
+            let mut command = Command::new(&executable);
+            command
+                .current_dir(release)
+                .arg("release-menu")
+                .arg(directory);
+            run_child(&mut command, log)
+        }
     })
 }
 
@@ -107,7 +121,13 @@ fn bootstrap(
     result
 }
 
+#[cfg(any(not(windows), feature = "standalone"))]
 pub(crate) fn run(directory: &Path) -> Result<(), String> {
+    let release = std::env::current_dir().map_err(|error| error.to_string())?;
+    run_in(directory, &release)
+}
+
+fn run_in(directory: &Path, release: &Path) -> Result<(), String> {
     let transcript = run_log::path_under_logs(&directory.join("transcript.log"))
         .map_err(|error| format!("Не удалось найти каталог журнала: {error}"))?;
     let log = RunLog::create(&transcript)
@@ -120,7 +140,7 @@ pub(crate) fn run(directory: &Path) -> Result<(), String> {
         "event=menu_started run={id} version={}",
         env!("CARGO_PKG_VERSION")
     ))?;
-    let result = menu(&log, &id);
+    let result = verified_menu(release, &log, &id);
     match &result {
         Ok(()) => log.finish("event=menu_finished result=success")?,
         Err(error) => log.finish(format_args!(
@@ -130,15 +150,22 @@ pub(crate) fn run(directory: &Path) -> Result<(), String> {
     result
 }
 
-fn menu(log: &RunLog, launch_id: &str) -> Result<(), String> {
-    let release = std::env::current_dir().map_err(|error| error.to_string())?;
-    verified_menu(&release, log, launch_id)
-}
-
 fn verified_menu(release: &Path, log: &RunLog, launch_id: &str) -> Result<(), String> {
     verify_release(release, log, launch_id).map_err(|error| {
         format!("ERR-IG-038: проверка комплекта не пройдена. {error} Распакуйте исходный ZIP в новую папку.")
     })?;
+    #[cfg(all(windows, not(feature = "standalone")))]
+    {
+        crate::panel::open(release, log)
+    }
+    #[cfg(any(not(windows), feature = "standalone"))]
+    {
+        console_menu(release, log)
+    }
+}
+
+#[cfg(any(not(windows), feature = "standalone"))]
+fn console_menu(release: &Path, log: &RunLog) -> Result<(), String> {
     #[cfg(feature = "standalone")]
     let prompt = MENU;
     #[cfg(not(feature = "standalone"))]
@@ -213,6 +240,7 @@ fn verified_menu(release: &Path, log: &RunLog, launch_id: &str) -> Result<(), St
     }
 }
 
+#[cfg(any(not(windows), feature = "standalone"))]
 fn action_for(choice: &str) -> &'static str {
     match choice {
         "0" => "exit",
@@ -255,6 +283,7 @@ fn log_directories(root: &Path) -> io::Result<Vec<PathBuf>> {
             || name.starts_with("stage1-capture-")
             || name.starts_with("city-series-"))
             && path.join("startup.log").is_file()
+            || name.starts_with("panel-") && path.join("debug.log").is_file()
         {
             paths.push(path);
         }
@@ -281,12 +310,15 @@ fn history(primary: &Path, fallback: Option<&Path>, log: &RunLog) -> Result<Vec<
     if !readable {
         return Err("ERR-IG-024: каталоги журналов недоступны".into());
     }
-    // У всех трёх видов запуска время стоит после второго дефиса.
+    // Префикс панели состоит из одного слова, у остальных запусков из двух.
     paths.sort_by_cached_key(|path| {
         let timestamp = path
             .file_name()
             .and_then(|name| name.to_str())
-            .and_then(|name| name.split('-').nth(2))
+            .and_then(|name| {
+                name.split('-')
+                    .nth(if name.starts_with("panel-") { 1 } else { 2 })
+            })
             .and_then(|value| value.parse::<u128>().ok())
             .unwrap_or_default();
         std::cmp::Reverse(timestamp)
@@ -295,9 +327,22 @@ fn history(primary: &Path, fallback: Option<&Path>, log: &RunLog) -> Result<Vec<
     Ok(paths)
 }
 
-fn show_log_directories(root: &Path, log: &RunLog) -> Result<(), String> {
+#[cfg(all(windows, not(feature = "standalone")))]
+pub(crate) fn open_logs(root: &Path) -> Result<(), String> {
+    let windows = std::env::var_os("SystemRoot").ok_or("ERR-IG-024: нет каталога Windows.")?;
+    Command::new(PathBuf::from(windows).join("explorer.exe"))
+        .arg(root.join("logs"))
+        .spawn()
+        .map_err(|error| format!("ERR-IG-024: не удалось открыть журналы: {error}"))?;
+    Ok(())
+}
+
+pub(crate) fn show_log_directories(root: &Path, log: &RunLog) -> Result<(), String> {
     let paths = history(&root.join("logs"), fallback_logs().as_deref(), log)?;
     let Some(latest) = paths.first() else {
+        #[cfg(all(windows, not(feature = "standalone")))]
+        return open_logs(root);
+        #[cfg(any(not(windows), feature = "standalone"))]
         return show(log, "Нет журналов игровых запусков.\n");
     };
     for path in &paths {
@@ -342,6 +387,7 @@ fn verify_release(directory: &Path, menu_log: &RunLog, launch_id: &str) -> Resul
 
 #[cfg(test)]
 mod tests {
+    #[cfg(any(not(windows), feature = "standalone"))]
     use super::action_for;
 
     #[test]
@@ -377,8 +423,11 @@ mod tests {
         let latest = primary.join("city-series-1000-1-0");
         std::fs::create_dir(&latest).unwrap();
         std::fs::write(latest.join("startup.log"), "test").unwrap();
+        let panel = primary.join("panel-2000-3-0");
+        std::fs::create_dir(&panel).unwrap();
+        std::fs::write(panel.join("debug.log"), "test").unwrap();
         let both = super::history(&primary, Some(&fallback), &log).unwrap();
-        assert_eq!(both, [latest, newer.clone(), older]);
+        assert_eq!(both, [panel, latest, newer.clone(), older]);
         let blocked = root.join("test.log");
         let remaining = super::history(&blocked, Some(&fallback), &log).unwrap();
         assert_eq!(remaining, [newer]);
@@ -434,6 +483,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(any(not(windows), feature = "standalone"))]
     fn offline_actions_are_absent() {
         for choice in ["1", "2", "307", "308", "309", "313"] {
             assert_eq!(action_for(choice), "invalid");
@@ -444,7 +494,7 @@ mod tests {
     #[cfg(feature = "standalone")]
     #[test]
     fn standalone_does_not_offer_gameplay() {
-        for choice in ["3", "4", "5", "6", "7", "8", "10", "11", "12", "99"] {
+        for choice in ["3", "4", "5", "6", "7", "8", "10", "11", "12", "13", "99"] {
             assert_eq!(action_for(choice), "invalid");
             assert!(!super::MENU.contains(&format!("\n{choice}. ")));
         }
@@ -454,10 +504,12 @@ mod tests {
 
     #[cfg(not(feature = "standalone"))]
     #[test]
+    #[cfg(not(windows))]
     fn menu_selects_recording_for_item_eight() {
         assert_eq!(action_for("10"), "city_tour");
         assert_eq!(action_for("11"), "geodata");
         assert_eq!(action_for("12"), "city_tour_legacy");
+        assert_eq!(action_for("13"), "invalid");
         assert_eq!(action_for("99"), "city_series");
         assert!(super::MENU.contains("\n99. Repeat scenario 10"));
         assert!(super::MENU.contains("\n12. Visit town with legacy door frames"));

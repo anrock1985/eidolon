@@ -17,6 +17,16 @@
 | k0t9i/L2Bot2.0 | [k0t9i, обе проверки #L34-L64](https://github.com/k0t9i/L2Bot2.0/blob/fa078bcead5bd68c4ee4558212c683693022da6f/Client/Domain/Service/WorldHandler.cs#L34-L64) |
 | raw.githubusercontent.com | [AUTOLOGIN.md](https://raw.githubusercontent.com/gigabelka/l2py-highfive-client-l2jmobius/main/docs/AUTOLOGIN.md) |
 
+## Изображения для панели
+
+[Проверка ресурсов и подключение значков](../client-artwork.md) описывает границы применения к Interlude.
+
+| Источник | Материал |
+|---|---|
+| [UE Viewer](https://www.gildor.org/en/projects/umodel) | Экспорт текстур. [Совместимость](https://www.gildor.org/projects/umodel/compat) указана для Lineage II 131.40. Конкретный клиент Interlude требует проверки. |
+| [MultisellCreator](https://github.com/Skache994/MultisellCreator) | Выгрузка иконок предметов в PNG с данными Mobius. |
+| [Подборка умений](https://maxcheaters.com/topic/237920-all-lineage-2-class-skills-icons/) | Заявлены PNG 32 × 32. Доступ к публикации архива ограничен, версия клиента не подтверждена. |
+
 ## Среда разработки и сборка
 
 | Источник | Материал |

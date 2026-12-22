@@ -307,7 +307,10 @@ struct Candidate {
     preview: Option<Vec<Position>>,
 }
 
-fn obstacles(world: &WorldSnapshot, target_id: u32) -> impl Iterator<Item = Position> + '_ {
+pub(super) fn obstacles(
+    world: &WorldSnapshot,
+    target_id: u32,
+) -> impl Iterator<Item = Position> + '_ {
     world
         .actors
         .iter()

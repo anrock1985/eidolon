@@ -110,6 +110,7 @@ pub(super) fn handshake(
             }
             (SESSION_EVENT, 0) => {}
             (DOOR_EVENT, _) if flags & CLIENT_FLAG_DOOR_EVENTS != 0 => {}
+            (super::party::EVENT, _) if flags & super::party::FLAG != 0 => {}
             _ => return Err(INVALID_FRAME.into()),
         }
     };
@@ -822,6 +823,7 @@ mod tests {
                 agent,
                 WorldFormat::default(),
                 Control {
+                    panel: None,
                     cancelled: &AtomicBool::new(false),
                     launched_session: &launched_session,
                 },
@@ -951,6 +953,206 @@ mod tests {
         session_list(seq, 12, phase)
     }
 
+    #[test]
+    fn panel_negotiates_party_only_when_announced_and_validates_the_live_session() {
+        use super::{read_frame, HELLO};
+        use crate::ig_api::{login::Outcome, party};
+        use crate::sessions::{Party, Watch};
+        for supported in [false, true] {
+            let caps = if supported { 0x21ff } else { 0x1ff };
+            let mut input = if supported {
+                ack(1, caps, 1)
+            } else {
+                Vec::new()
+            };
+            let world = approach_snapshot("Test", 1, 0, 20);
+            input.extend(session_list(1001, 42, 3));
+            input.extend(frame(0x53, 1002, &world));
+            if supported {
+                let mut payload = Vec::new();
+                for n in [7u32, 0, 1, 1, 9] {
+                    payload.extend(n.to_le_bytes());
+                }
+                payload.push(1);
+                payload.extend([0; 13]);
+                input.extend(frame(0x5a, 1003, &payload));
+            }
+            let outcome = Outcome {
+                stream: FragmentedStream::new(input),
+                agent: HelloAck {
+                    version: "0.1.230".into(),
+                    capabilities: caps,
+                    session_count: 0,
+                },
+                session: Session { id: 7, pid: 42 },
+                snapshot: Some(world_snapshot(&world, 7).unwrap()),
+                selection: None,
+            };
+            let watch = Watch::default();
+            let outcome = party::supervise(
+                outcome,
+                WorldFormat::default(),
+                1,
+                &watch,
+                || panic!("лишнее подключение"),
+                |event| {
+                    if event == "event=panel_first_refresh" {
+                        watch.stop();
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap();
+            let last = watch.latest().unwrap();
+            assert_eq!(last.pid, 42);
+            assert_eq!(
+                last.party,
+                if supported {
+                    Party::Solo
+                } else {
+                    Party::Unknown
+                }
+            );
+            let mut sent = outcome.stream.outgoing.as_slice();
+            if supported {
+                let (kind, _, hello) = read_frame(&mut sent).unwrap();
+                assert_eq!(kind, HELLO);
+                assert_eq!(hello[4..], 8u32.to_le_bytes());
+            }
+            assert_eq!(read_frame(&mut sent).unwrap().0, 0x50);
+            assert_eq!(read_frame(&mut sent).unwrap().0, 0x52);
+            if supported {
+                assert_eq!(
+                    read_frame(&mut sent).unwrap(),
+                    (0x59, 1003, 7u32.to_le_bytes().to_vec())
+                );
+            }
+            assert!(sent.is_empty());
+        }
+    }
+
+    #[test]
+    fn panel_reconnects_to_the_same_identity_without_replaying_commands() {
+        use crate::ig_api::{login::Outcome, party};
+        use crate::sessions::Watch;
+        let world = approach_snapshot("Test", 1, 0, 20);
+        for pid in [42, 43] {
+            let hello = || HelloAck {
+                version: "test".into(),
+                capabilities: 0x3ff,
+                session_count: 1,
+            };
+            let watch = Watch::default();
+            watch.paused.store(true, Ordering::Release);
+            watch.step_busy.store(true, Ordering::Release);
+            let outcome = Outcome {
+                stream: FragmentedStream::new(Vec::new()),
+                agent: hello(),
+                session: Session { id: 7, pid: 42 },
+                snapshot: Some(world_snapshot(&world, 7).unwrap()),
+                selection: None,
+            };
+            let mut input = session_list(1001, pid, 3);
+            input.extend(frame(0x53, 1002, &world));
+            let result = party::supervise(
+                outcome,
+                WorldFormat::default(),
+                1,
+                &watch,
+                || Ok((FragmentedStream::new(input), hello())),
+                |event| {
+                    if event == "event=panel_first_refresh" {
+                        watch.stop();
+                    }
+                    Ok(())
+                },
+            );
+            assert!(watch.paused.load(Ordering::Acquire));
+            assert!(!watch.step_busy.load(Ordering::Acquire));
+            if pid == 42 {
+                assert!(sent_commands(result.unwrap().stream).is_empty());
+                assert_eq!(watch.latest().unwrap().pid, pid);
+            } else {
+                assert!(result.is_err());
+                assert!(!watch.has_sample());
+            }
+        }
+    }
+
+    #[test]
+    fn panel_automatic_step_sends_exactly_one_move_then_a_single_selection() {
+        use crate::ig_api::{login::Outcome, party};
+        use crate::sessions::Watch;
+        let root =
+            crate::run_log::create_run_directory(&std::env::temp_dir(), "panel-test").unwrap();
+        let run = root.join("kit/logs/attempt");
+        std::fs::create_dir_all(&run).unwrap();
+        std::fs::write(root.join("20_18.l2j"), [0u8, 0, 0].repeat(65536)).unwrap();
+        crate::geodata::build(
+            &root,
+            &root.join("data/interlude.geodata.db"),
+            "20_18",
+            |_| Ok(()),
+        )
+        .unwrap();
+        let mut input = Vec::new();
+        let world = |revision, target, x| approach_snapshot_at("Test", revision, target, x, 600);
+        let mut initial = world_snapshot(&world(1, 0, 100), 7).unwrap();
+        initial.run_dir = Some((run, false));
+        for (seq, revision, target, x) in [
+            (1001, 1, 0, 100),
+            (1003, 1, 0, 100),
+            (1006, 2, 0, 164),
+            (1008, 2, 0, 164),
+            (1011, 3, 40, 164),
+        ] {
+            input.extend(session_list(seq, 42, 3));
+            input.extend(frame(0x53, seq + 1, &world(revision, target, x)));
+            if seq == 1003 {
+                input.extend(movement_event(6, 20, 2, 164));
+                input.extend(action_ack(1005));
+            }
+            if seq == 1008 {
+                input.extend(action_ack(1010));
+            }
+        }
+        let watch = Watch::default();
+        watch.after_login.store(true, Ordering::Release);
+        let mut outcome = Outcome {
+            stream: FragmentedStream::new(input),
+            agent: HelloAck {
+                version: "v".into(),
+                capabilities: 0x3ff,
+                session_count: 1,
+            },
+            session: Session { id: 7, pid: 42 },
+            snapshot: Some(initial),
+            selection: None,
+        };
+        let mut events = Vec::new();
+        let result = party::monitor(
+            &mut outcome,
+            WorldFormat::default(),
+            1,
+            &watch,
+            &mut super::super::step::Trial::new(1, false),
+            |event| {
+                events.push(event.to_owned());
+                if event.starts_with("event=step_finished") {
+                    watch.stop();
+                }
+                Ok(())
+            },
+        );
+        std::fs::remove_dir_all(root).unwrap();
+        assert!(result.is_ok(), "{result:?} {events:?}");
+        let commands = sent_commands(outcome.stream);
+        assert_eq!(commands.len(), 2, "{events:?}");
+        assert_eq!(&commands[0][..2], &24u16.to_le_bytes());
+        assert_eq!(commands[1], vec![6, 0, 40, 0, 0, 0]);
+        assert!(watch.action.lock().unwrap().contains("подтверждены"));
+    }
+
     fn session_list(seq: u32, pid: u32, phase: u8) -> Vec<u8> {
         let mut reply = 1u16.to_le_bytes().to_vec();
         reply.extend(7u32.to_le_bytes());
@@ -1013,6 +1215,7 @@ mod tests {
         enter(
             stream,
             EntryRequest {
+                panel: None,
                 session: &super::Session { id: 7, pid: 12 },
                 server: 1,
                 name: "Pawn",
@@ -1072,6 +1275,7 @@ mod tests {
                 agent,
                 WorldFormat::default(),
                 Control {
+                    panel: None,
                     cancelled: &AtomicBool::new(false),
                     launched_session: &AtomicU32::new(0),
                 },
@@ -1118,6 +1322,7 @@ mod tests {
                 agent,
                 WorldFormat::default(),
                 Control {
+                    panel: None,
                     cancelled: &AtomicBool::new(false),
                     launched_session: &launched_session,
                 },
@@ -1163,6 +1368,7 @@ mod tests {
                     agent,
                     WorldFormat::default(),
                     Control {
+                        panel: None,
                         cancelled: &AtomicBool::new(cancelled),
                         launched_session: &launched_session,
                     },
@@ -1357,6 +1563,7 @@ mod tests {
             let result = enter(
                 &mut stream,
                 EntryRequest {
+                    panel: None,
                     session: &super::Session { id: 7, pid: 12 },
                     server: 1,
                     name: Acceptance::Existing.character(),
@@ -1435,6 +1642,7 @@ mod tests {
             let (stream, choice) = super::super::characters::enter(
                 FragmentedStream::new(first),
                 super::super::characters::EntryRequest {
+                    panel: None,
                     session: &session,
                     server: 1,
                     name: Acceptance::Create.character(),
@@ -1473,6 +1681,56 @@ mod tests {
     }
 
     #[test]
+    fn panel_creation_handles_empty_roster_and_refuses_existing_name() {
+        use super::super::characters::{enter, EntryRequest};
+        let session = Session { id: 7, pid: 12 };
+        for exists in [true, false] {
+            let mut first = character_phase(100001, 2);
+            let rows = [(0, "Hero", 6)];
+            first.extend(characters(
+                100002,
+                if exists { &rows } else { &[] },
+                &[1, 0, 0],
+            ));
+            // После единственного создания теряем ответ. Единственное продолжение — сверка.
+            let mut second = character_phase(100004, 2);
+            let created = [1, 1, 1, 0, 0, 0, 0, 0];
+            second.extend(characters(100005, &rows, &created));
+            second.extend(character_phase(100006, 2));
+            second.extend(characters(100007, &rows, &created));
+            second.extend(selected_character("Hero", 6));
+            second.extend(action_ack(100008));
+            second.extend(character_phase(100009, 3));
+            let mut first = FragmentedStream::new(first);
+            let mut second = FragmentedStream::new(second);
+            let result = enter(
+                &mut first,
+                EntryRequest {
+                    panel: None,
+                    session: &session,
+                    server: 1,
+                    name: "Hero",
+                    policy: SlotPolicy::CreateNew,
+                },
+                &AtomicBool::new(false),
+                || Ok(&mut second),
+                |_| Ok(()),
+            );
+            if exists {
+                assert!(result.err().unwrap().contains("имя уже"));
+                assert!(sent_commands(first).is_empty());
+            } else {
+                let choice = result.unwrap().1;
+                assert!(choice.created && choice.recovered);
+                let commands = sent_commands(first);
+                assert_eq!(commands.len(), 1);
+                assert_eq!(commands[0][..2], 16u16.to_le_bytes());
+                assert_eq!(sent_commands(second), [vec![17, 0, 0, 0, 0, 0]]);
+            }
+        }
+    }
+
+    #[test]
     fn restored_creation_refusal_is_logged_before_stopping_without_selection() {
         use crate::release_login::Acceptance;
         let mut first = character_phase(100001, 2);
@@ -1488,6 +1746,7 @@ mod tests {
         let error = super::super::characters::enter(
             FragmentedStream::new(first),
             super::super::characters::EntryRequest {
+                panel: None,
                 session: &Session { id: 7, pid: 12 },
                 server: 1,
                 name: Acceptance::Create.character(),
@@ -1545,6 +1804,7 @@ mod tests {
             let error = super::super::characters::enter(
                 FragmentedStream::new(input),
                 super::super::characters::EntryRequest {
+                    panel: None,
                     session: &session,
                     server: 1,
                     name: case.character(),
@@ -1574,6 +1834,7 @@ mod tests {
         input.extend(characters(100002, &[(0, "Pawn", 1)], &[1, 0, 0]));
         let mut stream = FragmentedStream::new(input);
         let request = EntryRequest {
+            panel: None,
             session: &super::Session { id: 7, pid: 12 },
             server: 1,
             name: Acceptance::Create.character(),
@@ -1627,6 +1888,7 @@ mod tests {
             let (stream, choice) = super::super::characters::enter(
                 FragmentedStream::new(first),
                 super::super::characters::EntryRequest {
+                    panel: None,
                     session: &session,
                     server: 1,
                     name: case.character(),
@@ -2622,6 +2884,7 @@ mod tests {
             agent,
             WorldFormat::default(),
             Control {
+                panel: None,
                 cancelled: &AtomicBool::new(false),
                 launched_session: &AtomicU32::new(0),
             },

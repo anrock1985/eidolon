@@ -3,6 +3,72 @@ use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 
+#[cfg(windows)]
+fn settings_path() -> Result<PathBuf, String> {
+    let dir = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .ok_or("ERR-IG-024: нет каталога пользователя Windows.")?;
+    Ok(dir.join("Eidolon").join("client.path"))
+}
+
+#[cfg(windows)]
+pub(crate) fn game() -> Result<PathBuf, String> {
+    match fs::read_to_string(settings_path()?) {
+        Ok(value) if Path::new(&value).is_absolute() => Ok(PathBuf::from(value)),
+        Ok(_) => Err("ERR-IG-001: заново выберите папку игры в настройках.".into()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(PathBuf::from(r"C:\L2CAT")),
+        Err(e) => Err(format!(
+            "ERR-IG-024: не удалось прочитать настройки клиента. {e}"
+        )),
+    }
+}
+
+#[cfg(windows)]
+pub(super) fn configured() -> Result<PathBuf, String> {
+    executable(&game()?)
+}
+
+fn executable(root: &Path) -> Result<PathBuf, String> {
+    let file = root.join("system").join("l2.exe");
+    resolve(
+        file.to_str()
+            .ok_or("ERR-IG-001: недопустимое имя каталога.")?,
+    )
+    .map_err(|e| {
+        format!(
+            "ERR-IG-001: {}. {e} Проверьте папку игры в настройках.",
+            file.display()
+        )
+    })
+}
+
+#[cfg(windows)]
+pub(crate) fn save(input: &str) -> Result<PathBuf, String> {
+    save_to(&settings_path()?, input)
+}
+
+fn save_to(settings: &Path, input: &str) -> Result<PathBuf, String> {
+    let mut root = PathBuf::from(input.trim().trim_matches('"'));
+    if root
+        .file_name()
+        .is_some_and(|s| s.eq_ignore_ascii_case("system"))
+        && root.join("l2.exe").is_file()
+    {
+        root.pop();
+    }
+    executable(&root)?;
+    let temp = settings.with_extension("tmp");
+    fs::write(
+        &temp,
+        root.to_str()
+            .ok_or("ERR-IG-001: недопустимое имя каталога.")?,
+    )
+    .and_then(|_| fs::rename(&temp, settings))
+    .map_err(|e| format!("ERR-IG-024: не удалось сохранить каталог игры. {e}"))?;
+    Ok(root)
+}
+
 pub(super) fn resolve(input: &str) -> Result<PathBuf, String> {
     let input = input.trim();
     let unquoted = input
@@ -50,6 +116,27 @@ mod tests {
     use super::resolve;
     use crate::run_log::create_run_directory;
     use std::fs;
+
+    #[test]
+    fn saving_the_game_accepts_system_and_keeps_the_previous_path_on_error() {
+        let game = create_run_directory(&std::env::temp_dir(), "Игра с пробелами").unwrap();
+        let system = game.join("system");
+        let settings = game.join("client.path");
+        fs::create_dir(&system).unwrap();
+        fs::write(system.join("l2.exe"), []).unwrap();
+        for path in [&game, &system] {
+            assert_eq!(
+                super::save_to(&settings, path.to_str().unwrap()).unwrap(),
+                game
+            );
+        }
+        assert!(super::save_to(&settings, "missing").is_err());
+        assert_eq!(
+            fs::read_to_string(settings).unwrap(),
+            game.to_str().unwrap()
+        );
+        fs::remove_dir_all(game).unwrap();
+    }
 
     #[test]
     fn accepts_quoted_file_and_its_directory() {

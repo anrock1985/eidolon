@@ -168,12 +168,14 @@ class ReleaseDirectoryTest(unittest.TestCase):
             (kit / name).write_text(name, encoding="utf-8")
         archive = self.builds / "eidolon-1.0.10.zip"
         metadata = {"name": "eidolon", "ghostline_version": "0.1.1", "ghostline_sha256": "a" * 64}
-        unexpected = kit / "stage1-create.csv"
-        unexpected.touch()
-        with self.assertRaises(ValueError):
-            build_release.pack_release(kit, archive, metadata)
-        self.assertFalse(archive.exists())
-        unexpected.unlink()
+        for name in ("interlude.geodata.db", "20_18.l2j", "stage1-create.csv"):
+            with self.subTest(unexpected=name):
+                unexpected = kit / name
+                unexpected.touch()
+                with self.assertRaisesRegex(ValueError, "Нарушен состав"):
+                    build_release.pack_release(kit, archive, metadata)
+                self.assertFalse(archive.exists())
+                unexpected.unlink()
         for invalid in ({}, {"ghostline_version": "0.1.1"}, {"ghostline_sha256": "a" * 64}):
             with self.assertRaises(ValueError):
                 build_release.pack_release(kit, archive, invalid)

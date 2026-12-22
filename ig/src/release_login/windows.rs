@@ -1,5 +1,5 @@
 use super::{client_info, client_path, credential_store, series, Acceptance, LoginMode};
-use crate::console::{run_child, show};
+use crate::console::{run_controlled, show, Control};
 use crate::ig_api::{self, ActionPlan, Backend, LoginSettings};
 use crate::run_log::{self, RunLog};
 use std::ffi::{OsStr, OsString};
@@ -13,10 +13,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::Duration;
-use windows_sys::Win32::Foundation::HANDLE;
-use windows_sys::Win32::System::Console::{
-    GetConsoleMode, GetStdHandle, SetConsoleMode, ENABLE_ECHO_INPUT, STD_INPUT_HANDLE,
-};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
     SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
@@ -24,7 +20,6 @@ use windows_sys::Win32::System::JobObjects::{
 };
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
-const LS_CLIENT: &str = r"C:\L2CAT\system\l2.exe";
 const LS_SERVER_ID: u8 = 1;
 const LS_CHARACTER: &str = "Pawn";
 const APPROACH_RADIUS: u32 = 80;
@@ -33,24 +28,12 @@ const APPROACH_RADIUS: u32 = 80;
 const ROUTE_RADIUS: u32 = 30;
 const ROUTE_STEP_PAUSE: Duration = Duration::from_secs(2);
 
-pub(crate) fn configure_account(log: &RunLog) -> Result<(), String> {
-    show(log, "Настройка учётной записи LS [x10]. Данные сохраняются в хранилище Windows для следующих запусков.\n")?;
-    let user = read_input(log, "account", "Логин (пустой ввод — отмена): ", false)?;
-    if user.trim().is_empty() {
-        return show(log, "Настройка отменена. Сохранённая запись не изменена.\n");
-    }
-    let password = read_input(log, "password", "Пароль (пустой ввод — отмена): ", true)?;
-    if password.is_empty() {
-        return show(log, "Настройка отменена. Сохранённая запись не изменена.\n");
-    }
-    credential_store::save(user.trim(), &password)?;
-    show(
-        log,
-        "Учётная запись сохранена. Выберите пункт 3 для входа в игру.\n",
-    )
-}
-
-pub(crate) fn start(release: &Path, log: &RunLog, mode: LoginMode) -> Result<(), String> {
+pub(crate) fn start(
+    release: &Path,
+    log: &RunLog,
+    mode: LoginMode,
+    control: &Control,
+) -> Result<(), String> {
     let legacy_doors = matches!(mode, LoginMode::CityTourLegacy);
     let (run_prefix, mode) = match mode {
         LoginMode::Acceptance(case) => ("stage1-login", case.code()),
@@ -81,7 +64,10 @@ pub(crate) fn start(release: &Path, log: &RunLog, mode: LoginMode) -> Result<(),
         command
             .current_dir(release)
             .args(["release-login", id, mode]);
-        run_child(&mut command, log)
+        let _ = control
+            .output
+            .try_send(format!("Журналы прогона: {}\n", directory.display()));
+        run_controlled(&mut command, log, Some(control))
     });
     match &result {
         Ok(()) => startup.finish("result=success")?,
@@ -190,25 +176,19 @@ fn login(
     let chosen_name;
     let character = match actions {
         Some(ActionPlan::Acceptance(Acceptance::Create)) => {
-            chosen_name = loop {
-                let name = read_input(
-                    log,
-                    "character",
-                    "302 · Имя нового персонажа (до 16 букв, цифр или _, Enter без имени — отмена)\n> ",
-                    false,
-                )?;
-                let name = name.trim();
-                if name.is_empty() {
-                    return Ok(Completion::Stopped);
-                }
-                if Acceptance::Create.accepts(name) {
-                    break name.to_owned();
-                }
-                show(
-                    log,
-                    "ERR-IG-001: проверьте длину и символы имени. Имя Pawn зарезервировано.\n",
-                )?;
-            };
+            let mut input = String::new();
+            io::stdin()
+                .read_line(&mut input)
+                .map_err(|e| format!("ERR-IG-001: имя персонажа: {e}"))?;
+            let name = input.trim();
+            if name.is_empty() {
+                return Ok(Completion::Stopped);
+            }
+            if !Acceptance::Create.accepts(name) {
+                return Err("ERR-IG-001: недопустимое имя для создания.".into());
+            }
+            log.record("event=input_submitted field=character")?;
+            chosen_name = name.to_owned();
             chosen_name.as_str()
         }
         Some(ActionPlan::Acceptance(Acceptance::Recover | Acceptance::Repeat)) => {
@@ -228,9 +208,7 @@ fn login(
             agent_path.display()
         ));
     }
-    let client = client_path::resolve(LS_CLIENT).map_err(|error| {
-        format!("Клиент LS [x10] должен находиться по пути {LS_CLIENT}: {error}")
-    })?;
+    let client = client_path::configured()?;
     let game_path = client
         .to_str()
         .ok_or("Путь к l2.exe не представим в UTF-8")?;
@@ -284,10 +262,7 @@ fn login(
     }
 
     if !series_attempt {
-        show(
-            log,
-            "Нажмите Enter в этой консоли, чтобы остановить прогон даже до подтверждения входа.\n",
-        )?;
+        show(log, "Кнопка «Стоп» доступна и до подтверждения входа.\n")?;
     }
     let launched_session = Arc::clone(&agent.session);
     monitor_login(
@@ -305,12 +280,122 @@ fn login(
                     .as_ref()
                     .map(|account| (account.user.as_str(), account.password.as_str())),
                 actions,
+                panel: None,
                 pipe: &pipe,
                 launched_session,
             };
             ig_api::login_from_release(directory, settings, cancelled)
         },
     )
+}
+
+pub(crate) fn run_profile(
+    release: &Path,
+    directory: &Path,
+    profile: &crate::profiles::Profile,
+    watch: Arc<crate::sessions::Watch>,
+) -> Result<(), String> {
+    ig_api::logged_login(directory, &watch.cancel, |log| {
+        log.record(format_args!(
+            "event=panel_launch profile_id={} profile_version={} world={}",
+            profile.id, profile.version, profile.world
+        ))?;
+        let create = watch.create.load(Ordering::Acquire);
+        let auto_step = watch.after_login.load(Ordering::Acquire);
+        log.record(format_args!(
+            "event=panel_preflight create={create} auto_step={auto_step} agent_started=false \
+             protocol_source=profile server_protocol=unknown"
+        ))?;
+        let client = client_path::configured()?;
+        let info = client_info::ClientInfo::capture(&client)?;
+        info.write(directory)?;
+        log.record(format_args!("event=client_checked {}", info.event()))?;
+        let account = credential_store::reserve_ls(&profile.key).map_err(|error| {
+            if profile.key == crate::profiles::LEGACY {
+                format!("ERR-IG-024: {error}")
+            } else {
+                "ERR-IG-024: запись профиля недоступна или аккаунт занят. \
+                 Проверьте активные сессии и «Изменить» → «Сменить пароль»."
+                    .to_owned()
+            }
+        })?;
+        let game_path = client
+            .to_str()
+            .ok_or("ERR-IG-001: неверный путь клиента.")?;
+        let id = directory
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or("ERR-IG-024: нет ID попытки.")?;
+        let pipe = format!(r"\\.\pipe\eidolon-{id}");
+        if watch.cancel.load(Ordering::Acquire) {
+            return Ok("cancelled_before_start".into());
+        }
+
+        // В отличие от дочернего процесса сценария панель живёт дольше одной попытки.
+        static LIFETIME: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
+        LIFETIME
+            .get_or_init(|| {
+                bind_session_lifetime().map_err(|e| format!("ERR-IG-023: контроль завершения: {e}"))
+            })
+            .clone()?;
+        let mut agent = Agent::start(
+            &release.join(super::AGENT_EXECUTABLE),
+            release,
+            directory,
+            &pipe,
+        )
+        .map_err(|e| format!("ERR-IG-023: запуск сервиса IG: {e}"))?;
+        log.record(format_args!(
+            "event=agent_started pid={} game_dump=true",
+            agent.child.id()
+        ))?;
+        let settings = LoginSettings {
+            game_path,
+            backend: Backend::EnginePacket,
+            server_id: LS_SERVER_ID,
+            character: &profile.character,
+            credentials: Some((&account.user, &account.password)),
+            actions: None,
+            panel: Some(watch.clone()),
+            pipe: &pipe,
+            launched_session: agent.session.clone(),
+        };
+        let result = ig_api::login_configured(directory, settings, log, &watch.cancel);
+        if result.is_err() && !watch.cancel.load(Ordering::Acquire) {
+            watch.disconnected.store(true, Ordering::Release);
+        }
+        let session = agent.session.load(Ordering::Acquire);
+        let close = if session == 0 {
+            Err("ERR-IG-025: нет подтверждённого ID клиента.".to_owned())
+        } else {
+            ig_api::close_release_session(&pipe, session, log.clone()).and_then(|code| {
+                if code == 0 {
+                    Ok(())
+                } else {
+                    Err(format!("ERR-IG-022: закрытие клиента, код {code}."))
+                }
+            })
+        };
+        let stopped = agent
+            .stop()
+            .map_err(|e| format!("ERR-IG-023: не удалось остановить сервис: {e}"));
+        let cleanup = close.and(stopped);
+        watch.uncertain.store(cleanup.is_err(), Ordering::Release);
+        log.record(format_args!(
+            "event=panel_cleanup session={session} result={cleanup:?}"
+        ))?;
+        if let Err(error) = cleanup {
+            let reason = result.err().unwrap_or_default();
+            return Err(format!(
+                "{reason} {error} Проверьте клиент перед повторным открытием панели."
+            ));
+        }
+        if watch.cancel.load(Ordering::Acquire) {
+            return Ok("operator_stop".into());
+        }
+        result
+    })
+    .map(|_| ())
 }
 
 enum LiveEvent {
@@ -371,20 +456,20 @@ fn monitor_login(
                         if let Some(directory) = series_directory {
                             series::signal(directory, if partial { "partial" } else { "success" })?;
                         } else if partial {
-                            show(log, "Обход Gludin завершён с пропусками. Нажмите Enter, чтобы завершить прогон.\n")?;
+                            show(log, "Обход Gludin завершён с пропусками. Нажмите «Стоп», чтобы завершить прогон.\n")?;
                         } else if summary.contains("scenario=302 ")
                             && summary.contains("created=false")
                         {
-                            show(log, "Персонаж уже был в списке. Повторный вход выполнен, новое создание не засчитано. Нажмите Enter для выхода.\n")?;
+                            show(log, "Персонаж уже был в списке. Повторный вход выполнен, новое создание не засчитано. Нажмите «Стоп» для выхода.\n")?;
                         } else if capture {
                             show(
                                 log,
-                                "Запись идёт. Играйте вручную; нажмите Enter, чтобы остановить запись и завершить прогон.\n",
+                                "Запись идёт. Играйте вручную; нажмите «Стоп», чтобы остановить запись и завершить прогон.\n",
                             )?;
                         } else {
                             show(
                                 log,
-                                "Проверка прошла. Нажмите Enter, чтобы завершить прогон.\n",
+                                "Проверка прошла. Нажмите «Стоп», чтобы завершить прогон.\n",
                             )?;
                         }
                     }
@@ -396,7 +481,7 @@ fn monitor_login(
                         log.record("event=route_capture_until_enter")?;
                         show(
                             log,
-                            &format!("FAIL: {error}\nДвижение больше не запрашивается. Запись агента продолжается до Enter.\n"),
+                            &format!("FAIL: {error}\nДвижение больше не запрашивается. Запись агента продолжается до нажатия «Стоп».\n"),
                         )?;
                     }
                     Err(error) => {
@@ -404,7 +489,7 @@ fn monitor_login(
                         agent_stopped = true;
                         show(
                             log,
-                            &format!("FAIL: {error}\nНажмите Enter для возврата в меню.\n"),
+                            &format!("FAIL: {error}\nНажмите «Стоп» для завершения проверки.\n"),
                         )?;
                         stopped?;
                     }
@@ -503,55 +588,6 @@ fn bind_session_lifetime() -> io::Result<()> {
     // При выходе Windows закрывает дескриптор и завершает дочерние процессы, даже без Rust Drop.
     std::mem::forget(job);
     Ok(())
-}
-
-fn read_input(log: &RunLog, name: &str, prompt: &str, secret: bool) -> Result<String, String> {
-    show(log, prompt)?;
-    let echo = if secret {
-        Some(
-            HiddenInput::start()
-                .map_err(|error| format!("Не удалось скрыть ввод пароля: {error}"))?,
-        )
-    } else {
-        None
-    };
-    let mut value = String::new();
-    let read = io::stdin().read_line(&mut value);
-    drop(echo);
-    if secret {
-        println!();
-    }
-    if read.map_err(|error| error.to_string())? == 0 {
-        return Err("Поток ввода был закрыт".into());
-    }
-    log.record(format_args!("event=input_submitted field={name}"))?;
-    value.truncate(value.trim_end_matches(['\r', '\n']).len());
-    Ok(value)
-}
-
-struct HiddenInput {
-    handle: HANDLE,
-    mode: u32,
-}
-
-impl HiddenInput {
-    fn start() -> io::Result<Self> {
-        // Дескриптор принадлежит консоли. Восстанавливаем режим в Drop, включая ошибки чтения.
-        let handle = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
-        let mut mode = 0;
-        if unsafe { GetConsoleMode(handle, &mut mode) } == 0
-            || unsafe { SetConsoleMode(handle, mode & !ENABLE_ECHO_INPUT) } == 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(Self { handle, mode })
-    }
-}
-
-impl Drop for HiddenInput {
-    fn drop(&mut self) {
-        unsafe { SetConsoleMode(self.handle, self.mode) };
-    }
 }
 
 struct Agent {

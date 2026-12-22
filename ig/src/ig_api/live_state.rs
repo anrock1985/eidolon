@@ -2,10 +2,11 @@ use super::protocol::{
     error_status, read_frame, take, take_string, write_frame, Session, ERROR, INVALID_FRAME,
     SESSION_EVENT,
 };
+use crate::sessions::Vitals;
 use std::io::{Read, Write};
 
 const AGENT_CAP_SUMMON_KIND: u32 = 0x1000;
-const CLIENT_FLAG_SUMMON_KIND: u32 = 0x0004;
+pub(super) const CLIENT_FLAG_SUMMON_KIND: u32 = 0x0004;
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct WorldFormat {
@@ -127,7 +128,9 @@ pub(super) fn request_with_events(
             return Ok(payload);
         }
         match (reply, reply_seq) {
-            (SESSION_EVENT, 0) | (super::protocol::DOOR_EVENT, _) => observe(reply, &payload)?,
+            (SESSION_EVENT, 0) | (super::protocol::DOOR_EVENT, _) | (super::party::EVENT, _) => {
+                observe(reply, &payload)?
+            }
             (ERROR, _) if reply_seq == 0 || reply_seq == seq => {
                 let status = error_status(&payload)?;
                 return Err(format!(
@@ -205,10 +208,18 @@ pub(super) fn world_snapshot(payload: &[u8], session_id: u32) -> Result<WorldSna
 }
 
 pub(super) fn decode_world(
-    mut payload: &[u8],
+    payload: &[u8],
     session_id: u32,
     format: WorldFormat,
 ) -> Result<WorldSnapshot, String> {
+    decode_scene(payload, session_id, format).map(|(snapshot, ..)| snapshot)
+}
+
+pub(super) fn decode_scene(
+    mut payload: &[u8],
+    session_id: u32,
+    format: WorldFormat,
+) -> Result<(WorldSnapshot, u16, Vitals), String> {
     if u32::from_le_bytes(take(&mut payload)?) != session_id {
         return Err(INVALID_FRAME.into());
     }
@@ -219,7 +230,8 @@ pub(super) fn decode_world(
     if phase != 3 || take::<1>(&mut payload)? != [1] {
         return Err("ERR-IG-022: снимок не подтверждает собственного персонажа в мире".into());
     }
-    let (own, own_name, _) = read_actor(&mut payload, format.summon_kind)?;
+    let mut vitals = Vitals::default();
+    let (own, own_name, _) = read_actor_data(&mut payload, format.summon_kind, &mut vitals)?;
     if own.id == 0 || own.kind != 1 {
         return Err(INVALID_FRAME.into());
     }
@@ -244,22 +256,34 @@ pub(super) fn decode_world(
         .then(|| take(&mut payload).map(u32::from_le_bytes))
         .transpose()?;
     end(payload)?;
-    Ok(WorldSnapshot {
-        run_dir: None,
-        doors_revision,
-        generation,
-        revision,
-        own,
-        own_name: own_name.to_owned(),
-        target_id,
-        actors,
-        excluded,
-    })
+    Ok((
+        WorldSnapshot {
+            run_dir: None,
+            doors_revision,
+            generation,
+            revision,
+            own,
+            own_name: own_name.to_owned(),
+            target_id,
+            actors,
+            excluded,
+        },
+        item_count,
+        vitals,
+    ))
 }
 
 pub(super) fn read_actor<'a>(
     payload: &mut &'a [u8],
     extended: bool,
+) -> Result<(ActorSummary, &'a str, u8), String> {
+    read_actor_data(payload, extended, &mut Vitals::default())
+}
+
+fn read_actor_data<'a>(
+    payload: &mut &'a [u8],
+    extended: bool,
+    vitals: &mut Vitals,
 ) -> Result<(ActorSummary, &'a str, u8), String> {
     let id = u32::from_le_bytes(take(payload)?);
     let [kind] = take(payload)?;
@@ -270,7 +294,16 @@ pub(super) fn read_actor<'a>(
     for coordinate in &mut position {
         *coordinate = i32::from_le_bytes(take(payload)?);
     }
-    take::<25>(payload)?; // Направление, HP/MP, PvP и карма.
+    take::<4>(payload)?; // Направление.
+    vitals.hp = [
+        u32::from_le_bytes(take(payload)?),
+        u32::from_le_bytes(take(payload)?),
+    ];
+    vitals.mp = [
+        u32::from_le_bytes(take(payload)?),
+        u32::from_le_bytes(take(payload)?),
+    ];
+    take::<5>(payload)?; // PvP и карма.
     let dead = take::<1>(payload)? != [0];
     take::<1>(payload)?; // Режим бега.
     let attackable = take::<1>(payload)? != [0];
@@ -364,6 +397,27 @@ mod tests {
     use super::{character_state, negotiate_world};
     use crate::ig_api::protocol::write_frame;
     use std::io::Cursor;
+
+    #[test]
+    fn scene_preserves_own_health_and_mana_without_party_data() {
+        let mut bytes = 7u32.to_le_bytes().to_vec();
+        bytes.extend([0; 8]);
+        bytes.push(3);
+        bytes.extend([0; 8]);
+        bytes.push(1);
+        bytes.extend(13u32.to_le_bytes());
+        bytes.push(1);
+        bytes.extend([0; 6 + 12 + 4]); // Пустые имя и титул, уровень, позиция, направление.
+        for value in [321u32, 500, 70, 235] {
+            bytes.extend(value.to_le_bytes());
+        }
+        bytes.extend([0; 8]); // PvP, карма и признаки персонажа.
+        bytes.extend([0; 8]); // Нет цели, других объектов и предметов.
+        let (_, _, vitals) = super::decode_scene(&bytes, 7, Default::default()).unwrap();
+        assert_eq!(vitals.hp, [321, 500]);
+        assert_eq!(vitals.mp, [70, 235]);
+        assert_eq!(vitals.cp, [0, 0]);
+    }
 
     #[test]
     fn summon_negotiation_preserves_doors_and_requires_confirmation() {

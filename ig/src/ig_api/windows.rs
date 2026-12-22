@@ -21,14 +21,20 @@ use windows_sys::Win32::{
 };
 
 pub(super) fn login(
-    pipe: &str,
+    settings: super::LoginSettings<'_>,
     directory: std::path::PathBuf,
-    actions: Option<ActionPlan>,
     request: Login,
     log: Arc<RunLog>,
     cancelled: &Arc<std::sync::atomic::AtomicBool>,
-    launched_session: Arc<std::sync::atomic::AtomicU32>,
 ) -> Result<String, String> {
+    let super::LoginSettings {
+        pipe,
+        actions,
+        launched_session,
+        panel,
+        ..
+    } = settings;
+    let observer = panel.clone();
     let server = request.server();
     let actions = server.and(actions);
     let mapped = matches!(
@@ -92,6 +98,9 @@ pub(super) fn login(
     let recovery_stop =
         Arc::new(Stop::new().map_err(|e| format!("ERR-IG-023: восстановление IG: {e}"))?);
     let _recovery_guard = CancelOnDrop(Arc::clone(&recovery_stop));
+    let monitor_stop =
+        Arc::new(Stop::new().map_err(|e| format!("ERR-IG-023: наблюдение IG: {e}"))?);
+    let _monitor_guard = CancelOnDrop(Arc::clone(&monitor_stop));
     let (result_sender, result_receiver) = mpsc::channel();
     if cancelled.load(std::sync::atomic::Ordering::Acquire) {
         return Err("ERR-IG-025: запуск отменён оператором".into());
@@ -105,6 +114,7 @@ pub(super) fn login(
                     agent,
                     format,
                     Control {
+                        panel: observer.as_deref(),
                         cancelled: &worker_cancelled,
                         launched_session: &launched_session,
                     },
@@ -134,10 +144,20 @@ pub(super) fn login(
                         }
                         snapshot.run_dir = Some((directory, doors));
                     } else if server.is_none() {
-                        println!("Клиент запущен без автовхода. Подтверждена стадия Login. Не входите в игру. Повторная проверка через 121 секунду. Enter остановит проверку досрочно.");
+                        println!("Клиент запущен без автовхода. Подтверждена стадия Login. Не входите в игру. Повторная проверка через 121 секунду. Кнопка «Стоп» завершит проверку досрочно.");
                         outcome.recheck_login_phase(Instant::now(), &worker_cancelled, |event| {
                             worker_log.record(event)
                         })?;
+                    }
+                    if let Some(watch) = observer {
+                        return super::party::supervise(
+                            outcome,
+                            format,
+                            server.ok_or(protocol::INVALID_FRAME)?,
+                            &watch,
+                            || connect_and_handshake(&recovery_pipe,0,&worker_log,monitor_stop,Instant::now()+Duration::from_secs(12)),
+                            |event| worker_log.record(event),
+                        );
                     }
                     Ok(outcome)
                 });
@@ -145,6 +165,7 @@ pub(super) fn login(
         })
         .map_err(|error| format!("ERR-IG-023: не удалось начать вход: {error}"))?;
 
+    let mut stop_requested = None;
     let login_deadline = Instant::now() + Duration::from_secs(360);
     let Outcome {
         mut stream,
@@ -153,15 +174,36 @@ pub(super) fn login(
         snapshot,
         selection,
     } = loop {
+        if panel.is_some() && cancelled.load(std::sync::atomic::Ordering::Acquire) {
+            // До LaunchAck у нас ещё нет адреса для CloseClient.
+            let started = stop_requested.get_or_insert_with(Instant::now);
+            if started.elapsed() >= Duration::from_secs(20) {
+                return Err(
+                    "ERR-IG-025: отмена до подтверждения запуска, проверьте клиент.".into(),
+                );
+            }
+        }
         if cancelled.load(std::sync::atomic::Ordering::Acquire)
-            && (acceptance.is_some() || server.is_none())
+            && (panel.is_some() || acceptance.is_some() || server.is_none())
             && session_for_stop.load(std::sync::atomic::Ordering::Acquire) != 0
         {
-            return Err("ERR-IG-025: отмена проверки этапа 1".into());
+            return Err("ERR-IG-025: вход или наблюдение остановлены оператором".into());
         }
         match result_receiver.recv_timeout(Duration::from_millis(100)) {
             Ok(result) => break result?,
-            Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() < login_deadline => continue,
+            Err(mpsc::RecvTimeoutError::Timeout)
+                if panel
+                    .as_ref()
+                    .is_some_and(|watch| watch.timed_out(Instant::now())) =>
+            {
+                return Err("ERR-IG-025: нет подтверждения состояния клиента 15 секунд.".into());
+            }
+            Err(mpsc::RecvTimeoutError::Timeout)
+                if Instant::now() < login_deadline
+                    || panel.as_ref().is_some_and(|watch| watch.has_sample()) =>
+            {
+                continue
+            }
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 return Err("ERR-IG-025: истёк срок входа; исход запуска неизвестен".into())
             }
@@ -225,7 +267,7 @@ pub(super) fn login(
                 "route=confirmed chat=confirmed position_source=client",
             ),
             ActionPlan::CityTour => (
-                "Eidolon обследует районы города и посещает доступных NPC и игроков. Для остановки нажмите Enter.",
+                "Eidolon обследует районы города и посещает доступных NPC и игроков. Для остановки нажмите «Стоп».",
                 live_actions::city::TOUR_TIMEOUT + live_actions::NAVIGATION_TIMEOUT,
                 "city_tour=completed",
             ),

@@ -141,6 +141,61 @@ fn client_to_shared_database() {
     wall.extend([3, 0, 0, 1, 0, 2, 0]);
     let model = root.join("StaticMeshes/Building.usx");
     package(&["None", "StaticMesh", "wall"], wall, &model, 121);
+    let release = root.join("v1");
+    prepare_client(&release, &root, false, |_, _| Ok(false), |_| Ok(())).unwrap();
+    let cache = directory(&release).unwrap().join(NAME);
+    let db = open(&cache).unwrap();
+    assert_eq!(validate(&db).unwrap(), 1);
+    assert!(super::cache::check_game(&db, &root.join("Maps")).is_err());
+    drop(db);
+    let mut messages = Vec::new();
+    prepare_client(
+        &root.join("v2"),
+        &root,
+        false,
+        |_, _| Ok(false),
+        |line| {
+            messages.push(line.to_owned());
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert!(messages.last().unwrap().contains("актуальна"));
+    assert!(!messages.iter().any(|line| line.contains("geodata_workers")));
+    let original_cache = fs::read(&cache).unwrap();
+    let texture = root.join("Textures/other.utx");
+    fs::write(&texture, [0]).unwrap();
+    let mut rebuilt = false;
+    prepare_client(
+        &release,
+        &root,
+        false,
+        |_, _| Ok(false),
+        |line| {
+            rebuilt |= line.contains("geodata_workers");
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert!(rebuilt);
+    assert_ne!(fs::read(&cache).unwrap(), original_cache);
+    let last_good = fs::read(&cache).unwrap();
+    assert!(prepare_client(
+        &release,
+        &root,
+        true,
+        |_, _| Ok(false),
+        |line| {
+            if line.contains("geodata_workers") {
+                fs::write(&texture, [0, 1]).unwrap();
+            }
+            Ok(())
+        }
+    )
+    .is_err());
+    assert_eq!(fs::read(&cache).unwrap(), last_good);
+    assert_eq!(directory(&release).unwrap().join(NAME), cache);
+
     let target = root.join("shared").join(NAME);
     let started = Instant::now();
     build(&root, &target, "", |msg| {
@@ -169,6 +224,30 @@ fn client_to_shared_database() {
     // У второй карты нет пакета высот. Отказ от публикации сохраняет
     // прежний файл, подтверждение при retry сохраняет сведения о пропуске.
     fs::copy(root.join("Maps/20_18.unr"), root.join("Maps/20_19.unr")).unwrap();
+    prepare_client(
+        &release,
+        &root,
+        false,
+        |ready, missing| {
+            assert_eq!((ready, missing), (1, "20_19"));
+            Ok(true)
+        },
+        |_| Ok(()),
+    )
+    .unwrap();
+    let mut warned = false;
+    prepare_client(
+        &release,
+        &root,
+        false,
+        |_, _| panic!("Лишнее подтверждение"),
+        |line| {
+            warned |= line.contains("20_19");
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert!(warned);
     let original = fs::read(&target).unwrap();
     assert!(build_with_confirmation(
         &root,

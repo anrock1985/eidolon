@@ -1,2 +1,121 @@
 1 ICON "../docs/branding/eidolon.ico"
 1 24 "eidolon.manifest"
+
+#pragma code_page(65001)
+#include <windows.h>
+1100 MENU
+BEGIN
+    POPUP "&Бот"
+    BEGIN
+        MENUITEM "Создать и войти…", 127
+        MENUITEM "Шаг при входе", 162
+        MENUITEM SEPARATOR
+        MENUITEM "В&ыход", IDCANCEL
+    END
+END
+
+101 DIALOGEX 0, 0, 330, 182
+STYLE DS_SETFONT | DS_CENTER | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_THICKFRAME | WS_MAXIMIZEBOX
+CAPTION "Eidolon"
+MENU 1100
+FONT 9, "Segoe UI"
+BEGIN
+    CONTROL "Добавить", 120, "Button", BS_OWNERDRAW | WS_TABSTOP, 4, 3, 18, 17
+    COMBOBOX 111, 25, 4, 79, 65, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LISTBOX 113, 4, 23, 100, 155, LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP
+    CONTROL "", 194, "Static", SS_ETCHEDVERT, 105, 3, 1, 175
+    CONTROL "Войти", 123, "Button", BS_OWNERDRAW | WS_TABSTOP, 107, 3, 18, 17
+    CONTROL "Пауза", 129, "Button", BS_OWNERDRAW | WS_TABSTOP, 127, 3, 18, 17
+    CONTROL "Стоп", 124, "Button", BS_OWNERDRAW | WS_TABSTOP, 147, 3, 18, 17
+    CONTROL "Сценарии", 126, "Button", BS_OWNERDRAW | WS_TABSTOP, 286, 3, 18, 17
+    CONTROL "Настройки", 170, "Button", BS_OWNERDRAW | WS_TABSTOP, 307, 3, 18, 17
+    AUTORADIOBUTTON "Сводка", 190, 107, 23, 45, 14, BS_PUSHLIKE | WS_GROUP | WS_TABSTOP
+    AUTORADIOBUTTON "Диагностика", 192, 152, 23, 65, 14, BS_PUSHLIKE
+    CONTROL "Открыть папку журналов", 125, "Button", BS_OWNERDRAW | WS_TABSTOP, 307, 21, 18, 17
+    EDITTEXT 114, 107, 40, 218, 138, ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL | WS_GROUP
+END
+
+102 DIALOGEX 0, 0, 242, 120
+STYLE DS_SETFONT | DS_CENTER | WS_CAPTION | WS_SYSMENU
+CAPTION "Профиль   /   LS [x10]"
+FONT 9, "Segoe UI"
+BEGIN
+    LTEXT "Логин", -1, 6, 8, 52, 11
+    COMBOBOX 130, 61, 5, 175, 88, CBS_DROPDOWN | CBS_AUTOHSCROLL | WS_VSCROLL | WS_TABSTOP
+    LTEXT "Пароль", -1, 6, 26, 52, 11
+    EDITTEXT 133, 61, 23, 175, 14, ES_PASSWORD | ES_AUTOHSCROLL
+    LTEXT "Персонаж", -1, 6, 43, 52, 11
+    EDITTEXT 134, 61, 40, 175, 14, ES_AUTOHSCROLL
+    LTEXT "Выберите логин или введите новый.", 137, 6, 58, 230, 21
+    AUTOCHECKBOX "Сменить пароль", 135, 6, 81, 109, 13
+    PUSHBUTTON "Забыть логин…", 136, 153, 80, 83, 15
+    DEFPUSHBUTTON "Сохранить", IDOK, 110, 99, 61, 16
+    PUSHBUTTON "Отмена", IDCANCEL, 175, 99, 61, 16
+END
+
+103 DIALOGEX 0, 0, 266, 182
+STYLE DS_SETFONT | DS_CENTER | WS_CAPTION | WS_SYSMENU
+CAPTION "Eidolon   /   Сценарии LS [x10]"
+FONT 9, "Segoe UI"
+BEGIN
+    LISTBOX 140, 5, 5, 256, 85, LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_TABSTOP
+    LTEXT "", 141, 5, 93, 256, 27
+    LTEXT "Имя", 142, 5, 124, 22, 11
+    EDITTEXT 143, 29, 121, 106, 14, ES_AUTOHSCROLL
+    PUSHBUTTON "Пуск", 144, 140, 120, 59, 15
+    PUSHBUTTON "Стоп", 145, 202, 120, 59, 15
+    EDITTEXT 146, 5, 139, 194, 38, ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL
+    PUSHBUTTON "Логи", 147, 202, 139, 59, 15
+    PUSHBUTTON "Закрыть", IDCANCEL, 202, 162, 59, 15
+END
+
+104 DIALOGEX 0, 0, 250, 90
+STYLE DS_SETFONT | DS_CENTER | WS_CAPTION | WS_SYSMENU
+CAPTION "Eidolon   /   Учётная запись LS"
+FONT 9, "Segoe UI"
+BEGIN
+    LTEXT "Общая запись для сценариев и связанных профилей.", -1, 6, 6, 238, 15
+    LTEXT "Логин", -1, 6, 27, 44, 11
+    EDITTEXT 150, 52, 24, 192, 14, ES_AUTOHSCROLL
+    LTEXT "Пароль", -1, 6, 45, 44, 11
+    EDITTEXT 151, 52, 42, 192, 14, ES_AUTOHSCROLL | ES_PASSWORD
+    DEFPUSHBUTTON "Сохранить", IDOK, 118, 68, 61, 16
+    PUSHBUTTON "Отмена", IDCANCEL, 183, 68, 61, 16
+END
+
+106 DIALOGEX 0, 0, 348, 164
+STYLE DS_SETFONT | DS_CENTER | WS_CAPTION | WS_SYSMENU
+CAPTION "Eidolon   /   Настройки"
+FONT 9, "Segoe UI"
+BEGIN
+    LTEXT "Папка игры", -1, 6, 9, 49, 11
+    EDITTEXT 171, 57, 6, 230, 14, ES_AUTOHSCROLL
+    PUSHBUTTON "Обзор…", 172, 291, 5, 51, 15
+    LTEXT "Выберите папку с system, Maps, Textures и StaticMeshes.", -1, 6, 24, 336, 11
+    DEFPUSHBUTTON "Сохранить", 173, 6, 39, 58, 15
+    PUSHBUTTON "Геодата", 144, 68, 39, 58, 15
+    AUTOCHECKBOX "Пересоздать базу", 174, 132, 40, 104, 13
+    LTEXT "Подготовка сохраняет путь и обновляет SQLite при необходимости.", -1, 6, 58, 336, 12
+    EDITTEXT 146, 6, 72, 336, 66, ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL
+    PUSHBUTTON "Логи", 147, 6, 143, 64, 15
+    LTEXT "Пауза / стоп", 193, 81, 146, 55, 11
+    COMBOBOX 161, 137, 143, 133, 75, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    PUSHBUTTON "Закрыть", IDCANCEL, 278, 143, 64, 15
+END
+
+105 DIALOGEX 0, 0, 324, 127
+STYLE DS_SETFONT | DS_CENTER | WS_CAPTION | WS_SYSMENU
+CAPTION "Eidolon   /   Подготовка карты"
+FONT 9, "Segoe UI"
+BEGIN
+    LTEXT "Папка базы", -1, 6, 8, 59, 11
+    EDITTEXT 160, 68, 5, 250, 14, ES_AUTOHSCROLL
+    AUTOCHECKBOX "Пересоздать существующую базу", 161, 68, 21, 250, 12
+    LTEXT "Источник", -1, 6, 39, 59, 11
+    EDITTEXT 162, 68, 36, 250, 14, ES_AUTOHSCROLL
+    LTEXT "Регионы", -1, 6, 56, 59, 11
+    EDITTEXT 163, 68, 53, 250, 14, ES_AUTOHSCROLL
+    LTEXT "Для готовой базы оставьте источник пустым. Для сборки укажите папку клиента или L2J. Регионы через пробел, пустое поле — все, retry — повторить пропущенные.", -1, 6, 71, 312, 31
+    DEFPUSHBUTTON "Продолжить", IDOK, 186, 106, 66, 15
+    PUSHBUTTON "Отмена", IDCANCEL, 256, 106, 62, 15
+END

@@ -1,3 +1,8 @@
+#![cfg_attr(
+    all(windows, not(feature = "standalone")),
+    windows_subsystem = "windows"
+)]
+
 mod console;
 #[cfg(not(feature = "standalone"))]
 #[cfg_attr(not(any(test, windows)), allow(dead_code))]
@@ -11,10 +16,16 @@ mod integrity;
 mod launch;
 #[cfg(all(any(test, windows), not(feature = "standalone")))]
 mod navigation;
+#[cfg(all(any(test, windows), not(feature = "standalone")))]
+mod panel;
+#[cfg(all(any(test, windows), not(feature = "standalone")))]
+mod profiles;
 #[cfg(not(feature = "standalone"))]
 mod release_login;
 mod release_menu;
 mod run_log;
+#[cfg(all(any(test, windows), not(feature = "standalone")))]
+mod sessions;
 mod stage1;
 mod world;
 
@@ -25,6 +36,8 @@ use std::time::Instant;
 
 // Cargo объединяет зависимости двух вариантов одного бинарного файла.
 // В автономном меню модули клиента и подготовки карт отключены.
+#[cfg(all(windows, feature = "standalone"))]
+use windows_sys as _;
 #[cfg(feature = "standalone")]
 use {crc32fast as _, rusqlite as _, zstd as _};
 
@@ -33,13 +46,15 @@ fn main() {
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();
     if arguments.is_empty() {
         if let Err(error) = release_menu::start(entry) {
+            #[cfg(all(windows, not(feature = "standalone")))]
+            panel::startup_error(&error);
+            #[cfg(any(not(windows), feature = "standalone"))]
             eprintln!("{error}");
-            eprintln!("Нажмите Enter для закрытия окна.");
-            let _ = io::stdin().read_line(&mut String::new());
             std::process::exit(1);
         }
         return;
     }
+    #[cfg(any(not(windows), feature = "standalone"))]
     if let [command, directory] = arguments.as_slice() {
         if command == "release-menu" {
             if let Err(error) = release_menu::run(Path::new(directory)) {
