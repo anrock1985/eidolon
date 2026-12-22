@@ -4,6 +4,14 @@
 
 Определения находятся рядом с проверяемым кодом или исходниками схем. При изменении кода сверяйте именно таблицу его каталога. Уточняйте гарантию вместе с изменением поведения. В общем справочнике исправляйте исходные страницы.
 
+## Учёт выпусков
+
+| ID | Инвариант |
+|---|---|
+| `INV-REL-01` | `release.py` определяет итерацию и записывает выпуск только в активный план. При выборе версий обоих компонентов он также учитывает выпуски в завершённых планах, даже если исходные ZIP удалены. |
+
+## Инварианты модулей
+
 | Область | Где читать гарантии |
 |---|---|
 | Схемы приложения | [`docs/architecture/diagrams`](docs/architecture/diagrams/INVARIANTS.md) |
@@ -29,4 +37,4 @@
 | Потребитель агента | [`ig/src/ig_api`](ig/src/ig_api/INVARIANTS.md) |
 | Схемы компонентов | [`docs/plans/component-interaction`](docs/plans/01-03-component-interaction/INVARIANTS.md) |
 | Схемы пакетного IG | [`docs/plans/ig-interlude`](docs/plans/02-01-ig-interlude/INVARIANTS.md) |
-| Схемы приёмки | [`docs/plans/ig-packet-interface`](docs/plans/01-01-ig-packet-interface/INVARIANTS.md) |
+| Схемы приёмки | [`docs/plans/done/01-01-ig-packet-interface`](docs/plans/done/01-01-ig-packet-interface/INVARIANTS.md) |

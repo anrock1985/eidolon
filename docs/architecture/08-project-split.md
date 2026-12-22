@@ -22,4 +22,4 @@ Eidolon отвечает за поведение персонажа и прик�
 
 ## Статус интеграции
 
-Связь с клиентом Interlude подтверждена на Windows. [Проверки этапа 1](../plans/01-01-ig-packet-interface/evidence.md) охватывают выбор и создание персонажа, повторный вход и подход по наблюдениям клиента. Серверное подтверждение конечной позиции учитывается отдельно. [Условия приёмки](../requirements/integration/README.md#requirement-int-accept-01) · [План этапа](../plans/01-01-ig-packet-interface/README.md) · [Выбор языка](05-core-language-comparison.md).
+Связь с клиентом Interlude подтверждена на Windows. [Проверки этапа 1](../plans/done/01-01-ig-packet-interface/evidence.md) охватывают выбор и создание персонажа, повторный вход и подход по наблюдениям клиента. Серверное подтверждение конечной позиции учитывается отдельно. [Условия приёмки](../requirements/integration/README.md#requirement-int-accept-01) · [План этапа](../plans/done/01-01-ig-packet-interface/README.md) · [Выбор языка](05-core-language-comparison.md).

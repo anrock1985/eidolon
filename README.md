@@ -2,7 +2,7 @@
 
 **Eidolon** — бот для Lineage II Interlude на Windows 11 x64. Он запускает клиент, входит в мир, выбирает объекты и прокладывает маршрут по локальной карте. Для каждого действия в журнале сохраняются основание решения и наблюдаемый результат.
 
-[Первый запуск](docs/plans/01-01-ig-packet-interface/release-operator.md) · [Функции](docs/features.md) · [Архитектура](docs/architecture/README.md) · [Документация](docs/README.md)
+[Первый запуск](docs/release-operator.md) · [Функции](docs/features.md) · [Архитектура](docs/architecture/README.md) · [Документация](docs/README.md)
 
 ## Что доступно
 
@@ -18,19 +18,19 @@
 ## Первый запуск на Windows 11 x64
 
 1. Распакуйте комплект из `builds/` в отдельную папку, откройте `eidolon.exe` и дождитесь сверки файлов.
-2. Выберите **6**, чтобы открыть клиент без авторизации. Для игрового входа проверьте [условия профиля](docs/plans/01-01-ig-packet-interface/release-operator.md#1-подготовьте-комплект), сохраните реквизиты через **4** и запустите **3**.
+2. Выберите **6**, чтобы открыть клиент без авторизации. Для игрового входа проверьте [условия профиля](docs/release-operator.md#1-подготовьте-комплект), сохраните реквизиты через **4** и запустите **3**.
 3. Для маршрутов по карте сначала подключите геодату через **11**. Открыть журналы можно через **9**.
 
 **Пункт 302 может создать персонажа на сервере.** Пункты 7, 10, 12 и 99 могут отправлять сообщения в общий чат.
 
 ## Состояние разработки
 
-[Этап 1](docs/plans/01-01-ig-packet-interface/README.md) охватывает автоматический вход и действия в мире. На Windows проверены [выбор и создание персонажа](docs/plans/01-01-ig-packet-interface/evidence.md), восстановление списка и [обход области](docs/technical-debt/01-navigation.md). Результаты относятся к проверенному профилю Interlude.
+[Этап 1](docs/plans/done/01-01-ig-packet-interface/README.md) принят. На Windows проверены [выбор и создание персонажа](docs/plans/done/01-01-ig-packet-interface/evidence.md), восстановление списка и [обход области](docs/technical-debt/01-navigation.md). Следующий шаг — [запуск сессии из графического интерфейса](docs/plans/02-01-ig-interlude/README.md).
 
 ## Разработчикам
 
 - [Как работает Eidolon](docs/architecture/implementation.md) · [Реализация IG на Rust](ig/README.md) · [Контракт IG](docs/architecture/07-ig-contract.md) · [Границы проектов](docs/architecture/08-project-split.md)
-- [Среда разработки на macOS и Windows](docs/development/README.md) · [Запуск и повтор](docs/plans/01-01-ig-packet-interface/launch.md) · [Проверка IG на Rust](docs/plans/02-01-ig-interlude/prototype.md) · [Разбор событий High Five](docs/guide/08-rust-core.md)
+- [Среда разработки на macOS и Windows](docs/development/README.md) · [Запуск и повтор](docs/plans/done/01-01-ig-packet-interface/launch.md) · [Проверка IG на Rust](docs/plans/02-01-ig-interlude/prototype.md) · [Разбор событий High Five](docs/guide/08-rust-core.md)
 - [Планы](docs/plans/README.md) · [Задачи по API IG](docs/exchange/INDEX.md) · [Цикл выпуска](docs/release-cycle.md) · [Состав релиза](docs/requirements/infrastructure/README.md#requirement-infra-doc-05)
 
 При изменении кода сверяйте [инварианты](INVARIANTS.md). В той же правке обновляйте описание поведения, [изменившиеся гарантии](docs/requirements/infrastructure/README.md#requirement-infra-doc-06) и [инструкции по настройке среды](docs/development/33-development-tools.md#когда-обновлять-страницу).

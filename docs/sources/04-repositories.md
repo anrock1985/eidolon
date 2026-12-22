@@ -183,7 +183,7 @@
 | [ElberaGate game client, 12c9656](https://github.com/elberacasa/Lineage2Elbera/blob/12c9656e2f053b233ec3fd87056491a6a6da8b0c/gateway/src/gameclient.js) | `Протокол/client-reference/12-interlude.md` |
 | [ElberaGate framing, 12c9656](https://github.com/elberacasa/Lineage2Elbera/blob/12c9656e2f053b233ec3fd87056491a6a6da8b0c/gateway/src/l2io.js) | `Протокол/client-reference/12-interlude.md` |
 | [12c9656e2f053b233ec3fd87056491a6a6da8b0c](https://github.com/elberacasa/Lineage2Elbera/tree/12c9656e2f053b233ec3fd87056491a6a6da8b0c) | `Протокол/client-reference/offline/interlude/README.md` |
-| [ElberaGate для aCis Interlude](https://github.com/elberacasa/Lineage2Elbera/tree/HEAD/gateway) | `Eidolon/docs/plans/01-01-ig-packet-interface/README.md` |
+| [ElberaGate для aCis Interlude](https://github.com/elberacasa/Lineage2Elbera/tree/HEAD/gateway) | `Eidolon/docs/plans/done/01-01-ig-packet-interface/README.md` |
 
 ## github.com/eldarkg/lineage2wireshark
 

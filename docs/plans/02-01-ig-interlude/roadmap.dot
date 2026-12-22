@@ -1,0 +1,21 @@
+digraph StageTwo {
+    graph [bgcolor="#ffffff" ranksep=0.46 nodesep=0.46 pad=0.26 splines=polyline outputorder=edgesfirst]
+    node [fontname="Arial" fontsize=15 fontcolor="#132D44" shape=box style="filled,rounded" margin="0.22,0.14" penwidth=1.3 fillcolor="#E6F0FF" color="#4273AD"]
+    edge [fontname="Arial" fontsize=12 fontcolor="#3C5368" color="#597187" penwidth=1.25 arrowsize=0.72]
+    profiles [label="Список и профили\nОкно, выбор строки, хранение аккаунтов"]
+    sessions [label="Запуск и вход в мир\nПривязка клиента, контроль связи, создание"]
+    play [label="Шаг и выбор цели\nСерверная позиция после шага" fillcolor="#DDF5EE" color="#258572"]
+    group [label="Группировка\nСостав, лидер и внешние участники" fillcolor="#DDF5EE" color="#258572"]
+    api [label="Контракт состава группы\nОтвет поставщика API IG" fillcolor="#FFF1D6" color="#C88B2F"]
+    recovery [label="Управление и восстановление\nПауза, остановка, отказы и журналы"]
+    review [label="Приёмка на Windows\nОдна сессия и отдельный повтор записи" fillcolor="#DDF5EE" color="#258572"]
+    {rank=same; sessions; api}
+    {rank=same; play; group}
+    profiles -> sessions
+    sessions -> play
+    sessions -> group [label="  данные мира  "]
+    api -> group [label="  живая проверка  "]
+    play -> recovery
+    group -> review
+    recovery -> review
+}

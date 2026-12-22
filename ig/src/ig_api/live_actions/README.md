@@ -46,6 +46,6 @@
 
 [Исполнитель](movement.rs) получает от истории выбранный отрезок и вид манёвра. Для `ObservedReturn` перед командой он обновляет двери, сверяет исходную позицию и повторяет проверку по следу. Для `Shortcut` нужна обычная проверка прямого пути. В журнале `route_anchor` показывает выбор, `route_backtrack_step` подтверждает достижение отметки, `route_backtrack_completed` содержит итог отхода. [Городской контроллер](city/README.md) отдельно решает, как продолжить обход.
 
-Из `ig` запустите `cargo test --locked --offline ig_api::live_actions::trail::`. Для [двух проверок возврата от препятствия](../../../../docs/plans/01-01-ig-packet-interface/evidence.md#подход-к-npc-и-возврат-от-препятствия-в-0279) укажите в `EIDOLON_GEODATA_SAMPLE` каталог с `17_22.l2j` и выполните `cargo test --locked --offline cliff_0_2_79 -- --ignored`.
+Из `ig` запустите `cargo test --locked --offline ig_api::live_actions::trail::`. Для [двух проверок возврата от препятствия](../../../../docs/plans/done/01-01-ig-packet-interface/evidence.md#подход-к-npc-и-возврат-от-препятствия-в-0279) укажите в `EIDOLON_GEODATA_SAMPLE` каталог с `17_22.l2j` и выполните `cargo test --locked --offline cliff_0_2_79 -- --ignored`.
 
 Из каталога `ig` выполните `cargo test --locked --offline ig_api::live_actions::`. Правила пересчёта проверяются отдельно командой `cargo test --locked --offline ig_api::live_actions::replan::`. [Инварианты](INVARIANTS.md)

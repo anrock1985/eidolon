@@ -1,4 +1,4 @@
-"""Собирает релиз этапа 1 Eidolon для Windows x64."""
+"""Собирает релиз Eidolon для Windows x64."""
 
 import argparse
 import hashlib
@@ -21,7 +21,7 @@ ROOT = MODULE.parent
 TARGET = "x86_64-pc-windows-gnu"
 LINKER = "x86_64-w64-mingw32-gcc"
 FIXTURES = ("existing", "create", "adapter", "wire-existing", "wire-create")
-STAGE = ROOT / "docs" / "plans" / "01-01-ig-packet-interface"
+OPERATOR_GUIDE = ROOT / "docs" / "release-operator.md"
 ADAPTER_BUILDS = ROOT.parent / "ghostline" / "builds"
 ADAPTER_FILES = (
     "ghostline-agent.exe",
@@ -200,7 +200,7 @@ def verify_adapter_zip(path, baseline):
 
 def write_readme(kit, version, timestamp, dependency):
     (kit / "README.md").write_text(
-        f"""# Eidolon {version} — проверка этапа 1 через API IG
+        f"""# Eidolon {version} — Interlude для Windows
 
 Комплект для Windows 11 x64 собран {timestamp}. Он содержит Eidolon,
 готовый сервис IG {dependency["version"]}.
@@ -307,7 +307,7 @@ def build_release(adapter_zip):
         timestamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
         build_info = {
             "name": "eidolon",
-            "purpose": "Проверка этапа 1 через API IG",
+            "purpose": "Пакетный IG Interlude для Windows",
             "version": version,
             "date": timestamp,
             "git_rev": git_output("rev-parse", "HEAD"),
@@ -325,7 +325,7 @@ def build_release(adapter_zip):
         shutil.copyfile(build_executable(), kit / "eidolon.exe")
         for name, data in dependency["files"].items():
             (kit / name).write_bytes(data)
-        shutil.copyfile(STAGE / "release-operator.md", kit / "INSTRUCTIONS.md")
+        shutil.copyfile(OPERATOR_GUIDE, kit / "INSTRUCTIONS.md")
         write_readme(kit, version, timestamp, dependency)
         print("Упаковка и проверка файлов ZIP", flush=True)
         archive = work / destination.name

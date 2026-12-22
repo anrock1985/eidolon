@@ -31,7 +31,7 @@ from typing import Sequence
 
 ROOT = Path(__file__).resolve().parent
 EIDOLON_RUST = ROOT / "ig"
-PLAN_README = ROOT / "docs" / "plans" / "01-01-ig-packet-interface" / "README.md"
+ACTIVE_PLAN = Path("docs/plans/02-01-ig-interlude/README.md")
 RELEASE_VERIFY = ROOT / ".agents" / "skills" / "l2bot-release" / "scripts" / "verify_release.py"
 DOCS_CHECK = ROOT / ".agents" / "skills" / "l2bot-docs" / "scripts" / "check_docs.py"
 VERSION_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
@@ -310,8 +310,10 @@ def choose_version(
 
 
 def recorded_versions(root: Path) -> tuple[list[str], list[str]]:
-    """Версии из записей текущего плана: последний выпуск не должен повториться без ZIP."""
-    text = (root / "docs" / "plans" / "01-01-ig-packet-interface" / "README.md").read_text(encoding="utf-8")
+    """Учитываем выпуски завершённых планов даже после очистки builds/."""
+    completed = (root / "docs" / "plans" / "done").glob("*/README.md")
+    plans = [root / ACTIVE_PLAN, *sorted(completed)]
+    text = "\n".join(plan.read_text(encoding="utf-8") for plan in plans)
     eidolon = re.findall(r"Результат(?:ы)?\s+`?([0-9]+\.[0-9]+\.[0-9]+)`?", text)
     service = re.findall(r"API IG\s+`?([0-9]+\.[0-9]+\.[0-9]+)`?", text)
     service.extend(re.findall(r"сервиса IG\s+`?([0-9]+\.[0-9]+\.[0-9]+)`?", text))
@@ -319,7 +321,7 @@ def recorded_versions(root: Path) -> tuple[list[str], list[str]]:
 
 
 def plan_iteration(root: Path) -> str:
-    path = root / "docs" / "plans" / "01-01-ig-packet-interface" / "README.md"
+    path = root / ACTIVE_PLAN
     text = path.read_text(encoding="utf-8")
     marker = "## Текущая итерация"
     if marker not in text:
@@ -595,7 +597,7 @@ def update_plan(
     summary: str,
     open_ids: list[str],
 ) -> bool:
-    path = root / "docs" / "plans" / "01-01-ig-packet-interface" / "README.md"
+    path = root / ACTIVE_PLAN
     text = path.read_text(encoding="utf-8")
     tasks_phrase = (
         "Задачи " + ", ".join(f"`{task}`" for task in open_ids) + " остаются открытыми; риск сохраняется до проверки на Windows."
@@ -610,7 +612,7 @@ def update_plan(
         f"исходный архив сервиса IG {service_version}, SHA-256 `{service_sha}`. "
         f"{summary} Автономные проверки, форматирование, статический анализ, "
         f"проверка сборки под Windows-цели и проверка состава обоих ZIP прошли. "
-        f"[Порядок проверки на Windows](release-operator.md). "
+        f"[Порядок проверки на Windows](../../release-operator.md). "
         f"Windows не проверена. {tasks_phrase}"
     )
     marker = "## Текущая итерация"
@@ -773,20 +775,28 @@ def self_test() -> int:
             raise AssertionError("Посторонний пакет Cargo.lock изменён")
 
         plan_root = root / "plan"
-        plan = plan_root / "docs" / "plans" / "01-01-ig-packet-interface" / "README.md"
+        plan = plan_root / ACTIVE_PLAN
+        completed = plan_root / "docs" / "plans" / "done" / "01-01-ig-packet-interface" / "README.md"
+        completed.parent.mkdir(parents=True)
+        previous = "**Результат 0.2.8.** API IG `0.1.8`.\n"
+        completed.write_text(previous, encoding="utf-8")
         plan.parent.mkdir(parents=True)
         plan.write_text(
             "# План\n\n## Текущая итерация\n\n"
-            "**PLAN-0003-I02 · В работе.** Описание.\n\n"
+            "**PLAN-0006-I01 · В работе.** Описание.\n\n"
             "**Результат 0.2.9.** Старый выпуск API IG `0.1.9`.\n",
             encoding="utf-8",
         )
-        if plan_iteration(plan_root) != "PLAN-0003-I02":
+        if plan_iteration(plan_root) != "PLAN-0006-I01":
             raise AssertionError("ID текущей итерации не определён")
-        if recorded_versions(plan_root) != (["0.2.9"], ["0.1.9"]):
+        if recorded_versions(plan_root) != (["0.2.9", "0.2.8"], ["0.1.9", "0.1.8"]):
             raise AssertionError("Версии прошлых выпусков не найдены")
         update_plan(plan_root, "0.2.10", "0.1.10", "a" * 64, "b" * 64, "20.12.2026", "Изменения.", ["TASK-EID-0001"])
         plan_text = plan.read_text(encoding="utf-8")
+        if completed.read_text(encoding="utf-8") != previous:
+            raise AssertionError("Изменён завершённый план")
+        if "(../../release-operator.md)" not in plan_text:
+            raise AssertionError("Не найдена ссылка на инструкцию оператора")
         if plan_text.index("Результат 0.2.10") < plan_text.index("Описание.") or not (
             plan_text.index("Описание.") < plan_text.index("Результат 0.2.10") < plan_text.index("Результат 0.2.9")
         ):
@@ -802,13 +812,13 @@ def self_test() -> int:
             "## Проверка автора\n\nПрошлая запись.\n",
             encoding="utf-8",
         )
-        changed = update_cards(plan_root, "0.2.10", "0.1.10", "20.12.2026", "Изменения.", "PLAN-0003-I02")
+        changed = update_cards(plan_root, "0.2.10", "0.1.10", "20.12.2026", "Изменения.", "PLAN-0006-I01")
         card_text = card.read_text(encoding="utf-8")
         if changed != ["TASK-EID-0001"]:
             raise AssertionError("Карточка не обновлена")
         if "Eidolon 0.2.10 / API IG 0.1.10 от 20.12.2026" not in card_text:
             raise AssertionError("Версия в карточке не обновлена")
-        if "20.12.2026, PLAN-0003-I02." not in card_text:
+        if "20.12.2026, PLAN-0006-I01." not in card_text:
             raise AssertionError("Итерация в карточке не записана")
         if card_text.count("Сборка по решению пользователя.") != 1:
             raise AssertionError("Дублирование отметки о решении пользователя")

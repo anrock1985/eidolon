@@ -6,4 +6,4 @@
 - [Запись с тестовым адаптером](../../docs/guide/09-fixtures.md#запись-с-тестовым-адаптером)
 - [Открытые кадры aCis 409 / Interlude 746](../../docs/guide/09-fixtures.md#открытые-кадры-acis-409--interlude-746)
 
-[Описание форматов](../../docs/guide/09-fixtures.md) · [Запуск и разбор результата](../../docs/plans/01-01-ig-packet-interface/offline-kit.md)
+[Описание форматов](../../docs/guide/09-fixtures.md) · [Запуск и разбор результата](../../docs/plans/done/01-01-ig-packet-interface/offline-kit.md)

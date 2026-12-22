@@ -360,8 +360,8 @@
 
 | Источник | Где упоминается |
 |---|---|
-| [проверка имени при создании](https://www.javatips.net/api/silentium-master/silentium-gameserver/src/main/java/silentium/gameserver/network/clientpackets/CharacterCreate.java) | `Eidolon/docs/plans/01-01-ig-packet-interface/evidence.md` |
-| [код 4 означает недопустимое имя](https://www.javatips.net/api/silentium-master/silentium-gameserver/src/main/java/silentium/gameserver/network/serverpackets/CharCreateFail.java) | `Eidolon/docs/plans/01-01-ig-packet-interface/evidence.md`, `Eidolon/docs/plans/01-01-ig-packet-interface/release-operator.md` |
+| [проверка имени при создании](https://www.javatips.net/api/silentium-master/silentium-gameserver/src/main/java/silentium/gameserver/network/clientpackets/CharacterCreate.java) | `Eidolon/docs/plans/done/01-01-ig-packet-interface/evidence.md` |
+| [код 4 означает недопустимое имя](https://www.javatips.net/api/silentium-master/silentium-gameserver/src/main/java/silentium/gameserver/network/serverpackets/CharCreateFail.java) | `Eidolon/docs/plans/done/01-01-ig-packet-interface/evidence.md`, `Eidolon/docs/release-operator.md` |
 
 ## www.l2jfrozen.com
 

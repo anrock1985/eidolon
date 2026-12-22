@@ -1,0 +1,26 @@
+digraph Panel {
+    graph [bgcolor="#ffffff" ranksep=0.46 nodesep=0.46 pad=0.26 splines=polyline outputorder=edgesfirst]
+    node [fontname="Arial" fontsize=15 fontcolor="#132D44" shape=box style="filled,rounded" margin="0.22,0.14" penwidth=1.3 fillcolor="#E6F0FF" color="#4273AD"]
+    edge [fontname="Arial" fontsize=12 fontcolor="#3C5368" color="#597187" penwidth=1.25 arrowsize=0.72]
+    ui [label="Окно Eidolon\nПрофили, группы и действия"]
+    registry [label="Диспетчер сессий\nПривязка профиля к попытке"]
+    profile [label="Профили и реквизиты\nЛокальная база и хранилище Windows" fillcolor="#F2F4F8" color="#8A95AB"]
+    worker [label="Исполнитель одной попытки\nВход, шаг, выбор и остановка" fillcolor="#DDF5EE" color="#258572"]
+    ig [label="Публичный API IG\nСессия игрового клиента" fillcolor="#FFF1D6" color="#C88B2F"]
+    world [label="Модель сессии\nМир, персонаж, группа и свежесть" fillcolor="#DDF5EE" color="#258572"]
+    row [label="Снимок строки\nСвязь, стадия и результат"]
+    journal [label="Журнал попытки\nРешения, ошибки и метрики" fillcolor="#F2F4F8" color="#8A95AB"]
+    {rank=same; ui; row}
+    {rank=same; profile; registry}
+    {rank=same; journal; worker; world}
+    ui -> registry [label="  профиль и действие  "]
+    profile -> registry [label="  привязка  "]
+    registry -> worker [label="  адресная команда  "]
+    worker -> ig [label="  запрос  "]
+    ig -> world [label="  наблюдение  "]
+    world -> worker [label="  актуальные данные  "]
+    worker -> journal [label="  факты  "]
+    world -> row [label="  состояние мира  "]
+    registry -> row [label="  состояние попытки  "]
+    row -> ui [label="  обновление  "]
+}

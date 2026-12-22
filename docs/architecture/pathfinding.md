@@ -144,7 +144,7 @@ Eidolon строит путь по локальной карте, отправл
 
 ![Выбор при повторном отказе районов. Проверка выхода предшествует отсрочке или остановке.](diagrams/district-planning.svg)
 
-[Исходник схемы](diagrams/district-planning.dot) · [Проверки восстановления](../plans/01-01-ig-packet-interface/navigation-recovery.md)
+[Исходник схемы](diagrams/district-planning.dot) · [Проверки восстановления](../plans/done/01-01-ig-packet-interface/navigation-recovery.md)
 
 ### Подтверждение посещения
 
@@ -192,4 +192,4 @@ Eidolon строит путь по локальной карте, отправл
 
 Сравнивайте интервалы внутри одного источника времени. Если поиск занял доли миллисекунды, а первый отчёт пришёл через несколько секунд, отдельно проверьте отправку, запрос снимка и поступление наблюдений. Метрики процесса и измерения маршрута описаны [раздельно](process-resources.md).
 
-[Алгоритмы и ограничения](../research/31-navigation-algorithms.md) · [Диагностика по журналам](../plans/01-01-ig-packet-interface/navigation-recovery.md) · [Технический долг](../technical-debt/README.md)
+[Алгоритмы и ограничения](../research/31-navigation-algorithms.md) · [Диагностика по журналам](../plans/done/01-01-ig-packet-interface/navigation-recovery.md) · [Технический долг](../technical-debt/README.md)
