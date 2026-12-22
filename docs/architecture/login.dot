@@ -1,0 +1,29 @@
+digraph login {
+    graph [bgcolor="#FFFFFF", pad=0.25, nodesep=0.42, ranksep=0.62,
+           fontname="Arial", fontsize=14, fontcolor="#354967", labelloc=b,
+           label="Стрелки показывают порядок шагов. Ошибка или отмена прерывает вход до игровых действий."];
+    node [shape=box, style="rounded,filled", fontname="Arial", fontsize=15,
+          margin="0.20,0.12", color="#507394", fillcolor="#EDF5FC", fontcolor="#123356"];
+    edge [color="#49627B", penwidth=1.5, arrowsize=0.75, fontname="Arial", fontsize=13, fontcolor="#354967"];
+
+    start [label="Запуск клиента\nСохранить ID сессии из LaunchAck", fillcolor="#163454", fontcolor="white"];
+    window [label="Без авторизации\nПроверить Login, ID и PID\nв ответе ListSessions", fillcolor="#F1F4F7"];
+    recheck [label="Пункт 6 через 121 секунду\nПроверить Login той же сессии\nбез запроса мира", fillcolor="#F1F4F7"];
+    automatic [label="Сервис IG выбирает персонажа\nДождаться InGame"];
+    managed [label="Eidolon проверяет список\nи выбирает слот по имени"];
+    retry [label="Пауза и проверка слота\nДо пяти попыток всего", fillcolor="#FFF4DC", color="#B78A37"];
+    enter [label="Имя подтверждено\nЗапросить вход при необходимости"];
+    verify [label="Сверить сессию, PID, сервер и InGame\nПроверить своего персонажа в снимке мира"];
+    ready [label="Передать канал и снимок сценарию", fillcolor="#E0F5EB", color="#398870"];
+    start -> window;
+    window -> recheck [label="  Нет отмены"];
+    start -> automatic [label="  Автовход"];
+    start -> managed [label="  Выбор по имени"];
+    managed -> retry [label="  Новый список"];
+    retry -> managed [label="  Повтор"];
+    managed -> enter;
+    automatic -> verify;
+    enter -> verify;
+    verify -> ready [label="  Проверки пройдены"];
+    {rank=same; window; automatic; managed;}
+}

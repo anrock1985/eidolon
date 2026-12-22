@@ -50,9 +50,10 @@ pub(super) fn verify_in_game(
     format: WorldFormat,
     mut record: impl FnMut(&str) -> Result<(), String>,
 ) -> Result<WorldSnapshot, String> {
-    record("event=list_sessions_requested seq=3")?;
-    let reply = request(stream, 0x0050, 0x0051, 3, &[])?;
-    let server = current_server(&reply, session)?;
+    let (phase, server) = query_session(stream, session, 3, &mut record)?;
+    if phase != 3 {
+        return Err("ERR-IG-022: сессия находится вне мира".into());
+    }
     record(&format!(
         "event=server_verified session_id={} expected={expected_server} actual={server}",
         session.id
@@ -124,12 +125,17 @@ pub(super) fn request_with_events(
     }
 }
 
-fn current_server(payload: &[u8], session: &Session) -> Result<u32, String> {
-    let (phase, server) = session_state(payload, session)?;
-    if phase != 3 {
-        return Err("ERR-IG-022: сессия находится вне мира".into());
-    }
-    Ok(server)
+pub(super) fn query_session(
+    stream: &mut (impl Read + Write),
+    session: &Session,
+    seq: u32,
+    record: &mut impl FnMut(&str) -> Result<(), String>,
+) -> Result<(u8, u32), String> {
+    record(&format!("event=list_sessions_requested seq={seq}"))?;
+    let reply = request_with_events(stream, 0x0050, 0x0051, seq, &[], |kind, bytes| {
+        super::protocol::observe_login(kind, bytes, session.id, record)
+    })?;
+    session_state(&reply, session)
 }
 
 pub(super) fn session_state(mut payload: &[u8], session: &Session) -> Result<(u8, u32), String> {
@@ -144,7 +150,9 @@ pub(super) fn session_state(mut payload: &[u8], session: &Session) -> Result<(u8
         take_string(&mut payload)?;
         if id == session.id {
             if current.is_some() || pid != session.pid || phase > 4 {
-                return Err("ERR-IG-022: сводка агента не подтверждает ту же сессию в мире".into());
+                return Err(
+                    "ERR-IG-022: сводка агента не подтверждает сессию, PID или стадию".into(),
+                );
             }
             current = Some((phase, server));
         }

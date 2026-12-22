@@ -283,9 +283,6 @@ pub(super) fn launch_and_login(
         "event=launch_ack seq=2 session_id={} pid={}",
         session.id, session.pid
     ))?;
-    if !automatic_login {
-        return Ok((agent, session));
-    }
     let mut latest_event = None;
     for (id, revision, event) in early_events {
         if id == session.id {
@@ -296,6 +293,14 @@ pub(super) fn launch_and_login(
                 latest_event = Some(event);
             }
         }
+    }
+    if !automatic_login {
+        if let Some(LoginEvent::Error(status)) = latest_event {
+            return Err(format!(
+                "ERR-IG-022: ошибка сессии после запуска, status={status}"
+            ));
+        }
+        return Ok((agent, session));
     }
     if let Some(event) = latest_event {
         if entered_world(event)? {
@@ -378,6 +383,36 @@ fn login_event(
     Ok(Some((id, revision, event)))
 }
 
+pub(super) fn observe_login(
+    kind: u16,
+    payload: &[u8],
+    session_id: u32,
+    record: &mut impl FnMut(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    if kind == SESSION_EVENT {
+        if let Some((id, revision, event)) = login_event(payload, Some(session_id))? {
+            record_login_event(&event, id, revision, false, record)?;
+            if let LoginEvent::Error(status) = event {
+                return Err(format!(
+                    "ERR-IG-022: ошибка сессии при сверке стадии, status={status}"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn phase_name(phase: u8) -> &'static str {
+    match phase {
+        0 => "Disconnected",
+        1 => "Login",
+        2 => "CharSelect",
+        3 => "InGame",
+        4 => "Closing",
+        _ => "Unknown",
+    }
+}
+
 fn record_login_event(
     event: &LoginEvent,
     id: u32,
@@ -387,14 +422,7 @@ fn record_login_event(
 ) -> Result<(), String> {
     match event {
         LoginEvent::Phase { phase, reason } => {
-            let name = match phase {
-                0 => "Disconnected",
-                1 => "Login",
-                2 => "CharSelect",
-                3 => "InGame",
-                4 => "Closing",
-                _ => "Unknown",
-            };
+            let name = phase_name(*phase);
             record(&format!(
                 "event=session_phase session_id={id} revision={revision} phase={name} phase_code={phase} reason={reason} buffered={buffered}"
             ))
@@ -488,13 +516,17 @@ pub(super) fn take_string<'a>(payload: &mut &'a [u8]) -> Result<&'a str, &'stati
 
 #[cfg(test)]
 mod tests {
+    use super::super::acceptance_login::slot_policy;
+    use super::super::characters::SlotPolicy;
     use super::super::live_actions::{approach_nearest, route_then_chat};
     use super::super::live_state::{verify_in_game, world_snapshot, WorldFormat};
+    use super::super::login::{Control, Login};
     use super::{
         close_session, handshake, launch_payload, put_string, Backend, HelloAck, Session,
         HEADER_SIZE, MAX_PAYLOAD,
     };
     use std::io::{self, Cursor, Read, Write};
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use std::time::Duration;
 
     fn hello(stream: &mut (impl Read + Write)) -> Result<HelloAck, String> {
@@ -771,23 +803,44 @@ mod tests {
         ));
         let mut stream = FragmentedStream::new(input);
         let mut log = Vec::new();
-        let (_, session) = launch_and_login(&mut stream, Vec::new(), |event| {
-            log.push(event.to_owned());
-            Ok(())
-        })
-        .unwrap();
-        verify_in_game(
-            &mut stream,
-            &session,
+        let agent = hello(&mut stream).unwrap();
+        let login = Login::prepare(
+            "l2.exe",
+            Backend::EnginePacket,
             1,
             "hero",
-            WorldFormat::default(),
-            |event| {
-                log.push(event.to_owned());
-                Ok(())
-            },
+            Some(("user", "pw")),
+            "logs",
+            None,
         )
         .unwrap();
+        assert_eq!(login.server(), Some(1));
+        let launched_session = AtomicU32::new(0);
+        let outcome = login
+            .run(
+                &mut stream,
+                agent,
+                WorldFormat::default(),
+                Control {
+                    cancelled: &AtomicBool::new(false),
+                    launched_session: &launched_session,
+                },
+                || panic!("обычный вход не требует восстановления"),
+                |event| {
+                    log.push(event.to_owned());
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert_eq!(launched_session.load(Ordering::Acquire), 7);
+        assert_eq!(outcome.session.id, 7);
+        assert_eq!(outcome.agent.version, "0.1.230");
+        assert!(outcome.selection.is_none());
+        assert_eq!(outcome.snapshot.unwrap().own.id, 20);
+        let mut sent = Cursor::new(&outcome.stream.outgoing);
+        super::read_frame(&mut sent).unwrap();
+        let (_, _, payload) = super::read_frame(&mut sent).unwrap();
+        assert!(payload.ends_with(&0x17u32.to_le_bytes()));
 
         assert!(log
             .iter()
@@ -895,9 +948,13 @@ mod tests {
     }
 
     fn character_phase(seq: u32, phase: u8) -> Vec<u8> {
+        session_list(seq, 12, phase)
+    }
+
+    fn session_list(seq: u32, pid: u32, phase: u8) -> Vec<u8> {
         let mut reply = 1u16.to_le_bytes().to_vec();
         reply.extend(7u32.to_le_bytes());
-        reply.extend(12u32.to_le_bytes());
+        reply.extend(pid.to_le_bytes());
         reply.push(phase);
         reply.extend(1u32.to_le_bytes());
         reply.extend([0; 4]);
@@ -928,6 +985,359 @@ mod tests {
         frame(0x40, 0, &data)
     }
 
+    fn roster_event(session: u32, revision: u32) -> Vec<u8> {
+        let mut data = session.to_le_bytes().to_vec();
+        data.extend(revision.to_le_bytes());
+        data.extend(4u16.to_le_bytes());
+        data.extend(1u16.to_le_bytes());
+        data.extend(1u32.to_le_bytes());
+        put_string(&mut data, "Pawn").unwrap();
+        data.extend(77u32.to_le_bytes());
+        frame(0x40, 0, &data)
+    }
+
+    fn selection_input() -> Vec<u8> {
+        let mut input = character_phase(100001, 2);
+        input.extend(characters(100002, &[(1, "Pawn", 77)], &[1, 0, 0]));
+        input.extend(character_phase(100003, 2));
+        input.extend(characters(100004, &[(1, "Pawn", 77)], &[1, 0, 0]));
+        input
+    }
+
+    fn run_selection(
+        stream: &mut FragmentedStream,
+        cancelled: &std::sync::atomic::AtomicBool,
+        record: impl FnMut(&str) -> Result<(), String>,
+    ) -> Result<(), String> {
+        use super::super::characters::{enter, EntryRequest};
+        enter(
+            stream,
+            EntryRequest {
+                session: &super::Session { id: 7, pid: 12 },
+                server: 1,
+                name: "Pawn",
+                policy: SlotPolicy::Existing,
+            },
+            cancelled,
+            || panic!("неожиданное переподключение при выборе"),
+            record,
+        )
+        .map(|_| ())
+    }
+
+    fn sent_commands(stream: FragmentedStream) -> Vec<Vec<u8>> {
+        let mut sent = Cursor::new(stream.outgoing);
+        let mut commands = Vec::new();
+        while sent.position() < sent.get_ref().len() as u64 {
+            let (kind, _, bytes) = super::read_frame(&mut sent).unwrap();
+            if kind == 0x30 {
+                commands.push(bytes[8..].to_vec());
+            }
+        }
+        commands
+    }
+
+    #[test]
+    fn managed_login_uses_the_requested_name_without_a_menu_profile() {
+        let rows = [(0, "Other", 1), (3, "Scout", 1)];
+        let mut input = ack(1, 0x1ff, 1);
+        input.extend(frame(0x11, 2, &[7, 0, 0, 0, 0, 0, 0, 0, 12, 0, 0, 0, 0, 0]));
+        input.extend(character_phase(100001, 2));
+        input.extend(characters(100002, &rows, &[1, 0, 0]));
+        input.extend(character_phase(100003, 2));
+        input.extend(characters(100004, &rows, &[1, 0, 0]));
+        input.extend(action_ack(100005));
+        input.extend(selected_character("Scout", 20));
+        input.extend(character_phase(100006, 2));
+        input.extend(action_ack(100007));
+        input.extend(character_phase(100008, 3));
+        input.extend(character_phase(3, 3));
+        input.extend(frame(0x53, 4, &approach_snapshot("Scout", 1, 0, 0)));
+        input.extend(characters(5, &rows, &[1, 0, 0]));
+        let mut stream = FragmentedStream::new(input);
+        let agent = hello(&mut stream).unwrap();
+        let login = Login::prepare(
+            "l2.exe",
+            Backend::EnginePacket,
+            1,
+            "Scout",
+            Some(("user", "pw")),
+            "logs",
+            Some(SlotPolicy::Existing),
+        )
+        .unwrap();
+        let outcome = login
+            .run(
+                stream,
+                agent,
+                WorldFormat::default(),
+                Control {
+                    cancelled: &AtomicBool::new(false),
+                    launched_session: &AtomicU32::new(0),
+                },
+                || panic!("неожиданное восстановление"),
+                |_| Ok(()),
+            )
+            .unwrap();
+        assert_eq!(outcome.snapshot.unwrap().own_name, "Scout");
+        let choice = outcome.selection.unwrap();
+        assert!(!choice.created && !choice.recovered);
+        let mut sent = Cursor::new(&outcome.stream.outgoing);
+        super::read_frame(&mut sent).unwrap();
+        let (_, _, payload) = super::read_frame(&mut sent).unwrap();
+        assert!(payload.ends_with(&6u32.to_le_bytes()));
+        assert_eq!(
+            sent_commands(outcome.stream),
+            [vec![17, 0, 3, 0, 0, 0], vec![8, 0]]
+        );
+    }
+
+    #[test]
+    fn reconnect_rejects_a_changed_profile_before_reusing_the_session() {
+        let mut input = ack(1, 0x1ff, 1);
+        input.extend(frame(0x11, 2, &[7, 0, 0, 0, 0, 0, 0, 0, 12, 0, 0, 0, 0, 0]));
+        input.extend(character_phase(100001, 2));
+        input.extend(characters(100002, &[(1, "Scout", 1)], &[1, 0, 0]));
+        let mut stream = FragmentedStream::new(input);
+        let agent = hello(&mut stream).unwrap();
+        let mut restored = FragmentedStream::new(ack(1, 0x1bf, 1));
+        let launched_session = AtomicU32::new(0);
+        let login = Login::prepare(
+            "l2.exe",
+            Backend::EnginePacket,
+            1,
+            "Scout",
+            Some(("user", "pw")),
+            "logs",
+            Some(SlotPolicy::Recover),
+        )
+        .unwrap();
+        let error = login
+            .run(
+                &mut stream,
+                agent,
+                WorldFormat::default(),
+                Control {
+                    cancelled: &AtomicBool::new(false),
+                    launched_session: &launched_session,
+                },
+                || {
+                    let changed = hello(&mut restored)?;
+                    Ok((&mut restored, changed))
+                },
+                |_| Ok(()),
+            )
+            .err()
+            .unwrap();
+        assert!(error.starts_with("ERR-IG-027:"));
+        assert_eq!(launched_session.load(Ordering::Acquire), 7);
+        assert!(sent_commands(stream).is_empty());
+        let mut sent = Cursor::new(restored.outgoing);
+        assert_eq!(super::read_frame(&mut sent).unwrap().0, 1);
+        assert_eq!(sent.position() as usize, sent.get_ref().len());
+    }
+
+    #[test]
+    fn managed_login_refuses_missing_capability_or_cancellation_before_launch() {
+        for cancelled in [false, true] {
+            let mut stream = FragmentedStream::new(Vec::new());
+            let agent = HelloAck {
+                version: "test".into(),
+                capabilities: if cancelled { 0x1ff } else { 0x1bf },
+                session_count: 0,
+            };
+            let launched_session = AtomicU32::new(0);
+            let login = Login::prepare(
+                "l2.exe",
+                Backend::EnginePacket,
+                1,
+                "Scout",
+                Some(("user", "pw")),
+                "logs",
+                Some(SlotPolicy::Existing),
+            )
+            .unwrap();
+            let error = login
+                .run(
+                    &mut stream,
+                    agent,
+                    WorldFormat::default(),
+                    Control {
+                        cancelled: &AtomicBool::new(cancelled),
+                        launched_session: &launched_session,
+                    },
+                    || panic!("неожиданное восстановление"),
+                    |_| Ok(()),
+                )
+                .err()
+                .unwrap();
+            assert!(error.starts_with(if cancelled {
+                "ERR-IG-025:"
+            } else {
+                "ERR-IG-032:"
+            }));
+            assert!(stream.outgoing.is_empty());
+            assert_eq!(launched_session.load(Ordering::Acquire), 0);
+        }
+    }
+
+    #[test]
+    fn repeated_list_retries_selection_after_delay_using_the_updated_slot() {
+        let mut input = selection_input();
+        input.extend(roster_event(7, 41));
+        input.extend(action_ack(100005));
+        input.extend(character_phase(100006, 2));
+        input.extend(character_phase(100007, 2));
+        input.extend(characters(100008, &[(2, "Pawn", 77)], &[1, 0, 0]));
+        input.extend(action_ack(100009));
+        input.extend(roster_event(7, 41));
+        input.extend(character_phase(100010, 2));
+        input.extend(selected_character("Pawn", 91));
+        input.extend(character_phase(100011, 2));
+        input.extend(action_ack(100012));
+        input.extend(character_phase(100013, 3));
+        let mut stream = FragmentedStream::new(input);
+        let mut events = Vec::new();
+        let started = std::time::Instant::now();
+        run_selection(
+            &mut stream,
+            &std::sync::atomic::AtomicBool::new(false),
+            |event| {
+                events.push(event.to_owned());
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(started.elapsed() >= std::time::Duration::from_millis(1500));
+        assert!(events.iter().any(|e| e.contains("attempt=1 delay_ms=500")));
+        assert!(events.iter().any(|e| e.contains("attempt=2 delay_ms=1000")));
+        assert_eq!(
+            sent_commands(stream),
+            [vec![17, 0, 1, 0, 0, 0], vec![17, 0, 2, 0, 0, 0], vec![8, 0],]
+        );
+    }
+
+    #[test]
+    fn silence_and_another_sessions_list_do_not_trigger_selection() {
+        let mut input = selection_input();
+        input.extend(action_ack(100005));
+        input.extend(character_phase(100006, 2));
+        input.extend(roster_event(8, 41));
+        input.extend(character_phase(100007, 2));
+        input.extend(selected_character("Pawn", 91));
+        input.extend(character_phase(100008, 3));
+        let mut stream = FragmentedStream::new(input);
+        run_selection(
+            &mut stream,
+            &std::sync::atomic::AtomicBool::new(false),
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(sent_commands(stream), [vec![17, 0, 1, 0, 0, 0]]);
+    }
+
+    #[test]
+    fn late_confirmation_during_slot_refresh_prevents_duplicate_selection() {
+        let mut input = selection_input();
+        input.extend(action_ack(100005));
+        input.extend(roster_event(7, 41));
+        input.extend(character_phase(100006, 2));
+        input.extend(character_phase(100007, 2));
+        input.extend(selected_character("Pawn", 91));
+        input.extend(characters(100008, &[], &[0, 0, 0]));
+        input.extend(action_ack(100009));
+        input.extend(character_phase(100010, 2));
+        input.extend(character_phase(100011, 3));
+        let mut stream = FragmentedStream::new(input);
+        run_selection(
+            &mut stream,
+            &std::sync::atomic::AtomicBool::new(false),
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(sent_commands(stream), [vec![17, 0, 1, 0, 0, 0], vec![8, 0]]);
+    }
+
+    #[test]
+    fn cancelling_the_second_wait_stops_before_another_request() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let mut input = selection_input();
+        input.extend(action_ack(100005));
+        input.extend(roster_event(7, 41));
+        input.extend(character_phase(100006, 2));
+        let mut stream = FragmentedStream::new(input);
+        let cancelled = AtomicBool::new(false);
+        let error = run_selection(&mut stream, &cancelled, |event| {
+            if event.contains("attempt=2 delay_ms=1000") {
+                cancelled.store(true, Ordering::Release);
+            }
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(error.contains("отменён оператором"));
+        assert_eq!(sent_commands(stream), [vec![17, 0, 1, 0, 0, 0]]);
+    }
+
+    #[test]
+    fn a_changed_session_or_reassigned_slot_stops_the_retry() {
+        for changed_session in [true, false] {
+            let mut input = selection_input();
+            input.extend(action_ack(100005));
+            input.extend(roster_event(7, 41));
+            input.extend(character_phase(100006, 2));
+            if changed_session {
+                input.extend(frame(0x51, 100007, &0u16.to_le_bytes()));
+            } else {
+                input.extend(character_phase(100007, 2));
+                input.extend(characters(100008, &[(1, "Other", 77)], &[1, 0, 0]));
+            }
+            let mut stream = FragmentedStream::new(input);
+            let error = run_selection(
+                &mut stream,
+                &std::sync::atomic::AtomicBool::new(false),
+                |_| Ok(()),
+            )
+            .unwrap_err();
+            assert!(error.contains(if changed_session {
+                "сессия отсутствует"
+            } else {
+                "исчез из списка"
+            }));
+            assert_eq!(sent_commands(stream), [vec![17, 0, 1, 0, 0, 0]]);
+        }
+    }
+
+    #[test]
+    fn five_returned_lists_exhaust_only_the_slot_selection_budget() {
+        let mut input = character_phase(100001, 2);
+        let rows = [(1, "Pawn", 77)];
+        input.extend(characters(100002, &rows, &[1, 0, 0]));
+        for index in 0..5 {
+            let seq = 100003 + index * 4;
+            input.extend(character_phase(seq, 2));
+            input.extend(characters(seq + 1, &rows, &[1, 0, 0]));
+            input.extend(action_ack(seq + 2));
+            input.extend(roster_event(7, 41 + index));
+            input.extend(character_phase(seq + 3, 2));
+        }
+        let mut stream = FragmentedStream::new(input);
+        let mut waits = Vec::new();
+        let error = run_selection(
+            &mut stream,
+            &std::sync::atomic::AtomicBool::new(false),
+            |event| {
+                if let Some((_, delay)) = event.split_once("delay_ms=") {
+                    waits.push(delay.parse::<u64>().unwrap());
+                }
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert!(error.contains("после пяти попыток"));
+        assert_eq!(waits, [500, 1000, 2000, 4000, 5000]);
+        assert_eq!(sent_commands(stream), vec![vec![17, 0, 1, 0, 0, 0]; 5]);
+    }
+
     #[test]
     fn ls_shared_roster_id_selects_only_the_named_slot_and_checks_confirmation() {
         use super::super::characters::{enter, EntryRequest};
@@ -937,9 +1347,11 @@ mod tests {
             let rows = [(0, "Other", 77), (1, "pAwN", 77), (2, "Third", 77)];
             let mut input = character_phase(100001, 2);
             input.extend(characters(100002, &rows, &[1, 0, 0]));
-            input.extend(action_ack(100003));
+            input.extend(character_phase(100003, 2));
+            input.extend(characters(100004, &rows, &[1, 0, 0]));
+            input.extend(action_ack(100005));
             input.extend(selected_character(confirmed, 91));
-            input.extend(character_phase(100004, 3));
+            input.extend(character_phase(100006, 3));
             let mut stream = FragmentedStream::new(input);
             let mut events = Vec::new();
             let result = enter(
@@ -947,7 +1359,8 @@ mod tests {
                 EntryRequest {
                     session: &super::Session { id: 7, pid: 12 },
                     server: 1,
-                    case: Acceptance::Existing,
+                    name: Acceptance::Existing.character(),
+                    policy: slot_policy(Acceptance::Existing),
                 },
                 &std::sync::atomic::AtomicBool::new(false),
                 || panic!("переподключение при обычном входе"),
@@ -1006,28 +1419,46 @@ mod tests {
                 &[(0, "Pawn", 1), (4, "EidolonTest", 1)],
                 &[1, 1, 1, 0, 0, 0, 0, 0],
             ));
+            second.extend(character_phase(100008, 2));
+            second.extend(characters(
+                100009,
+                &[(0, "Pawn", 1), (4, "EidolonTest", 1)],
+                &[1, 1, 1, 0, 0, 0, 0, 0],
+            ));
             second.extend(selected_character("EidolonTest", 19));
-            second.extend(action_ack(100008));
-            second.extend(character_phase(100009, 2));
             second.extend(action_ack(100010));
-            second.extend(character_phase(100011, 3));
+            second.extend(character_phase(100011, 2));
+            second.extend(action_ack(100012));
+            second.extend(character_phase(100013, 3));
             let mut creates = 0;
+            let mut states = Vec::new();
             let (stream, choice) = super::super::characters::enter(
                 FragmentedStream::new(first),
                 super::super::characters::EntryRequest {
                     session: &session,
                     server: 1,
-                    case: Acceptance::Create,
+                    name: Acceptance::Create.character(),
+                    policy: slot_policy(Acceptance::Create),
                 },
                 &std::sync::atomic::AtomicBool::new(false),
                 || Ok(FragmentedStream::new(second)),
                 |line| {
                     creates += usize::from(line.contains("event=create_requested"));
+                    if line.starts_with("event=roster_state ") {
+                        states.push(line.to_owned());
+                    }
                     Ok(())
                 },
             )
             .unwrap();
             assert_eq!(creates, 1);
+            assert_eq!(states.len(), 3);
+            assert!(states[0].contains("seq=100002 after_create=false count=1 found=false list_ready=true creation_pending=false has_creation=false"));
+            assert!(states[1].contains("seq=100005 after_create=true count=1 found=false list_ready=true creation_pending=true has_creation=false"));
+            assert!(states[2].contains("seq=100007 after_create=true count=2 found=true list_ready=true creation_pending=false has_creation=true creation_ok=true creation_reason=0"));
+            assert!(states
+                .iter()
+                .all(|line| !line.contains("Pawn") && !line.contains("EidolonTest")));
             assert!(choice.created && choice.recovered);
             let mut sent = Cursor::new(stream.outgoing);
             let mut commands = Vec::new();
@@ -1039,6 +1470,49 @@ mod tests {
             }
             assert_eq!(commands, [vec![17, 0, 4, 0, 0, 0], vec![8, 0]]);
         }
+    }
+
+    #[test]
+    fn restored_creation_refusal_is_logged_before_stopping_without_selection() {
+        use crate::release_login::Acceptance;
+        let mut first = character_phase(100001, 2);
+        first.extend(characters(100002, &[(0, "Pawn", 1)], &[1, 0, 0]));
+        first.extend(action_ack(100003));
+        let mut second = character_phase(100004, 2);
+        second.extend(characters(
+            100005,
+            &[(0, "Pawn", 1)],
+            &[1, 1, 0, 7, 0, 0, 0, 0],
+        ));
+        let mut log = Vec::new();
+        let error = super::super::characters::enter(
+            FragmentedStream::new(first),
+            super::super::characters::EntryRequest {
+                session: &Session { id: 7, pid: 12 },
+                server: 1,
+                name: Acceptance::Create.character(),
+                policy: slot_policy(Acceptance::Create),
+            },
+            &AtomicBool::new(false),
+            || Ok(FragmentedStream::new(second)),
+            |line| {
+                log.push(line.to_owned());
+                Ok(())
+            },
+        )
+        .err()
+        .unwrap();
+        assert!(error.contains("reason=7"));
+        assert!(log
+            .last()
+            .unwrap()
+            .ends_with("has_creation=true creation_ok=false creation_reason=7"));
+        assert_eq!(
+            log.iter()
+                .filter(|line| line.starts_with("event=create_requested "))
+                .count(),
+            1
+        );
     }
 
     #[test]
@@ -1073,7 +1547,8 @@ mod tests {
                 super::super::characters::EntryRequest {
                     session: &session,
                     server: 1,
-                    case,
+                    name: case.character(),
+                    policy: slot_policy(case),
                 },
                 &std::sync::atomic::AtomicBool::new(false),
                 || panic!("неожиданный повтор"),
@@ -1101,7 +1576,8 @@ mod tests {
         let request = EntryRequest {
             session: &super::Session { id: 7, pid: 12 },
             server: 1,
-            case: Acceptance::Create,
+            name: Acceptance::Create.character(),
+            policy: slot_policy(Acceptance::Create),
         };
         let result = enter(
             &mut stream,
@@ -1138,15 +1614,23 @@ mod tests {
             let restored = case == Acceptance::Recover;
             let seq = if restored { 100005 } else { 100003 };
             let source = if restored { &mut second } else { &mut first };
-            source.extend(action_ack(seq));
+            source.extend(character_phase(seq, 2));
+            let current = if restored {
+                [(0, "Pawn", 22), (2, "EidolonTest", 22)]
+            } else {
+                roster
+            };
+            source.extend(characters(seq + 1, &current, &[1, 0, 0]));
+            source.extend(action_ack(seq + 2));
             source.extend(selected_character("EidolonTest", 19));
-            source.extend(character_phase(seq + 1, 3));
+            source.extend(character_phase(seq + 3, 3));
             let (stream, choice) = super::super::characters::enter(
                 FragmentedStream::new(first),
                 super::super::characters::EntryRequest {
                     session: &session,
                     server: 1,
-                    case,
+                    name: case.character(),
+                    policy: slot_policy(case),
                 },
                 &std::sync::atomic::AtomicBool::new(false),
                 || {
@@ -1286,6 +1770,129 @@ mod tests {
             position.extend([0; 4]); // Направление.
         }
         frame(0x40, 0, &position)
+    }
+
+    fn npc_approach_event(revision: u32, actor: u32) -> Vec<u8> {
+        let mut event = movement_header(revision, 2);
+        event.extend(26u16.to_le_bytes()); // MovedToPawn.
+        event.extend(actor.to_le_bytes());
+        event.extend(30u32.to_le_bytes());
+        event.extend(3000u32.to_le_bytes());
+        event.extend([0; 12]);
+        frame(0x40, 0, &event)
+    }
+
+    fn npc_dialog_event(id: u32) -> Vec<u8> {
+        let mut event = movement_header(111, 2);
+        event.extend(32u16.to_le_bytes()); // NpcDialog.
+        event.extend(id.to_le_bytes());
+        event.extend(0u32.to_le_bytes()); // Длины HTML и действий передаются как u32.
+        event.extend(1u16.to_le_bytes());
+        event.extend(4u32.to_le_bytes());
+        event.extend(b"test");
+        frame(0x40, 0, &event)
+    }
+
+    fn direct_selection_log(scene: &[u8], replies: Vec<u8>) -> Vec<String> {
+        let mut input = frame(0x53, 6, scene);
+        input.extend(action_ack(7));
+        input.extend(replies);
+        let mut stream = FragmentedStream::new(input);
+        let session = Session { id: 7, pid: 42 };
+        let initial = world_snapshot(scene, 7).unwrap();
+        let mut log = Vec::new();
+        approach_nearest(&mut stream, &session, initial, 80, None, |event| {
+            log.push(event.to_owned());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            stream.incoming.position(),
+            stream.incoming.get_ref().len() as u64
+        );
+        // Ровно один TargetSelect. Ни второй выбор, ни Action, ни движение не нужны.
+        assert_eq!(sent_commands(stream), [vec![6, 0, 30, 0, 0, 0]]);
+        log
+    }
+
+    #[test]
+    fn direct_selection_accepts_nearby_npc_dialog_without_target_change() {
+        // 301 в 0.2.102. Ответ на выбор пришёл между двумя снимками с target_id=0.
+        for distance in [11, 80] {
+            let scene = |revision| approach_snapshot_at("Pawn", revision, 0, 0, distance);
+            let mut replies = frame(0x53, 8, &scene(109));
+            replies.extend(npc_approach_event(110, 20));
+            replies.extend(npc_dialog_event(30));
+            replies.extend(frame(0x53, 9, &scene(112)));
+            let log = direct_selection_log(&scene(106), replies);
+            assert!(log.iter().any(|line| line.contains(
+                "event=npc_interaction_confirmed id=30 revision=111 correlation=object_id"
+            )));
+            assert!(!log
+                .iter()
+                .any(|line| line.starts_with("event=target_confirmed ")));
+            assert!(log.last().unwrap().ends_with("radius=80 moved=false"));
+        }
+    }
+
+    #[test]
+    fn direct_selection_waits_for_real_selection_when_dialog_is_not_proof() {
+        let own = npc_approach_event(110, 20);
+        let page = npc_dialog_event(30);
+        let pair = [own.clone(), page.clone()].concat();
+        let scene = approach_snapshot_at("Pawn", 106, 0, 0, 11);
+        let nearby = approach_snapshot_at("Pawn", 112, 0, 0, 11);
+        let mut attackable = scene.clone();
+        // Последнее поле NPC перед количеством предметов в снимке.
+        let flag = attackable.len() - 3;
+        attackable[flag] = 1;
+        let far = approach_snapshot_at("Pawn", 106, 0, 0, 81);
+        let mut became_attackable = nearby.clone();
+        became_attackable[flag] = 1;
+        for (start, events, snapshot) in [
+            (&scene, page.clone(), nearby.clone()),
+            (&scene, own.clone(), nearby.clone()),
+            (
+                &scene,
+                [npc_approach_event(106, 20), page.clone()].concat(),
+                nearby.clone(),
+            ),
+            (
+                &scene,
+                [npc_approach_event(110, 40), page].concat(),
+                nearby.clone(),
+            ),
+            (&scene, [own, npc_dialog_event(40)].concat(), nearby.clone()),
+            (&attackable, pair.clone(), nearby.clone()),
+            (&scene, pair.clone(), became_attackable),
+            (&far, pair.clone(), nearby),
+            (
+                &scene,
+                pair.clone(),
+                approach_snapshot_at("Pawn", 112, 40, 0, 11),
+            ),
+            (
+                &scene,
+                pair.clone(),
+                approach_snapshot_at("Pawn", 110, 0, 0, 11),
+            ),
+            (&scene, pair, approach_snapshot_at("Pawn", 112, 0, 0, 81)),
+        ] {
+            let mut replies = events;
+            replies.extend(frame(0x53, 8, &snapshot));
+            replies.extend(frame(
+                0x53,
+                9,
+                &approach_snapshot_at("Pawn", 113, 30, 0, 11),
+            ));
+            let log = direct_selection_log(start, replies);
+            assert!(log
+                .iter()
+                .any(|line| line == "event=target_confirmed id=30"));
+            assert!(!log
+                .iter()
+                .any(|line| line.starts_with("event=npc_interaction_confirmed ")));
+        }
     }
 
     #[test]
@@ -2032,9 +2639,17 @@ mod tests {
     }
 
     #[test]
-    fn launch_without_login_uses_empty_settings_and_stops_at_launch_ack() {
+    fn launch_without_login_checks_the_same_session_without_entering_the_world() {
+        for (pid, phase, expected) in [(42, 1, "Login"), (42, 0, "Disconnected"), (12, 1, "")] {
+            check_launch_without_login(pid, phase, expected);
+        }
+    }
+
+    fn check_launch_without_login(pid: u32, phase: u8, expected: &str) {
         let mut input = ack(1, 0x1ff, 1);
+        input.extend(self::phase(7, 1));
         input.extend(launch_ack());
+        input.extend(session_list(3, pid, phase));
         let mut stream = FragmentedStream::new(input);
         let agent = handshake(&mut stream, 0, |_| Ok(())).unwrap();
         let request = launch_payload(
@@ -2049,10 +2664,119 @@ mod tests {
         .unwrap();
 
         assert!(request.ends_with(&[0; 19]));
-        let (_, session) =
-            super::launch_and_login(&mut stream, agent, request, false, |_| {}, |_| Ok(()))
-                .unwrap();
-        assert_eq!((session.id, session.pid), (7, 42));
+        let login = Login::prepare(
+            "l2.exe",
+            Backend::EnginePacket,
+            1,
+            "not used",
+            None,
+            "logs",
+            None,
+        )
+        .unwrap();
+        assert_eq!(login.server(), None);
+        let mut log = Vec::new();
+        let result = login.run(
+            &mut stream,
+            agent,
+            WorldFormat::default(),
+            Control {
+                cancelled: &AtomicBool::new(false),
+                launched_session: &AtomicU32::new(0),
+            },
+            || panic!("неожиданное восстановление"),
+            |line| {
+                log.push(line.to_owned());
+                Ok(())
+            },
+        );
+        if pid != 42 {
+            assert!(result.err().unwrap().starts_with("ERR-IG-022"));
+            assert!(!log
+                .iter()
+                .any(|line| line.starts_with("event=launch_phase ")));
+            return;
+        }
+        assert!(log
+            .iter()
+            .any(|entry| entry.contains("phase=Login phase_code=1 reason=0 buffered=true")));
+        assert!(log.contains(&format!(
+            "event=launch_phase session_id=7 pid=42 phase={expected} phase_code={phase} source=ListSessionsAck"
+        )));
+        if phase != 1 {
+            assert!(result.err().unwrap().starts_with("ERR-IG-022"));
+            return;
+        }
+        let mut outcome = result.unwrap();
+        assert_eq!((outcome.session.id, outcome.session.pid), (7, 42));
+        assert!(outcome.selection.is_none() && outcome.snapshot.is_none());
+        let mut expected_frames = frame(0x10, 2, &request);
+        expected_frames.extend(frame(0x50, 3, &[]));
+        assert!(outcome.stream.outgoing.ends_with(&expected_frames));
+        let started = std::time::Instant::now() - Duration::from_secs(121);
+        let cancelled = AtomicBool::new(true);
+        assert!(outcome
+            .recheck_login_phase(started, &cancelled, |_| Ok(()))
+            .is_err());
+        assert!(outcome.stream.outgoing.ends_with(&expected_frames));
+
+        let mut second = self::phase(99, 3);
+        second.extend(self::phase(7, 1));
+        second.extend(session_list(4, 42, 1));
+        outcome.stream.incoming = Cursor::new(second);
+        outcome
+            .recheck_login_phase(started, &AtomicBool::new(false), |line| {
+                log.push(line.to_owned());
+                Ok(())
+            })
+            .unwrap();
+        expected_frames.extend(frame(0x50, 4, &[]));
+        assert!(outcome.stream.outgoing.ends_with(&expected_frames));
+        assert!(log
+            .last()
+            .unwrap()
+            .starts_with("event=login_phase_retained session_id=7 pid=42 "));
+    }
+
+    #[test]
+    fn manual_login_recheck_rejects_another_pid_changed_phase_or_session_error() {
+        let mut failure = movement_header(3, 3);
+        failure.extend(5u32.to_le_bytes());
+        put_string(&mut failure, "private").unwrap();
+        let mut error_then_login = frame(0x40, 0, &failure);
+        error_then_login.extend(session_list(4, 42, 1));
+        for reply in [
+            session_list(4, 43, 1),
+            session_list(4, 42, 2),
+            error_then_login,
+        ] {
+            let mut outcome = super::super::login::Outcome {
+                stream: FragmentedStream::new(reply),
+                session: Session { id: 7, pid: 42 },
+                agent: HelloAck {
+                    version: "test".into(),
+                    capabilities: 0,
+                    session_count: 1,
+                },
+                selection: None,
+                snapshot: None,
+            };
+            let error = outcome
+                .recheck_login_phase(
+                    std::time::Instant::now() - Duration::from_secs(121),
+                    &AtomicBool::new(false),
+                    |line| {
+                        assert!(
+                            !line.contains("private") && !line.contains("login_phase_retained")
+                        );
+                        Ok(())
+                    },
+                )
+                .unwrap_err();
+            assert!(error.starts_with("ERR-IG-022"), "{error}");
+            assert!(!error.contains("private"));
+            assert_eq!(outcome.stream.outgoing, frame(0x50, 4, &[]));
+        }
     }
 
     #[test]

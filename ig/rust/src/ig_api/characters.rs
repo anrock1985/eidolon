@@ -4,24 +4,26 @@ use super::live_state::{
     character_state, request_with_events, session_state, Character, CharacterState,
 };
 use super::protocol::{put_string, take, take_string, Session, INVALID_FRAME, SESSION_EVENT};
-use crate::release_login::Acceptance;
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
 const POLL: Duration = Duration::from_millis(200);
 const ROSTER_TIMEOUT: Duration = Duration::from_secs(20);
+const SELECTION_TIMEOUT: Duration = Duration::from_secs(45);
+const SELECT_DELAYS_MS: [u64; 5] = [500, 1000, 2000, 4000, 5000];
 const LS_SLOT_LIMIT: usize = 7;
 
 struct Choice<'a> {
     session: &'a Session,
     cancelled: &'a AtomicBool,
     server: u8,
-    case: Acceptance,
+    name: &'a str,
     seq: u32,
     selecting: bool,
+    last_list_revision: Option<u32>,
+    list_returned: bool,
     selected_id: Option<u32>,
     in_game: bool,
 }
@@ -31,15 +33,15 @@ impl Choice<'_> {
         if kind != SESSION_EVENT || u32::from_le_bytes(take(&mut bytes)?) != self.session.id {
             return Ok(());
         }
-        let _revision = take::<4>(&mut bytes)?;
+        let revision = u32::from_le_bytes(take(&mut bytes)?);
         match u16::from_le_bytes(take(&mut bytes)?) {
             1 => {
                 let [phase] = take(&mut bytes)?;
                 let reason = u32::from_le_bytes(take(&mut bytes)?);
-                if phase == 4 || phase == 0 && (reason != 0 || self.selecting) {
+                if phase == 4 || phase == 0 && reason != 0 || phase < 2 && self.selecting {
                     return Err(format!("ERR-IG-023: сессия завершена, причина {reason}"));
                 }
-                self.in_game = phase == 3;
+                self.in_game |= phase == 3;
             }
             2 if u16::from_le_bytes(take(&mut bytes)?) == 24 => {
                 let name = take_string(&mut bytes)?;
@@ -48,7 +50,7 @@ impl Choice<'_> {
                     || !self.selecting
                     || id == 0
                     || self.selected_id.is_some_and(|previous| previous != id)
-                    || !name.eq_ignore_ascii_case(self.case.character())
+                    || !name.eq_ignore_ascii_case(self.name)
                 {
                     return Err("ERR-IG-022: подтверждён другой персонаж".into());
                 }
@@ -57,6 +59,26 @@ impl Choice<'_> {
             3 => {
                 let status = u32::from_le_bytes(take(&mut bytes)?);
                 return Err(format!("ERR-IG-022: ошибка входа IG, status={status}"));
+            }
+            4 => {
+                // Событие разрешает пересмотреть выбор. Слот берём только из QueryCharacters.
+                let count = usize::from(u16::from_le_bytes(take(&mut bytes)?));
+                if count > LS_SLOT_LIMIT {
+                    return Err(INVALID_FRAME.into());
+                }
+                for _ in 0..count {
+                    take::<4>(&mut bytes)?;
+                    take_string(&mut bytes)?;
+                    take::<4>(&mut bytes)?;
+                }
+                if !bytes.is_empty() {
+                    return Err(INVALID_FRAME.into());
+                }
+                if self.last_list_revision != Some(revision) {
+                    self.last_list_revision = Some(revision);
+                    self.list_returned =
+                        self.selecting && self.selected_id.is_none() && !self.in_game;
+                }
             }
             5 => {
                 let [ok] = take(&mut bytes)?;
@@ -78,9 +100,7 @@ impl Choice<'_> {
     ) -> Result<Vec<u8>, String> {
         // Оператор мог остановить вход, пока рабочий поток получал список.
         // Не ждём, пока основной поток закроет канал после очередного опроса.
-        if self.cancelled.load(Ordering::Acquire) {
-            return Err("ERR-IG-025: выбор персонажа отменён оператором".into());
-        }
+        self.check_cancelled()?;
         self.seq += 1;
         request_with_events(io, kind, kind + 1, self.seq, payload, |ty, event| {
             self.observe(ty, event)
@@ -115,12 +135,23 @@ impl Choice<'_> {
             if phase == 2 {
                 let reply = self.request(io, 0x54, &self.session.id.to_le_bytes())?;
                 let state = character_state(&reply, self.session.id)?;
+                let expected_present = find(&state, self.name).is_some();
+                // Сохраняем и промежуточный ответ, и отказ до выхода из проверки.
+                let result = match state.creation {
+                    Some((ok, reason)) => {
+                        format!("has_creation=true creation_ok={ok} creation_reason={reason}")
+                    }
+                    None => "has_creation=false".to_owned(),
+                };
+                record(&format!(
+                    "event=roster_state session_id={} seq={} after_create={after_create} count={} found={expected_present} list_ready={} creation_pending={} {result}",
+                    self.session.id, self.seq, state.entries.len(), state.ready, state.pending
+                ))?;
                 if let Some((false, reason)) = state.creation {
                     return Err(format!("ERR-IG-022: создание отклонено, reason={reason}"));
                 }
                 if state.ready && !state.pending {
                     validate(&state.entries, record)?;
-                    let expected_present = find(&state, self.case.character()).is_some();
                     if state.creation.is_some() && expected_present
                         || !after_create && state.creation.is_none()
                     {
@@ -166,29 +197,122 @@ impl Choice<'_> {
         Ok(())
     }
 
+    fn wait(&self, delay: Duration, deadline: Instant) -> Result<(), String> {
+        let until = (Instant::now() + delay).min(deadline);
+        while Instant::now() < until {
+            self.check_cancelled()?;
+            thread::sleep(
+                until
+                    .saturating_duration_since(Instant::now())
+                    .min(Duration::from_millis(50)),
+            );
+        }
+        self.check_cancelled()
+    }
+
+    fn check_cancelled(&self) -> Result<(), String> {
+        if self.cancelled.load(Ordering::Acquire) {
+            return Err("ERR-IG-025: выбор персонажа отменён оператором".into());
+        }
+        Ok(())
+    }
+
+    fn refresh_slot(
+        &mut self,
+        io: &mut (impl Read + Write),
+        created: bool,
+        record: &mut impl FnMut(&str) -> Result<(), String>,
+    ) -> Result<Option<(u32, u32)>, String> {
+        let reply = self.request(io, 0x54, &self.session.id.to_le_bytes())?;
+        if self.in_game || self.selected_id.is_some() {
+            return Ok(None);
+        }
+        let state = character_state(&reply, self.session.id)?;
+        if !state.ready
+            || state.pending
+            || matches!(state.creation, Some((false, _)))
+            || created && state.creation.is_none()
+        {
+            return Err("ERR-IG-022: актуальный список перед выбором не подтверждён".into());
+        }
+        validate(&state.entries, record)?;
+        let character =
+            find(&state, self.name).ok_or("ERR-IG-022: персонаж исчез из списка перед выбором")?;
+        Ok(Some((character.slot, character.id)))
+    }
+
     fn select(
         &mut self,
         io: &mut (impl Read + Write),
-        character: &Character,
-    ) -> Result<u32, String> {
-        self.selecting = true;
-        self.command(io, 17, &character.slot.to_le_bytes())?;
-        let deadline = Instant::now() + Duration::from_secs(45);
+        created: bool,
+        record: &mut impl FnMut(&str) -> Result<(), String>,
+    ) -> Result<bool, String> {
+        let deadline = Instant::now() + SELECTION_TIMEOUT;
+        let mut attempts = 0;
+        let mut roster_id = None;
         let mut enter_sent = false;
-        loop {
+        let mut next_delay = Some(SELECT_DELAYS_MS[0]);
+        while Instant::now() < deadline {
+            let scheduled = next_delay.take();
+            if let Some(delay) = scheduled {
+                record(&format!(
+                    "event=character_select_wait attempt={} delay_ms={delay}",
+                    attempts + 1
+                ))?;
+                self.wait(Duration::from_millis(delay), deadline)?;
+            }
+            // Вместе с ответами могут прийти запоздалые CharacterSelected и InGame.
+            if Instant::now() >= deadline {
+                break;
+            }
             let phase = self.phase(io)?;
             if let (3, Some(id)) = (phase, self.selected_id) {
-                return Ok(id);
+                return Ok(roster_id == Some(id));
             }
-            if !matches!(phase, 2 | 3) || Instant::now() >= deadline {
-                return Err("ERR-IG-025: выбор персонажа и вход в мир не подтверждены".into());
+            if !matches!(phase, 2 | 3) {
+                return Err("ERR-IG-023: стадия выбора изменилась во время входа".into());
             }
-            if self.selected_id.is_some() && phase == 2 && !self.in_game && !enter_sent {
+            self.in_game |= phase == 3;
+            if scheduled.is_some() && !self.in_game && self.selected_id.is_none() {
+                if let Some((slot, id)) = self.refresh_slot(io, created, record)? {
+                    if Instant::now() >= deadline {
+                        break;
+                    }
+                    self.list_returned = false;
+                    self.selecting = true;
+                    attempts += 1;
+                    roster_id = Some(id);
+                    record(&format!(
+                        "event=character_select_requested attempt={attempts} slot={slot}"
+                    ))?;
+                    self.command(io, 17, &slot.to_le_bytes())?;
+                    continue;
+                }
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            if self.selected_id.is_some() && !self.in_game && !enter_sent {
+                record("event=enter_world_requested")?;
                 self.command(io, 8, &[])?;
                 enter_sent = true;
+                continue;
             }
-            thread::sleep(POLL);
+            if self.list_returned && self.selected_id.is_none() && !self.in_game {
+                record(&format!("event=character_list_returned attempt={attempts}"))?;
+                next_delay = SELECT_DELAYS_MS.get(attempts).copied();
+                if next_delay.is_none() {
+                    return Err(
+                        "ERR-IG-025: после пяти попыток выбора снова получен список персонажей"
+                            .into(),
+                    );
+                }
+                continue;
+            }
+            self.list_returned = false;
+            self.wait(POLL, deadline)?;
         }
+        Err("ERR-IG-025: выбор персонажа и вход в мир не подтверждены за 45 секунд".into())
     }
 }
 
@@ -250,48 +374,18 @@ pub(super) struct Selection {
     pub recovered: bool,
 }
 
-fn identity_path(directory: &Path) -> Result<PathBuf, String> {
-    Ok(directory
-        .parent()
-        .ok_or("ERR-IG-024: нет каталога журналов")?
-        .join(format!("ls-{}.id", Acceptance::Create.character())))
-}
-
-pub(super) fn read_world_id(directory: &Path) -> Result<u32, String> {
-    // В 0.2.100 файл содержал число из списка. Оно не подтверждает ID мира.
-    let value = std::fs::read_to_string(identity_path(directory)?)
-        .map_err(|_| "ERR-IG-022: нет подтверждённого ID мира из пункта 302")?;
-    value
-        .trim()
-        .strip_prefix("world_id=")
-        .and_then(|id| id.parse().ok())
-        .filter(|&id| id != 0)
-        .ok_or_else(|| "ERR-IG-022: устаревший или неверный ID мира из пункта 302".into())
-}
-
-impl Selection {
-    // Вызывается после проверки сервера, сессии и имени в снимке InGame.
-    pub(super) fn verify_world_id(
-        &self,
-        directory: &Path,
-        world_id: u32,
-        expected: Option<u32>,
-    ) -> Result<(), String> {
-        if world_id == 0 || expected.is_some_and(|id| id != world_id) {
-            return Err("ERR-IG-022: ID персонажа в мире не подтверждён".into());
-        }
-        if self.created {
-            std::fs::write(identity_path(directory)?, format!("world_id={world_id}\n"))
-                .map_err(|error| format!("ERR-IG-024: не сохранён ID персонажа: {error}"))?;
-        }
-        Ok(())
-    }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SlotPolicy {
+    Existing,
+    Recover,
+    CreateIfMissing { required: &'static str },
 }
 
 pub(super) struct EntryRequest<'a> {
     pub session: &'a Session,
     pub server: u8,
-    pub case: Acceptance,
+    pub name: &'a str,
+    pub policy: SlotPolicy,
 }
 
 pub(super) fn enter<S: Read + Write>(
@@ -304,20 +398,22 @@ pub(super) fn enter<S: Read + Write>(
     let EntryRequest {
         session,
         server,
-        case,
+        name,
+        policy,
     } = request;
     let mut choice = Choice {
         cancelled,
         session,
         server,
-        case,
+        name,
         seq: 100_000,
         selecting: false,
+        last_list_revision: None,
+        list_returned: false,
         selected_id: None,
         in_game: false,
     };
     let initial = choice.roster(&mut io, false, &mut record)?;
-    let name = case.character();
     let existing = find(&initial, name);
     record(&format!(
         "event=initial_roster session={} count={} found={}",
@@ -328,7 +424,7 @@ pub(super) fn enter<S: Read + Write>(
     let refreshed;
     let mut recovered = false;
     let character = if let Some(entry) = existing {
-        if case == Acceptance::Recover {
+        if policy == SlotPolicy::Recover {
             drop(io);
             record("event=restore_requested reason=controlled_disconnect repeat_create=false")?;
             io = reconnect()?;
@@ -339,16 +435,18 @@ pub(super) fn enter<S: Read + Write>(
             entry
         }
     } else {
-        if case != Acceptance::Create {
+        let SlotPolicy::CreateIfMissing { required } = policy else {
             return Err(
                 "ERR-IG-022: персонажа профиля нет, создание в этом сценарии запрещено".into(),
             );
-        }
+        };
         if initial.entries.is_empty()
             || initial.entries.len() >= LS_SLOT_LIMIT
-            || find(&initial, "Pawn").is_none()
+            || find(&initial, required).is_none()
         {
-            return Err("ERR-IG-022: ожидается список с Pawn и свободным слотом".into());
+            return Err(
+                "ERR-IG-022: ожидается список с обязательным персонажем и свободным слотом".into(),
+            );
         }
         let mut fields = Vec::new();
         put_string(&mut fields, name)?;
@@ -375,11 +473,10 @@ pub(super) fn enter<S: Read + Write>(
         character.slot,
         existing.is_none()
     ))?;
-    let selected_id = choice.select(&mut io, character)?;
+    let matches_roster_id = choice.select(&mut io, existing.is_none(), &mut record)?;
     record(&format!(
         "event=character_entered session={} name_confirmed=true selection_matches_roster_id={}",
-        session.id,
-        selected_id == character.id
+        session.id, matches_roster_id
     ))?;
     Ok((
         io,
@@ -388,40 +485,4 @@ pub(super) fn enter<S: Read + Write>(
             recovered,
         },
     ))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn repeat_requires_the_world_id_from_creation_and_never_overwrites_it() {
-        let root = crate::run_log::create_run_directory(&std::env::temp_dir(), "world-id").unwrap();
-        let attempt = root.join("stage1-login-302");
-        let marker = identity_path(&attempt).unwrap();
-        for invalid in ["77", "world_id=0", "world_id=bad"] {
-            std::fs::write(&marker, invalid).unwrap();
-            assert!(read_world_id(&attempt).is_err());
-        }
-        let creation = Selection {
-            created: true,
-            recovered: true,
-        };
-        creation.verify_world_id(&attempt, 120, None).unwrap();
-        let expected = read_world_id(&attempt).unwrap();
-        assert_eq!(expected, 120);
-
-        let repeat = Selection {
-            created: false,
-            recovered: false,
-        };
-        repeat
-            .verify_world_id(&attempt, 120, Some(expected))
-            .unwrap();
-        assert!(repeat
-            .verify_world_id(&attempt, 77, Some(expected))
-            .is_err());
-        assert_eq!(read_world_id(&attempt).unwrap(), expected);
-        std::fs::remove_dir_all(root).unwrap();
-    }
 }

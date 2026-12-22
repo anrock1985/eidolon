@@ -173,18 +173,23 @@ impl ActionRun {
             world.own.id, target.id, world.revision
         ))?;
         check_distance(squared, self.distance_limit())?;
-        let mut selection =
-            if self.navigator.is_some() && target.kind == 2 && world.target_id != target.id {
-                Evidence::Selection {
-                    target: target.id,
-                    before: world.revision,
-                    approach: None,
-                    dialog: None,
-                    linked: None,
-                }
-            } else {
-                Evidence::Idle
-            };
+        // Выбор уже близкого мирного NPC может сразу открыть разговор без выделения.
+        let direct = self.navigator.is_none();
+        let mut selection = if target.kind == 2
+            && !target.attackable
+            && world.target_id != target.id
+            && (!direct || squared <= radius_squared)
+        {
+            Evidence::Selection {
+                target: target.id,
+                before: world.revision,
+                approach: None,
+                dialog: None,
+                linked: None,
+            }
+        } else {
+            Evidence::Idle
+        };
         let selection_started = Instant::now();
         if world.target_id != target.id {
             self.command(stream, 6, &target.id.to_le_bytes(), &mut selection)?;
@@ -202,30 +207,39 @@ impl ActionRun {
                     self.route_position.unwrap_or(snapshot.own.position),
                 );
             }
+            let current = current_target(&snapshot, target.id)?;
+            if direct
+                && (snapshot.target_id != 0
+                    || current.kind != 2
+                    || current.attackable
+                    || distance_squared(snapshot.own.position, current.position) > radius_squared)
+            {
+                // После потери условий нужна обычная проверка выделения.
+                selection = Evidence::Idle;
+            }
             if let Some((revision, correlation)) = selection.confirmed_dialog(&snapshot) {
-                if !target.attackable {
-                    candidate.confirm(&world, &snapshot)?;
-                    if candidate.actor.kind != 2 || candidate.actor.attackable {
-                        return Err("ERR-IG-022: изменился тип цели диалога".into());
-                    }
-                    self.interaction_target = Some(target.id);
-                    self.steering
-                        .dialogs
-                        .push(selection_started.elapsed().as_micros() as u64);
-                    record(&format!(
-                        "event=npc_interaction_confirmed id={} revision={revision} correlation={correlation}",
-                        target.id
-                    ))?;
-
-                    return Ok(target.id);
+                candidate.confirm(&world, &snapshot)?;
+                if candidate.actor.kind != 2 || candidate.actor.attackable {
+                    return Err("ERR-IG-022: изменился тип цели диалога".into());
                 }
+                self.interaction_target = Some(target.id);
+                self.steering
+                    .dialogs
+                    .push(selection_started.elapsed().as_micros() as u64);
+                record(&format!(
+                    "event=npc_interaction_confirmed id={} revision={revision} correlation={correlation}",
+                    target.id
+                ))?;
+                if direct {
+                    break snapshot;
+                }
+                return Ok(target.id);
             }
             if snapshot.target_id == target.id {
                 candidate.confirm(&world, &snapshot)?;
                 record(&format!("event=target_confirmed id={}", target.id))?;
                 break snapshot;
             }
-            let current = current_target(&snapshot, target.id)?;
             // Рядом с NPC запрос выбора может не дать ни выделения, ни диалога.
             // Такой снимок допускает только проверку близости, без новой команды.
             if self.navigator.is_some()

@@ -1,4 +1,5 @@
 use super::channel::{self, Frame, Metrics};
+use super::login::{Control, Login, Outcome};
 use super::{live_actions, live_state, protocol, ActionPlan};
 use crate::release_login::Acceptance;
 use crate::run_log::RunLog;
@@ -19,23 +20,19 @@ use windows_sys::Win32::{
     },
 };
 
-pub(super) struct WorldCheck {
-    pub directory: std::path::PathBuf,
-    pub server_id: u8,
-    pub character: String,
-    pub actions: Option<ActionPlan>,
-}
-
 pub(super) fn login(
     pipe: &str,
-    world_check: Option<WorldCheck>,
-    payload: Vec<u8>,
+    directory: std::path::PathBuf,
+    actions: Option<ActionPlan>,
+    request: Login,
     log: Arc<RunLog>,
     cancelled: &Arc<std::sync::atomic::AtomicBool>,
     launched_session: Arc<std::sync::atomic::AtomicU32>,
 ) -> Result<String, String> {
+    let server = request.server();
+    let actions = server.and(actions);
     let mapped = matches!(
-        world_check.as_ref().and_then(|check| check.actions),
+        actions,
         Some(ActionPlan::ApproachOnMap(_) | ActionPlan::CityTour | ActionPlan::RouteAndChat { .. })
     );
     let deadline = Instant::now() + Duration::from_secs(15);
@@ -47,7 +44,7 @@ pub(super) fn login(
         Ok(((guard, stream), agent))
     };
     let legacy = std::env::var("EIDOLON_LEGACY_DOORS").as_deref() == Ok("1");
-    let ((_guard, mut stream), agent, extended) = protocol::negotiate_doors(mapped, legacy, open)?;
+    let ((_guard, stream), agent, extended) = protocol::negotiate_doors(mapped, legacy, open)?;
     let doors = mapped && agent.capabilities & protocol::AGENT_CAP_DOORS != 0;
     let format = live_state::WorldFormat::negotiated(extended, agent.capabilities);
     log.record(format_args!(
@@ -68,9 +65,6 @@ pub(super) fn login(
         ))?;
     }
     let worker_log = Arc::clone(&log);
-    let automatic = world_check.is_some();
-    let server = world_check.as_ref().map(|check| check.server_id);
-    let actions = world_check.as_ref().and_then(|check| check.actions);
     let acceptance = match actions {
         Some(ActionPlan::Acceptance(case)) => Some(case),
         _ => None,
@@ -80,18 +74,15 @@ pub(super) fn login(
             "event=acceptance_started scenario={} mode=live",
             case.code()
         ))?;
-        if agent.capabilities & 0x0040 == 0 {
-            return Err("ERR-IG-032: нет AGENT_CAP_CREATE_CHARACTER для выбора слота".into());
-        }
     }
     if actions.is_some_and(|plan| !matches!(plan, ActionPlan::Capture))
         && agent.capabilities & live_actions::CLIENT_MOVEMENT_CAPABILITY == 0
     {
         return Err("ERR-IG-032: сервис IG не поддерживает AGENT_CAP_CLIENT_MOVEMENT".into());
     }
-    let expected_world_id = match (&world_check, acceptance) {
-        (Some(check), Some(Acceptance::Recover | Acceptance::Repeat)) => {
-            Some(super::characters::read_world_id(&check.directory)?)
+    let expected_world_id = match acceptance {
+        Some(Acceptance::Recover | Acceptance::Repeat) => {
+            Some(super::acceptance_login::read_world_id(&directory)?)
         }
         _ => None,
     };
@@ -108,88 +99,62 @@ pub(super) fn login(
     // При выходе по дедлайну отменяем обе операции канала.
     thread::Builder::new()
         .spawn(move || {
-            let result = protocol::launch_and_login(
-                &mut stream,
-                agent,
-                payload,
-                automatic && acceptance.is_none(),
-                |id| {
-                    launched_session.store(id, std::sync::atomic::Ordering::Release);
-                },
-                |event| worker_log.record(event),
-            )
-            .and_then(|(agent, session)| {
-                let mut selection = None;
-                let mut stream = if let (Some(case), Some(check)) = (acceptance, &world_check) {
-                    let (restored, chosen) = super::characters::enter(
-                        stream,
-                        super::characters::EntryRequest {
-                            session: &session,
-                            server: check.server_id,
-                            case,
-                        },
-                        &worker_cancelled,
-                        || {
-                            let (channel, hello) = connect_and_handshake(
-                                &recovery_pipe,
-                                0,
-                                &worker_log,
-                                recovery_stop,
-                                Instant::now() + Duration::from_secs(15),
-                            )?;
-                            if hello.version != agent.version
-                                || hello.capabilities != agent.capabilities
-                            {
-                                return Err(
-                                    "ERR-IG-027: изменился профиль API IG после обрыва".into()
-                                );
-                            }
-                            Ok(channel)
-                        },
-                        |event| worker_log.record(event),
-                    )?;
-                    selection = Some(chosen);
-                    restored
-                } else {
-                    stream
-                };
-                let snapshot = world_check
-                    .map(|check| {
-                        live_state::verify_in_game(
-                            &mut stream,
-                            &session,
-                            check.server_id,
-                            &check.character,
-                            format,
-                            |event| worker_log.record(event),
+            let result = request
+                .run(
+                    stream,
+                    agent,
+                    format,
+                    Control {
+                        cancelled: &worker_cancelled,
+                        launched_session: &launched_session,
+                    },
+                    || {
+                        connect_and_handshake(
+                            &recovery_pipe,
+                            0,
+                            &worker_log,
+                            recovery_stop,
+                            Instant::now() + Duration::from_secs(15),
                         )
-                        .and_then(|mut snapshot| {
-                            if let Some(chosen) = &selection {
-                                chosen.verify_world_id(
-                                    &check.directory,
-                                    snapshot.own.id,
-                                    expected_world_id,
-                                )?;
-                                worker_log.record(format_args!(
-                                    "event=verified_character world_id={} created={} recovered={}",
-                                    snapshot.own.id, chosen.created, chosen.recovered
-                                ))?;
-                            }
-                            snapshot.run_dir = Some((check.directory, doors));
-                            Ok::<_, String>(snapshot)
-                        })
-                    })
-                    .transpose()?;
-                Ok((stream, agent, session, snapshot, selection))
-            });
+                    },
+                    |event| worker_log.record(event),
+                )
+                .and_then(|mut outcome| {
+                    if let Some(snapshot) = &mut outcome.snapshot {
+                        if let (Some(_), Some(chosen)) = (acceptance, &outcome.selection) {
+                            chosen.verify_world_id(
+                                &directory,
+                                snapshot.own.id,
+                                expected_world_id,
+                            )?;
+                            worker_log.record(format_args!(
+                                "event=verified_character world_id={} created={} recovered={}",
+                                snapshot.own.id, chosen.created, chosen.recovered
+                            ))?;
+                        }
+                        snapshot.run_dir = Some((directory, doors));
+                    } else if server.is_none() {
+                        println!("Клиент запущен без автовхода. Подтверждена стадия Login. Не входите в игру. Повторная проверка через 121 секунду. Enter остановит проверку досрочно.");
+                        outcome.recheck_login_phase(Instant::now(), &worker_cancelled, |event| {
+                            worker_log.record(event)
+                        })?;
+                    }
+                    Ok(outcome)
+                });
             let _ = result_sender.send(result);
         })
         .map_err(|error| format!("ERR-IG-023: не удалось начать вход: {error}"))?;
 
     let login_deadline = Instant::now() + Duration::from_secs(360);
-    let (mut stream, hello, session, snapshot, selection) = loop {
+    let Outcome {
+        mut stream,
+        agent: hello,
+        session,
+        snapshot,
+        selection,
+    } = loop {
         if cancelled.load(std::sync::atomic::Ordering::Acquire)
-            && acceptance.is_some()
+            && (acceptance.is_some() || server.is_none())
             && session_for_stop.load(std::sync::atomic::Ordering::Acquire) != 0
         {
             return Err("ERR-IG-025: отмена проверки этапа 1".into());
@@ -210,7 +175,7 @@ pub(super) fn login(
     if cancelled.load(std::sync::atomic::Ordering::Acquire) {
         return Err("ERR-IG-025: вход отменён оператором".into());
     }
-    let outcome = if automatic {
+    let outcome = if snapshot.is_some() {
         "in_game"
     } else {
         "client_launched_without_login"

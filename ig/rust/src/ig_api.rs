@@ -1,4 +1,6 @@
 #[cfg(any(test, windows))]
+mod acceptance_login;
+#[cfg(any(test, windows))]
 mod channel;
 #[cfg(any(test, windows))]
 mod characters;
@@ -13,6 +15,8 @@ pub(crate) use windows::close_release_session;
 mod live_actions;
 #[cfg(any(test, windows))]
 mod live_state;
+#[cfg(any(test, windows))]
+mod login;
 #[cfg(any(test, windows))]
 mod protocol;
 
@@ -212,23 +216,29 @@ fn login_configured(
         settings.backend as u32,
         settings.credentials.is_some()
     ))?;
+    let selection = match settings.actions {
+        Some(ActionPlan::Acceptance(case)) => {
+            if settings.character != case.character() {
+                return Err("ERR-IG-001: имя не соответствует профилю проверки".into());
+            }
+            Some(acceptance_login::slot_policy(case))
+        }
+        _ => None,
+    };
+    let request = login::Login::prepare(
+        settings.game_path,
+        settings.backend,
+        settings.server_id,
+        settings.character,
+        settings.credentials,
+        agent_log_dir,
+        selection,
+    )?;
     windows::login(
         settings.pipe,
-        settings.credentials.map(|_| windows::WorldCheck {
-            server_id: settings.server_id,
-            character: settings.character.to_owned(),
-            actions: settings.actions,
-            directory: directory.to_owned(),
-        }),
-        protocol::launch_payload(
-            settings.game_path,
-            settings.backend,
-            settings.server_id,
-            settings.character,
-            settings.credentials,
-            agent_log_dir,
-            !matches!(settings.actions, Some(ActionPlan::Acceptance(_))),
-        )?,
+        directory.to_owned(),
+        settings.actions,
+        request,
         Arc::clone(log),
         cancelled,
         settings.launched_session,
