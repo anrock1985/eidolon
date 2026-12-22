@@ -1,10 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="980" height="680" viewBox="0 0 980 680">
-  <title>Поиск пути к Martin на карте запуска 0.2.37</title>
-  <desc>Четыре изолированных NPC к востоку от старта. К Martin маршрут идёт сначала на север, затем огибает препятствия с востока и поворачивает на юго-запад.</desc>
+  <title>Выбор доступной цели</title>
+  <desc>Четыре изолированных NPC к востоку от старта. К доступной цели маршрут идёт сначала на север, затем огибает препятствия с востока и поворачивает на юго-запад.</desc>
   <rect width="980" height="680" fill="white"/>
   <g font-family="Arial, sans-serif" fill="#15314b">
-    <text x="24" y="34" font-size="24" font-weight="bold">От Pawn к Martin в обход стены</text>
-    <text x="24" y="61" font-size="16">Карта 17_22   ·   Вид сверху   ·   Координаты запуска 0.2.37   ·   Расчёт для пункта 5</text>
+    <text x="24" y="34" font-size="24" font-weight="bold">Выбор цели в обход стены</text>
+    <text x="24" y="61" font-size="16">Вид сверху   ·   Точки пути, препятствия и радиус подхода</text>
     <rect x="22" y="74" width="602" height="594" rx="8" fill="#edf1f7"/>
     <path transform="translate(117.44 316) scale(5.12)" stroke="#c8eadf" d="M-16 -46h112
       M-16 -45h112
@@ -172,21 +172,21 @@
       <circle cx="217.3" cy="587.4" r="6"/>
     </g>
     <circle cx="120" cy="316" r="8" fill="#163450"/>
-    <text x="60" y="322" font-size="17" font-weight="bold">Pawn</text>
+    <text x="60" y="322" font-size="17" font-weight="bold">Старт</text>
     <g fill="#ac421d" stroke="#fff" stroke-width="1.5">
       <circle cx="197.8" cy="340.6" r="6"/><circle cx="203.8" cy="225.8" r="6"/>
       <circle cx="281.3" cy="303.2" r="6"/><circle cx="281" cy="218.1" r="6"/>
     </g>
     <circle cx="209.6" cy="610.4" r="25.6" fill="none" stroke="#116552" stroke-width="1.5"/>
     <circle cx="209.6" cy="610.4" r="7" fill="#116552"/>
-    <text x="243" y="616" font-size="18" font-weight="bold">Martin</text>
+    <text x="243" y="616" font-size="18" font-weight="bold">Цель</text>
     <g font-size="17">
       <text x="650" y="109" font-size="20" font-weight="bold">Почему нужен обход</text>
       <rect x="650" y="136" width="19" height="19" fill="#ffd6aa"/>
       <text x="680" y="152" font-weight="bold">1 130 изолированных ячеек</text>
       <text x="650" y="182">До четырёх NPC от 255 до 589</text>
-      <text x="650" y="206">единиц. Входа со стороны Pawn</text>
-      <text x="650" y="230">по геодате нет.</text>
+      <text x="650" y="206">единиц. По данным карты</text>
+      <text x="650" y="230">нет доступного входа.</text>
       <rect x="650" y="261" width="19" height="19" fill="#c8eadf"/>
       <text x="680" y="277" font-weight="bold">Доступные ячейки</text>
       <text x="650" y="307">Показаны достижимые слои</text>
@@ -198,10 +198,10 @@
       <path d="M650 463h36" stroke="#155ebb" stroke-width="4"/>
       <text x="696" y="469">3 994 по маршруту</text>
       <text x="650" y="513">Семь точек до радиуса 80.</text>
-      <text x="650" y="537">Круг вокруг Martin показывает</text>
+      <text x="650" y="537">Круг вокруг цели показывает</text>
       <text x="650" y="561">этот радиус на плане.</text>
       <text x="650" y="613" font-weight="bold">Локальный расчёт</text>
-      <text x="650" y="637">Проход в игре ещё не проверен.</text>
+      <text x="650" y="637">Факт прибытия требует отчёта.</text>
     </g>
   </g>
 </svg>

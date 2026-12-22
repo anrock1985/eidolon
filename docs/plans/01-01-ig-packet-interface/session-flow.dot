@@ -8,7 +8,7 @@ digraph SessionFlow {
     login [label="LaunchClient → LaunchAck\nАгент запускает клиент и выполняет вход"]
     roster [label="Персонаж есть в списке?" shape=diamond]
     choose [label="Есть в списке\nПроверить выбранное имя"]
-    create [label="Только 302, есть Pawn и свободный слот\nОдин запрос создания\nСверить результат и новый список" fillcolor="#fff3d8" color="#b98121"]
+    create [label="Только 302, профиль и слот проверены\nОдин запрос создания\nСверить результат и новый список" fillcolor="#fff3d8" color="#b98121"]
     select [label="Выбрать персонажа в той же сессии\nДождаться входа в мир"]
     world [label="InGame → QueryWorld\nСверить персонажа, позицию и окружение"]
     target [label="Выбрать ближайшего игрока или NPC\nПодтвердить ID цели"]

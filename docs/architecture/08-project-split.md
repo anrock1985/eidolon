@@ -22,4 +22,4 @@ Eidolon отвечает за поведение персонажа и прик�
 
 ## Статус интеграции
 
-Этап 0 принят для Windows-клиента Interlude LS [x10]. Основной язык Eidolon — Rust. Интерфейс v2 описывает вход, создание и выбор персонажа. На Windows подтверждены вход существующим персонажем и подход по наблюдениям клиента. Ветка создания и серверное подтверждение прибытия остаются открытыми. [Условия приёмки](../requirements/integration/README.md#requirement-int-accept-01). Замеры полной сессии покажут стоимость работы ядра. [План этапа 1](../plans/01-01-ig-packet-interface/README.md) · [Сравнение языков](05-core-language-comparison.md)
+Связь с клиентом Interlude подтверждена на Windows. [Проверки этапа 1](../plans/01-01-ig-packet-interface/evidence.md) охватывают выбор и создание персонажа, повторный вход и подход по наблюдениям клиента. Серверное подтверждение конечной позиции учитывается отдельно. [Условия приёмки](../requirements/integration/README.md#requirement-int-accept-01) · [План этапа](../plans/01-01-ig-packet-interface/README.md) · [Выбор языка](05-core-language-comparison.md).

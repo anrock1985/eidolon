@@ -2,7 +2,7 @@
 
 <!-- sources: 3eb6c7212a79a36ca99929dc7f890077ee1a6de15beb278f28769ab66477f439 -->
 
-[Каталог источников](README.md) · Уникальных адресов — 141.
+[Каталог источников](README.md) · Уникальных адресов — 140.
 
 Указатель создаёт `sync.py`. Исправляйте ссылки в указанных материалах. Префикс `Каталог/` обозначает этот раздел, `Протокол/` — [справочник](../protocol/README.md). Остальные пути начинаются с названия проекта.
 
@@ -172,12 +172,6 @@
 | Источник | Где упоминается |
 |---|---|
 | [Mobius](https://l2jmobius.org/) | `Eidolon/docs/attributions/09-attributions.md`, `Каталог/02-resources.md`, `Протокол/client-reference/21-l2j-server.md` |
-
-## l2sanctum.net
-
-| Источник | Где упоминается |
-|---|---|
-| [Pet Manager Martin](https://l2sanctum.net/wiki/interlude/npcs/martin) | `Eidolon/docs/architecture/pathfinding.md` |
 
 ## learn.microsoft.com
 

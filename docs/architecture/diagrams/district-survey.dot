@@ -1,0 +1,23 @@
+digraph Survey {
+    graph [bgcolor="#FFFFFF", pad=0.25, nodesep=0.42, ranksep=0.43]
+    node [shape=box, style="rounded,filled", fontname="Arial", fontsize=15, margin="0.20,0.12",
+          color="#507394", fillcolor="#EDF5FC", fontcolor="#123356"]
+    edge [fontname="Arial", fontsize=13, color="#49627B", fontcolor="#354967", arrowsize=0.74]
+    start [label="Подтвердить стартовый слой", fillcolor="#183957", fontcolor="white"]
+    view [label="Обновить снимок и очередь задач"]
+    actor [label="Объект\nВыбрать точку подхода"]
+    area [label="Район\nПроверить площадку и выход"]
+    visit [label="Сверить диалог\nили расстояние до объекта"]
+    cover [label="Сверить позицию\nи доступность площадки"]
+    result [label="Учесть посещение, сменить подход\nили отложить задачу с причиной", fillcolor="#FFF1D6", color="#C27C28"]
+    done [label="Сохранить итог\nПосещения, пропуски и остаток", fillcolor="#DCF5EF", color="#17806D"]
+    start -> view
+    view -> actor [label="  Есть цель"]
+    view -> area [label="  Нужен поиск"]
+    actor -> visit
+    area -> cover
+    visit -> result
+    cover -> result
+    result -> view [label="  Продолжить"]
+    view -> done [label="  Задач нет или достигнут предел"]
+}

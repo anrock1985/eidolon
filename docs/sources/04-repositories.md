@@ -2,7 +2,7 @@
 
 <!-- sources: 3eb6c7212a79a36ca99929dc7f890077ee1a6de15beb278f28769ab66477f439 -->
 
-[Каталог источников](README.md) · Уникальных адресов — 607.
+[Каталог источников](README.md) · Уникальных адресов — 608.
 
 Указатель создаёт `sync.py`. Исправляйте ссылки в указанных материалах. Префикс `Каталог/` обозначает этот раздел, `Протокол/` — [справочник](../protocol/README.md). Остальные пути начинаются с названия проекта.
 
@@ -848,6 +848,7 @@
 | Источник | Где упоминается |
 |---|---|
 | [aCis](https://gitlab.com/Tryskell/acis_public) | `Eidolon/docs/attributions/09-attributions.md`, `Каталог/02-resources.md` |
+| [Источник геометрии](https://gitlab.com/Tryskell/acis_public/-/blob/55ff8a4ec7e186d9816cd549246b4cf1f59c9f12/aCis_datapack/data/xml/doors.xml) | `Eidolon/ig/src/geodata/README.md` |
 | [Heal](https://gitlab.com/Tryskell/acis_public/-/blob/55ff8a4ec7e186d9816cd549246b4cf1f59c9f12/aCis_datapack/data/xml/skills/1000-1099.xml) | `Протокол/client-reference/32-line-of-sight.md` |
 | [Frost Wall](https://gitlab.com/Tryskell/acis_public/-/blob/55ff8a4ec7e186d9816cd549246b4cf1f59c9f12/aCis_datapack/data/xml/skills/1100-1199.xml) | `Протокол/client-reference/32-line-of-sight.md` |
 | [Конфигурация](https://gitlab.com/Tryskell/acis_public/-/blob/55ff8a4ec7e186d9816cd549246b4cf1f59c9f12/aCis_gameserver/config/geoengine.properties) | `Протокол/client-reference/30-movement-and-geodata.md`, `Протокол/client-reference/32-line-of-sight.md` |
