@@ -31,10 +31,10 @@ python --version
 Соберите исполняемый файл из корня `eidolon` в PowerShell.
 
 ```powershell
-cargo build --locked --release --manifest-path ig/rust/Cargo.toml
+cargo build --locked --release --manifest-path ig/Cargo.toml
 ```
 
-Сборка Rust создаёт `ig\rust\target\release\lineage2-ig.exe`. Игровой клиент нужен для живого прогона. Совместимую сборку клиента указывает план этапа.
+Сборка Rust создаёт `ig\target\release\lineage2-ig.exe`. Игровой клиент нужен для живого прогона. Совместимую сборку клиента указывает план этапа.
 
 ## macOS
 
@@ -50,16 +50,16 @@ xcode-select --install
 
 ## Проверка среды
 
-Из корня проекта в Bash проверьте основной пакет и [учебный пример](../../examples/rust-core/README.md).
+Из корня проекта в Bash проверьте основной пакет и автономную конфигурацию.
 
 ```bash
-(cd ig/rust && cargo test --locked)
-(cd examples/rust-core && rustc --edition 2021 --test replay.rs -o replay-tests && ./replay-tests)
+(cd ig && cargo test --locked)
+(cd ig && cargo test --locked --features standalone)
 ```
 
-Команда `cargo test --locked --offline` в `ig/rust` выполняет тесты автомата, пакетного профиля и исполнителя сессии. [Сборка проверочного релиза для Windows](windows-release.md) описывает инструменты, команду и состав архива.
+Команда `cargo test --locked --offline` в `ig` выполняет тесты автомата, пакетного профиля и исполнителя сессии. [Сборка проверочного релиза для Windows](windows-release.md) описывает инструменты, команду и состав архива.
 
-15 декабря 2026 года на macOS с Rust и Cargo 1.100.1 прошли тесты основного пакета, автономной конфигурации и учебного повтора. Для Windows выполнена перекрёстная проверка `cargo check` с целью `x86_64-pc-windows-gnu`. Сборку MSVC и запуск клиента на Windows предстоит проверить отдельно.
+Для Windows используйте `cargo check --manifest-path ig/Cargo.toml --locked --target x86_64-pc-windows-gnu`. Эта проверка не запускает клиент и не подтверждает работу MSVC.
 
 ## Когда обновлять страницу
 

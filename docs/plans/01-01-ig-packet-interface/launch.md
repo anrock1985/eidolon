@@ -1,6 +1,6 @@
 # Этап 1. Запуск и проверка автоматического IG
 
-На этапе 1 Rust-приложение воспроизводит записи и проверяет живой вход через API IG. Пункт 3 относится только к интеграционному стенду. Создание в 0.2.33 проверяется на записях. [План и критерии приёмки](README.md) · [Сборка Rust на Windows](../../development/33-development-tools.md#сборка-ig-из-исходников)
+На этапе 1 Rust-приложение воспроизводит записи и проверяет живой вход через API IG. Пункт 3 относится только к интеграционному стенду. [План и критерии приёмки](README.md) · [Сборка Rust на Windows](../../development/33-development-tools.md#сборка-ig-из-исходников)
 
 ## Офлайн-проверка автомата этапа 1
 
@@ -8,17 +8,15 @@
 
 ### Windows
 
-1. На Windows 11 x64 распакуйте `builds/eidolon-<версия>.zip` в папку с правом записи. Для офлайн-проверки нужны `eidolon.exe` и пять CSV. [Руководство по комплекту](offline-kit.md) · [Настройка среды разработки](../../development/33-development-tools.md#windows)
-2. Дважды щёлкните по `eidolon.exe`, введите `2` (**Run offline scenarios**) и нажмите Enter. В релизе выполняются пять офлайн-прогонов; тесты Rust запускаются при сборке.
-3. Дождитесь `PASS: all five offline scenarios completed.` или `FAIL`. Строка `Журналы:` указывает каталог прогона. В `wire-existing\debug.log` и `wire-create\debug.log` найдите `service_verified`, `delivery=observed_outgoing`, `arrival=movement_confirmed` и финальный `result=success stage=Complete`.
-4. При `FAIL` прочитайте первую ошибку в окне или в `transcript.log` меню. В журнале упавшего сценария ищите `result=failed`, номер строки, стадию и код причины. При отсутствии журнала проверьте, что комплект распакован целиком, а папка доступна для записи.
+1. Распакуйте весь ZIP в доступную для записи папку и откройте `eidolon.exe`. До показа меню программа сверяет файлы по SHA-256. При `ERR-IG-038` откройте `logs/verify-release-<ID>/verify.log` и проверьте причину.
+2. Для [проверки в игре](release-operator.md#проверка-этапа-1-на-ls-x10) используйте 301–304. Пункт 9 открывает журналы. [Контрольные записи](offline-kit.md) входят в тесты разработчика. [Настройка среды разработки](../../development/33-development-tools.md#windows)
 
 ### macOS или запуск одного сценария из терминала
 
 Из корня проекта выполните команду. Она выведет путь к новому `logs/stage1-replay-<ID>/debug.log`.
 
 ```sh
-cargo run --locked --offline --manifest-path ig/rust/Cargo.toml -- stage1-replay ig/fixtures/stage1-wire-existing.csv
+cargo run --locked --offline --manifest-path ig/Cargo.toml -- stage1-replay ig/fixtures/stage1-wire-existing.csv
 ```
 
 Для существующего персонажа найдите в журнале `decision=select_target id=20` и `arrival=movement_confirmed target=20`. Для ветки создания замените имя записи на `stage1-wire-create.csv` и проверьте прибытие к игроку 21. Оба прогона используют синтетические байты профиля aCis. [Формат записей](../../../ig/fixtures/README.md) · [Критерии приёмки живой сессии](README.md#матрица-приёмки)
@@ -27,7 +25,7 @@ cargo run --locked --offline --manifest-path ig/rust/Cargo.toml -- stage1-replay
 
 Соберите связанный Windows-архив Eidolon по [инструкции сборки релиза](../../development/windows-release.md): сначала новый сервис IG, затем сборщик Eidolon с путём к этому ZIP. Внутри архива [инструкция оператора](release-operator.md) доступна как `INSTRUCTIONS.md`.
 
-Офлайн-сценарии проверены на macOS с Rust 1.100.1. Запуск комплекта двойным щелчком остаётся отдельной проверкой на Windows.
+[Результаты Windows](evidence.md#пять-попыток-302-в-02107) включают сверку комплекта при запуске. Офлайн-сценарии выполняются локально на стороне разработчика.
 
 ## Запуск клиента и вход через API IG
 
@@ -42,7 +40,7 @@ cargo run --locked --offline --manifest-path ig/rust/Cargo.toml -- stage1-replay
 Запустите агент на Windows по [внешней документации API IG](../../architecture/07-ig-contract.md) и дождитесь появления канала. Передайте командному процессу логин и пароль через локальные переменные окружения `EIDOLON_IG_USER` и `EIDOLON_IG_PASSWORD`. Из корня Eidolon укажите путь к клиенту, ID сервера и имя существующего персонажа:
 
 ```powershell
-.\ig\rust\target\release\lineage2-ig.exe stage1-login 'C:\Games\Lineage II\system\l2.exe' 1 'TestCharacter'
+.\ig\target\release\lineage2-ig.exe stage1-login 'C:\Games\Lineage II\system\l2.exe' 1 'TestCharacter'
 ```
 
 Если агент запущен с `--pipe`, добавьте имя канала последним аргументом. Строка `in_game` с PID и ID сессии означает, что агент запустил игру и подтвердил вход; окно остаётся открытым. При `ERR-IG-022` смотрите код отказа запуска или входа. При `ERR-IG-023` или `ERR-IG-025` после запуска сначала проверьте, не открылось ли окно: автоматического повторного запуска нет. `ERR-IG-026`/`ERR-IG-027` указывают на некорректный или несовместимый ответ, `ERR-IG-032` перечисляет недостающие возможности.
@@ -54,7 +52,7 @@ cargo run --locked --offline --manifest-path ig/rust/Cargo.toml -- stage1-replay
 | Код | Действие оператора |
 |---|---|
 | ERR-IG-021 | Проверьте формат записи, её полноту и последовательность. В журнале указаны строка и стадия |
-| ERR-IG-022 | Проверьте отказ операции или несовпадение профиля с наблюдаемым списком, сервером или целью |
+| ERR-IG-022 | Проверьте отказ операции или несовпадение профиля с наблюдаемым списком, сервером или целью Для 302 см. [расшифровку отказов при создании](release-operator.md#ошибки-создания-персонажа). |
 | ERR-IG-023 | Проверьте, какая операция ожидала подтверждения на момент потери связи |
 | ERR-IG-024 | Укажите доступный для записи новый путь журнала |
 | ERR-IG-025 | Проверьте срок ожидания стадии, свежесть координат и число повторных выборов цели |

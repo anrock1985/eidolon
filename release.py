@@ -30,7 +30,7 @@ from typing import Sequence
 
 
 ROOT = Path(__file__).resolve().parent
-EIDOLON_RUST = ROOT / "ig" / "rust"
+EIDOLON_RUST = ROOT / "ig"
 PLAN_README = ROOT / "docs" / "plans" / "01-01-ig-packet-interface" / "README.md"
 RELEASE_VERIFY = ROOT / ".agents" / "skills" / "l2bot-release" / "scripts" / "verify_release.py"
 DOCS_CHECK = ROOT / ".agents" / "skills" / "l2bot-docs" / "scripts" / "check_docs.py"
@@ -532,7 +532,7 @@ def preflight(
         "Eidolon: проверка сборки под Windows x64",
     )
     run(
-        [sys.executable, "-B", "-m", "unittest", "discover", "-s", "ig/rust", "-p", "test_build_release.py"],
+        [sys.executable, "-B", "-m", "unittest", "discover", "-s", "ig", "-p", "test_build_release.py"],
         ROOT,
         journal,
         "Eidolon: тесты сборщика",
@@ -913,7 +913,7 @@ def main() -> int:
         )
         dependency_option = eidolon_dependency_option()
         run(
-            [sys.executable, "-B", "ig/rust/build_release.py", dependency_option, str(service_archive)],
+            [sys.executable, "-B", "ig/build_release.py", dependency_option, str(service_archive)],
             ROOT,
             journal,
             "Сборка Eidolon",

@@ -46,16 +46,16 @@ python3 -B release.py
    инструменты доступны в `PATH`. Если они установлены под другими именами,
    задайте `CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER` и `EIDOLON_WINDRES`.
 2. Установите цель `rustup target add x86_64-pc-windows-gnu`. Один раз
-   загрузите зависимости: `cargo fetch --locked --manifest-path ig/rust/Cargo.toml --target x86_64-pc-windows-gnu`.
+   загрузите зависимости: `cargo fetch --locked --manifest-path ig/Cargo.toml --target x86_64-pc-windows-gnu`.
 3. Получите проверенный ZIP сервиса IG текущей попытки и его абсолютный путь.
 4. Проверьте сборщик и посмотрите название обязательного параметра пути к ZIP в справке. Только по отдельной команде человека запускайте сборщик с этим параметром и полученным путём вместо `--help`.
 
    ```sh
-   python3 -B -m unittest discover -s ig/rust -p 'test_build_release.py'
-   python3 ig/rust/build_release.py --help
+   python3 -B -m unittest discover -s ig -p 'test_build_release.py'
+   python3 ig/build_release.py --help
    ```
 
-Сборщик читает версию из `ig/rust/Cargo.toml`, проверяет архив сервиса IG до очистки
+Сборщик читает версию из `ig/Cargo.toml`, проверяет архив сервиса IG до очистки
 `builds/`, запускает нативные тесты и пять офлайн-повторов, собирает
 интеграционный `eidolon.exe`, проверяет архитектуру EXE, записывает ревизию,
 версии обоих проектов и состояние рабочего дерева, формирует манифест и
@@ -65,8 +65,8 @@ python3 -B release.py
 
 Путь к ZIP печатается в последней строке: `builds/eidolon-<версия>.zip`.
 При распаковке через «Извлечь здесь» создаётся одна папка `eidolon-<версия>/`
-со всеми файлами комплекта. В него входят `eidolon.exe`, сервис IG, средство запуска с настройками, справочник ошибок, данные сценариев,
-`README.md`, `INSTRUCTIONS.md`, `OFFLINE.md`, `BUILD-INFO.txt` и
+со всеми файлами комплекта. В него входят `eidolon.exe`, сервис IG, средство запуска с настройками, справочник ошибок,
+`README.md`, `INSTRUCTIONS.md`, `BUILD-INFO.txt` и
 `SHA256SUMS.txt`. После успешной публикации в `builds/` остаётся только новый
 ZIP. Перед выпуском увеличьте версию Rust-пакета и синхронизируйте
 `Cargo.lock`. Если уже есть ZIP Eidolon с той же или более новой версией,

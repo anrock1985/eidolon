@@ -2,7 +2,7 @@
 
 <!-- sources: 3eb6c7212a79a36ca99929dc7f890077ee1a6de15beb278f28769ab66477f439 -->
 
-[Каталог источников](README.md) · Уникальных адресов — 139.
+[Каталог источников](README.md) · Уникальных адресов — 141.
 
 Указатель создаёт `sync.py`. Исправляйте ссылки в указанных материалах. Префикс `Каталог/` обозначает этот раздел, `Протокол/` — [справочник](../protocol/README.md). Остальные пути начинаются с названия проекта.
 
@@ -361,6 +361,13 @@
 | Источник | Где упоминается |
 |---|---|
 | [D\* Lite](https://www.cs.cmu.edu/~maxim/files/dlite_tro05.pdf) | `Eidolon/docs/research/31-navigation-algorithms.md`, `Каталог/02-resources.md` |
+
+## www.javatips.net
+
+| Источник | Где упоминается |
+|---|---|
+| [проверка имени при создании](https://www.javatips.net/api/silentium-master/silentium-gameserver/src/main/java/silentium/gameserver/network/clientpackets/CharacterCreate.java) | `Eidolon/docs/plans/01-01-ig-packet-interface/evidence.md` |
+| [код 4 означает недопустимое имя](https://www.javatips.net/api/silentium-master/silentium-gameserver/src/main/java/silentium/gameserver/network/serverpackets/CharCreateFail.java) | `Eidolon/docs/plans/01-01-ig-packet-interface/evidence.md`, `Eidolon/docs/plans/01-01-ig-packet-interface/release-operator.md` |
 
 ## www.l2jfrozen.com
 

@@ -27,15 +27,11 @@ __pycache__/
 Thumbs.db
 
 ### Локальные сборки Rust ###
-/examples/rust-core/replay
-/examples/rust-core/replay-tests
-/examples/rust-core/replay.exe
-/examples/rust-core/replay-tests.exe
-/ig/rust/target/
+/ig/target/
 /builds/
 /logs/
 /runs/
-/ig/rust/logs/
+/ig/logs/
 /runtime/
 
 ### Локальные каталоги и файлы ИИ-агентов ###

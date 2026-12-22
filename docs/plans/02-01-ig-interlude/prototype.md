@@ -29,7 +29,7 @@ $settings = Join-Path (Get-Location).Path 'client-path.txt'
 Выполните из корня проекта следующую команду.
 
 ```powershell
-.\ig\rust\target\release\lineage2-ig.exe launch .\client-path.txt
+.\ig\target\release\lineage2-ig.exe launch .\client-path.txt
 ```
 
 При успехе команда выводит `client_window_found pid=1234 hwnd=0x5678` с фактическими значениями. После её завершения окно остаётся открытым. Проверка ищет окно по PID запущенного процесса: если выбранный файл открывает дочерний процесс, потребуется прямой запуск клиента или уточнение привязки. [Поиск окон Windows](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enumwindows) · [Определение процесса окна](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getwindowthreadprocessid)
@@ -41,7 +41,7 @@ $settings = Join-Path (Get-Location).Path 'client-path.txt'
 ## Проверка модели
 
 ```powershell
-.\ig\rust\target\release\lineage2-ig.exe replay .\ig\fixtures\world.csv
+.\ig\target\release\lineage2-ig.exe replay .\ig\fixtures\world.csv
 ```
 
 Сверьте вывод с [ожидаемым результатом](../../../ig/fixtures/world.expected). Клиент может оставаться закрытым. В записи модель сначала выбирает игрока `20`, после его исчезновения — NPC `10`, после отключения выводит `candidate id=0`, что означает отсутствие доступной цели.
