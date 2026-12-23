@@ -2,6 +2,8 @@
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use std::path::Path;
 
+pub(crate) mod routes;
+
 pub const LEGACY: &str = "Eidolon/L2CAT-LS";
 pub const WORLD: &str = "l2cat-ls-x10";
 
@@ -77,14 +79,48 @@ impl Store {
         tx.execute_batch(
             "CREATE TABLE IF NOT EXISTS pending_attempts(
                  profile INTEGER PRIMARY KEY, attempt TEXT NOT NULL
-             )",
+             );
+             CREATE TABLE IF NOT EXISTS profile_roles(
+                 profile INTEGER PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE,
+                 roles TEXT NOT NULL
+             );
+             CREATE TRIGGER IF NOT EXISTS clear_roles_on_rebind
+             AFTER UPDATE OF world,account,name_key ON profiles
+             WHEN OLD.world <> NEW.world OR OLD.account <> NEW.account OR OLD.name_key <> NEW.name_key
+             BEGIN DELETE FROM profile_roles WHERE profile=OLD.id; END;",
         )
         .map_err(db)?;
+        routes::initialize(&tx)?;
         tx.commit().map_err(db)?;
         let store = Self(connection);
         store.list()?;
         store.accounts()?;
         Ok(store)
+    }
+
+    pub fn roles(&self, profile: &Profile) -> Result<String, String> {
+        self.0.query_row(
+            "SELECT COALESCE(r.roles,'') FROM profiles p LEFT JOIN profile_roles r ON r.profile=p.id
+             WHERE p.id=?1 AND p.version=?2 AND p.world=?3",
+            params![profile.id, profile.version, profile.world],
+            |row| row.get(0),
+        ).map_err(db)
+    }
+
+    pub fn save_roles(&self, profile: &Profile, roles: &str) -> Result<(), String> {
+        let changed = self
+            .0
+            .execute(
+                "INSERT INTO profile_roles(profile,roles)
+             SELECT id,?4 FROM profiles WHERE id=?1 AND version=?2 AND world=?3
+             ON CONFLICT(profile) DO UPDATE SET roles=excluded.roles",
+                params![profile.id, profile.version, profile.world, roles],
+            )
+            .map_err(db)?;
+        if changed != 1 {
+            return Err("ERR-IG-024: профиль изменён. Роли не сохранены.".into());
+        }
+        Ok(())
     }
 
     pub fn pending(&self) -> Result<Vec<String>, String> {
@@ -349,6 +385,8 @@ mod tests {
         store.save(None, LEGACY, "First").unwrap();
         let other = store.save(None, LEGACY, "Second").unwrap();
         store.set_pending(other, Some("attempt")).unwrap();
+        let second = store.list().unwrap().remove(1);
+        store.save_roles(&second, "assist heal").unwrap();
         assert!(store.set_pending(other, Some("duplicate")).is_err());
         drop(store);
         let mut store = Store::open(&path).unwrap();
@@ -358,9 +396,15 @@ mod tests {
         assert!(store.pending().unwrap().is_empty());
         let rows = store.list().unwrap();
         assert_eq!(rows[0].account, rows[1].account);
+        assert_eq!(store.roles(&rows[0]).unwrap(), "");
+        assert_eq!(store.roles(&rows[1]).unwrap(), "assist heal");
+        store.save_roles(&rows[1], "assist").unwrap();
+        assert_eq!(store.roles(&rows[1]).unwrap(), "assist");
         store.remove(&rows[0]).unwrap();
         assert_eq!(store.save(Some(&rows[1]), LEGACY, "Third").unwrap(), other);
         assert!(store.remove(&rows[1]).is_err());
+        assert!(store.save_roles(&second, "tank").is_err());
+        assert_eq!(store.roles(&store.list().unwrap()[0]).unwrap(), "");
         assert_eq!(store.list().unwrap()[0].version, 2);
         store.0.execute_batch("PRAGMA user_version=7").unwrap();
         drop(store);

@@ -8,6 +8,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 const CAP_PARTY: u32 = 0x2000;
+const CAP_STOP_MOVEMENT: u32 = 0x10000;
 pub(super) const FLAG: u32 = 8;
 pub(super) const EVENT: u16 = 0x005B;
 const QUERY: u16 = 0x0059;
@@ -50,6 +51,7 @@ fn decode(
     event: bool,
     session: u32,
     own: u32,
+    cp_class: bool,
 ) -> Result<Option<Snapshot>, String> {
     let source = number(&mut bytes)?;
     if source != session {
@@ -88,7 +90,7 @@ fn decode(
             return Err(INVALID_FRAME.into());
         }
         previous = id;
-        members.push(Member {
+        let mut member = Member {
             id,
             name: name.into(),
             dead: None,
@@ -98,8 +100,20 @@ fn decode(
                 mp: [number(&mut bytes)?, number(&mut bytes)?],
             },
             level: number(&mut bytes)?,
-            class_id: number(&mut bytes)?,
-        });
+            class_id: Some(number(&mut bytes)?),
+        };
+        if cp_class {
+            let mask = live_state::presence(&mut bytes)?;
+            if mask & 3 != 3 {
+                member.vitals.cp = [0; 2];
+            }
+            if mask & 4 == 0 {
+                member.class_id = None;
+            }
+        } else if member.class_id == Some(0) {
+            member.class_id = None;
+        }
+        members.push(member);
     }
     if !event {
         take_string(&mut bytes)?;
@@ -171,6 +185,7 @@ pub(super) fn supervise<S: Read + Write>(
     let initial = outcome.snapshot.as_ref().ok_or(INVALID_FRAME)?;
     let mut trial = super::step::Trial::new(initial.generation, false);
     let result = monitor(&mut outcome, format, server, watch, &mut trial, &mut record);
+    watch.team.lock().unwrap().reset();
     watch.finish_context("Сессия прервана. Повтора нет.");
     match result {
         Ok(()) => return Ok(outcome),
@@ -180,7 +195,6 @@ pub(super) fn supervise<S: Read + Write>(
         Err(error) => record(&format!("event=panel_link_lost reason={error:?}"))?,
     }
     watch.recovering.store(true, Ordering::Release);
-    watch.after_login.store(false, Ordering::Release);
     if watch.step_busy.load(Ordering::Acquire) {
         watch.finish_step(
             "ERR-IG-023: разрыв во время шага. Проверьте позицию и цель. Повтор отключён.".into(),
@@ -195,6 +209,7 @@ pub(super) fn supervise<S: Read + Write>(
     outcome.stream = stream;
     record("event=panel_resync repeat_login=false repeat_action=false")?;
     let result = monitor(&mut outcome, format, server, watch, &mut trial, record);
+    watch.team.lock().unwrap().reset();
     watch.finish_context("Сессия прервана. Повтора нет.");
     result?;
     Ok(outcome)
@@ -229,7 +244,7 @@ impl Scene {
         }
         let kind = u16::from_le_bytes(take(&mut data)?);
         if matches!(kind, 1..=4) {
-            let (actor, _, tag) = live_state::read_actor(&mut data, format.summon_kind)?;
+            let (actor, _, tag) = live_state::read_actor_event(&mut data, format)?;
             if kind == 4 {
                 take::<8>(&mut data)?;
             }
@@ -365,6 +380,7 @@ pub(super) fn monitor<S: Read + Write>(
     let mut cache = Cache::default();
     let mut seq = 1000u32;
     let mut scene = Scene::default();
+    let mut last_positions = std::collections::BTreeMap::new();
     let mut was_paused = false;
     watch.begin_monitoring();
     let mut first = true;
@@ -372,14 +388,10 @@ pub(super) fn monitor<S: Read + Write>(
         "event=panel_connected session={} pid={} generation={generation} party_supported={supported}",
         session.id,session.pid
     ))?;
-    if supported {
+    let format = format.panel(outcome.agent.capabilities);
+    if supported || format.cp_class || format.position {
         // Повторный Hello заменяет все флаги текущего соединения.
-        let flags = FLAG
-            | if format.summon_kind {
-                live_state::CLIENT_FLAG_SUMMON_KIND
-            } else {
-                0
-            };
+        let flags = format.flags() | if supported { FLAG } else { 0 };
         let hello = protocol::handshake(stream, flags, &mut record)?;
         if hello.capabilities != outcome.agent.capabilities
             || hello.version != outcome.agent.version
@@ -387,12 +399,14 @@ pub(super) fn monitor<S: Read + Write>(
             return Err("ERR-IG-027: изменился профиль API IG.".into());
         }
     }
+    let can_stop = outcome.agent.capabilities & CAP_STOP_MOVEMENT != 0;
+    record(&format!(
+        "event=panel_contract cp_class={} actor_position={} stop_movement={can_stop} party={supported}",
+        format.cp_class, format.position
+    ))?;
+    let mut last_attributes = None;
     let mut last_sync = None;
     let mut resync_started = None;
-    #[cfg(windows)]
-    let mut next_title_check = Instant::now() + Duration::from_secs(2);
-    #[cfg(windows)]
-    let mut previous_title_result = "";
     while !watch.cancel.load(Ordering::Acquire) {
         let started = Instant::now();
         let previous = scene.stamp;
@@ -404,7 +418,7 @@ pub(super) fn monitor<S: Read + Write>(
                     trial.observe(payload, session.id, own, &mut record)?;
                 }
                 if kind == EVENT {
-                    if let Some(update) = decode(payload, true, session.id, own)? {
+                    if let Some(update) = decode(payload, true, session.id, own, format.cp_class)? {
                         let revision = update.revision;
                         let source = update.generation;
                         cache.event(update);
@@ -424,7 +438,8 @@ pub(super) fn monitor<S: Read + Write>(
         let id = session.id.to_le_bytes();
         let bytes = request(0x52, &id, &mut cache)?;
         let received = Instant::now();
-        let (mut world, items, vitals) = live_state::decode_scene(&bytes, session.id, format)?;
+        let (mut world, items, vitals, details) =
+            live_state::decode_scene(&bytes, session.id, format)?;
         world.run_dir = initial.run_dir.clone();
         if previous
             .is_some_and(|(epoch, revision)| epoch == world.generation && revision > world.revision)
@@ -436,28 +451,33 @@ pub(super) fn monitor<S: Read + Write>(
         }
         if world.generation != generation {
             generation = world.generation;
+            last_positions.clear();
             cache.0 = None;
         }
+        let refresh_party = watch.refresh_party.swap(false, Ordering::AcqRel);
         if supported
             && (cache.0.is_none()
+                || refresh_party
                 || watch.context_busy()
                 || last_sync.is_none_or(|t| started.duration_since(t) >= Duration::from_secs(10)))
         {
             let payload = request(QUERY, &id, &mut cache)?;
-            cache.0 =
-                decode(&payload, false, session.id, own)?.filter(|s| s.generation == generation);
+            cache.0 = decode(&payload, false, session.id, own, format.cp_class)?
+                .filter(|s| s.generation == generation);
             last_sync = Some(started);
             if let Some(snapshot) = &cache.0 {
-                let (state, count, leader) = match &snapshot.party {
-                    Party::Unknown => ("unknown", 0, 0),
-                    Party::Solo => ("none", 0, 0),
+                let (state, count, leader, distribution) = match &snapshot.party {
+                    Party::Unknown => ("unknown", 0, 0, None),
+                    Party::Solo => ("none", 0, 0, None),
                     Party::Active {
-                        members, leader, ..
-                    } => ("active", members.len(), *leader),
+                        members,
+                        leader,
+                        distribution,
+                    } => ("active", members.len(), *leader, Some(*distribution)),
                 };
                 record(&format!(
                     "event=party_ack session={} generation={generation} party_revision={} \
-                     state={state} members={count} leader={leader}",
+                     state={state} members={count} leader={leader} distribution={distribution:?}",
                     session.id, snapshot.revision
                 ))?;
             }
@@ -474,6 +494,25 @@ pub(super) fn monitor<S: Read + Write>(
             continue;
         }
         resync_started = None;
+        let attributes = (generation, vitals.cp, details.class_id);
+        if format.cp_class && last_attributes != Some(attributes) {
+            record(&format!(
+                "event=panel_own_attributes generation={generation} object={own} cp={:?} class_id={:?}",
+                vitals.cp, details.class_id
+            ))?;
+            last_attributes = Some(attributes);
+        }
+        trial.track_position(details.own_position);
+        if format.position {
+            for (object, stamp) in &details.positions {
+                if last_positions.get(object) != Some(stamp) {
+                    record(&format!(
+                        "event=panel_position generation={generation} object={object} incarnation={} position_revision={} position_tick_ms={}",
+                        stamp.incarnation, stamp.revision, stamp.tick_ms
+                    ))?;
+                }
+            }
+        }
         let heartbeat = Heartbeat {
             at: started,
             pid: session.pid,
@@ -482,8 +521,18 @@ pub(super) fn monitor<S: Read + Write>(
             own,
             dead: world.own.dead,
             vitals,
+            class_id: details.class_id,
             party: cache.observed_party(&world.actors),
         };
+        let tick_ms = u64::from_le_bytes(bytes[4..12].try_into().unwrap());
+        trial.observe_team(
+            watch,
+            &world,
+            &details,
+            tick_ms,
+            can_stop && outcome.agent.capabilities & 0x0200 != 0,
+        );
+        last_positions = details.positions;
         let context = watch.context_tick(&heartbeat, Instant::now());
         watch.report(heartbeat);
         if watch.recovering.load(Ordering::Acquire) {
@@ -510,7 +559,7 @@ pub(super) fn monitor<S: Read + Write>(
             record(&format!("event=context_action action={}", action.kind()))?;
             Some(context_command(action))
         } else {
-            trial.tick(watch, &world, session, Instant::now(), &mut record)?
+            trial.team_tick(watch, &world, session, &mut record)?
         };
         if let Some((kind, fields)) = outgoing {
             seq = seq.wrapping_add(1).max(1000);
@@ -524,18 +573,23 @@ pub(super) fn monitor<S: Read + Write>(
                 received.elapsed().as_micros()
             ))?;
             if watch.cancel.load(Ordering::Acquire)
-                || watch.paused.load(Ordering::Acquire)
+                || (kind != 25 && watch.paused.load(Ordering::Acquire))
+                || (kind == 25 && (!can_stop || !watch.paused.load(Ordering::Acquire)))
                 || started.elapsed() >= Duration::from_secs(3)
             {
                 if context.is_some() {
                     watch.finish_context("Команда отменена. Проверьте состояние сессии.");
                 } else {
+                    watch.team.lock().unwrap().formation.clear_targets();
                     *trial = super::step::Trial::new(generation, false);
                     watch.finish_step(
                         "Команда отменена. Сверьте позицию и режим управления.".into(),
                     );
                 }
             } else {
+                if kind == 24 && can_stop {
+                    trial.track_move(seq);
+                }
                 let ack = live_state::request_with_events(
                     stream,
                     0x30,
@@ -547,7 +601,9 @@ pub(super) fn monitor<S: Read + Write>(
                             scene.observe(bytes, session.id, own, format, &mut record)?;
                             trial.observe(bytes, session.id, own, &mut record)?;
                         } else if ty == EVENT {
-                            if let Some(update) = decode(bytes, true, session.id, own)? {
+                            if let Some(update) =
+                                decode(bytes, true, session.id, own, format.cp_class)?
+                            {
                                 cache.event(update);
                             }
                         }
@@ -566,11 +622,14 @@ pub(super) fn monitor<S: Read + Write>(
                     if context.is_some() {
                         watch.finish_context(&error);
                     } else {
+                        watch.team.lock().unwrap().formation.clear_targets();
                         *trial = super::step::Trial::new(generation, false);
                         watch.finish_step(error);
                     }
                 } else if context.is_none() {
-                    *watch.action.lock().unwrap() = if kind == 24 {
+                    *watch.action.lock().unwrap() = if kind == 25 {
+                        "Ожидание подтверждения остановки."
+                    } else if kind == 24 {
                         "Ожидание серверной позиции."
                     } else {
                         "Ожидание подтверждения цели."
@@ -581,39 +640,17 @@ pub(super) fn monitor<S: Read + Write>(
         }
         if first {
             record("event=panel_first_refresh")?;
-            if watch.after_login.swap(false, Ordering::AcqRel) {
-                let accepted = watch.request_step();
-                record(&format!("event=panel_auto_step accepted={accepted}"))?;
-            }
             first = false;
-        }
-        // После загрузки мира клиент может восстановить исходный заголовок.
-        // Сверяем только в свободной части цикла и только после проверки сессии и своего объекта.
-        #[cfg(windows)]
-        if !cfg!(test)
-            && started >= next_title_check
-            && !watch.cancel.load(Ordering::Acquire)
-            && !watch.step_busy.load(Ordering::Acquire)
-            && started.elapsed() < Duration::from_millis(700)
-        {
-            let result = crate::launch::check_character_title(session.pid, &world.own_name);
-            let failure = !matches!(result, "confirmed" | "unchanged");
-            if result != previous_title_result || result == "confirmed" {
-                let code = if failure { " code=ERR-IG-006" } else { "" };
-                record(&format!(
-                    "event=client_title_check pid={} result={result}{code}",
-                    session.pid
-                ))?;
-                previous_title_result = result;
-            }
-            next_title_check = started + Duration::from_secs(if failure { 5 } else { 2 });
         }
         let interval = if watch.step_busy.load(Ordering::Acquire) {
             Duration::from_millis(100)
+        } else if watch.team.lock().unwrap().active() {
+            Duration::from_millis(250)
         } else {
             Duration::from_secs(1)
         };
         while started.elapsed() < interval
+            && !watch.refresh_party.load(Ordering::Acquire)
             && !watch.cancel.load(Ordering::Acquire)
             && !watch.step_requested.load(Ordering::Acquire)
         {
@@ -705,7 +742,7 @@ mod tests {
 
     #[test]
     fn guest_life_is_taken_only_from_the_visible_player_in_this_snapshot() {
-        let cache = Cache(decode(&frame(false, 2, 1), false, 7, 9).unwrap());
+        let cache = Cache(decode(&frame(false, 2, 1), false, 7, 9, false).unwrap());
         let mut actor = live_state::ActorSummary {
             id: 4,
             kind: 1,
@@ -734,7 +771,7 @@ mod tests {
         for event in [false, true] {
             for (state, expected) in [(0, Party::Unknown), (1, Party::Solo)] {
                 assert_eq!(
-                    decode(&frame(event, state, 0), event, 7, 9)
+                    decode(&frame(event, state, 0), event, 7, 9, false)
                         .unwrap()
                         .unwrap()
                         .party,
@@ -744,7 +781,7 @@ mod tests {
             let mut data = frame(event, 2, 1);
             let Party::Active {
                 leader, members, ..
-            } = decode(&data, event, 7, 9).unwrap().unwrap().party
+            } = decode(&data, event, 7, 9, false).unwrap().unwrap().party
             else {
                 panic!()
             };
@@ -752,26 +789,59 @@ mod tests {
             assert_eq!(members[1].vitals.cp, [1, 2]);
             assert_eq!(members[1].vitals.hp, [3, 4]);
             assert_eq!(members[1].vitals.mp, [5, 6]);
-            assert_eq!(members[0].class_id, 8);
+            assert_eq!(members[0].class_id, Some(8));
             assert_eq!(
-                decode(&data, event, 7, 10).unwrap().unwrap().party,
+                decode(&data, event, 7, 10, false).unwrap().unwrap().party,
                 Party::Unknown
             );
             for end in 0..data.len() {
-                assert!(decode(&data[..end], event, 7, 9).is_err());
+                assert!(decode(&data[..end], event, 7, 9, false).is_err());
             }
             data.push(0);
-            assert!(decode(&data, event, 7, 9).is_err());
+            assert!(decode(&data, event, 7, 9, false).is_err());
         }
         let mut ack = frame(false, 1, 1);
         ack[4] = 1;
-        assert!(decode(&ack, false, 7, 9).is_err());
-        assert!(decode(&frame(true, 2, 1), true, 1, 9).unwrap().is_none());
+        assert!(decode(&ack, false, 7, 9, false).is_err());
+        assert!(decode(&frame(true, 2, 1), true, 1, 9, false)
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn party_mask_is_a_suffix_even_when_class_is_zero() {
+        for event in [true, false] {
+            let mut data = frame(event, 2, 1);
+            let end = data.len() - if event { 0 } else { 2 };
+            let first_end = end - (4 + 2 + "Имя".len() + 8 * 4);
+            data[first_end - 4..first_end].fill(0);
+            let snapshot = decode(&data, event, 7, 9, false).unwrap().unwrap();
+            let Party::Active { members, .. } = snapshot.party else {
+                panic!()
+            };
+            assert_eq!(members[0].class_id, None);
+            data[end - 4..end].fill(0);
+            data.insert(end, 3);
+            data.insert(first_end, 7);
+            let snapshot = decode(&data, event, 7, 9, true).unwrap().unwrap();
+            let Party::Active { members, .. } = snapshot.party else {
+                panic!()
+            };
+            assert_eq!(members[0].class_id, Some(0));
+            assert_eq!(members[1].class_id, None);
+            assert_eq!(members[1].vitals.cp, [1, 2]);
+            data[first_end] = 8;
+            assert!(decode(&data, event, 7, 9, true).is_err());
+        }
     }
 
     #[test]
     fn wrap_duplicate_gap_and_generation_require_authoritative_snapshot() {
-        let update = |rev| decode(&frame(true, 2, rev), true, 7, 9).unwrap().unwrap();
+        let update = |rev| {
+            decode(&frame(true, 2, rev), true, 7, 9, false)
+                .unwrap()
+                .unwrap()
+        };
         let mut cache = Cache(Some(update(u32::MAX)));
         cache.event(update(0));
         cache.event(update(0));

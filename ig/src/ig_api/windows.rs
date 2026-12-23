@@ -31,6 +31,7 @@ pub(super) fn login(
         pipe,
         actions,
         launched_session,
+        title,
         panel,
         ..
     } = settings;
@@ -143,6 +144,12 @@ pub(super) fn login(
                             ))?;
                         }
                         snapshot.run_dir = Some((directory, doors));
+                        crate::window_title::schedule(
+                            title,
+                            worker_cancelled.clone(),
+                            outcome.session.pid,
+                            &snapshot.own_name,
+                        );
                     } else if server.is_none() {
                         println!("Клиент запущен без автовхода. Подтверждена стадия Login. Не входите в игру. Повторная проверка через 121 секунду. Кнопка «Стоп» завершит проверку досрочно.");
                         outcome.recheck_login_phase(Instant::now(), &worker_cancelled, |event| {

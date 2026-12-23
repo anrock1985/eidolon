@@ -30,13 +30,27 @@ impl GameAction {
         }
     }
 
-    fn confirmed(&self, current: &Heartbeat) -> bool {
+    fn confirmed(&self, before: &Heartbeat, current: &Heartbeat) -> bool {
         match (self, &current.party) {
             (Self::Town, _) => !current.dead,
-            (Self::Leave | Self::Expel(..), Party::Solo) => true,
-            (Self::Transfer(id, _), Party::Active { leader, .. }) => id == leader,
-            (Self::Expel(id, _), Party::Active { members, .. }) => {
-                !members.iter().any(|m| m.id == *id)
+            (
+                Self::Transfer(id, _) | Self::Expel(id, _),
+                Party::Active {
+                    members, leader, ..
+                },
+            ) => {
+                let Party::Active { members: old, .. } = &before.party else {
+                    return false;
+                };
+                let expelling = matches!(self, Self::Expel(..));
+                let expected_leader = if expelling { before.own } else { *id };
+                // Уход в другую группу или повторное использование ID не подтверждает команду.
+                *leader == expected_leader
+                    && old
+                        .iter()
+                        .filter(|m| !expelling || m.id != *id)
+                        .map(|m| (m.id, &m.name))
+                        .eq(members.iter().map(|m| (m.id, &m.name)))
             }
             _ => false,
         }
@@ -54,7 +68,7 @@ impl Heartbeat {
         } = &self.party
         {
             actions.push(GameAction::Leave);
-            if self.own == *leader && !self.dead {
+            if self.own != 0 && self.own == *leader && !self.dead {
                 for member in members {
                     if member.id != self.own
                         && !member.name.is_empty()
@@ -74,7 +88,7 @@ impl Heartbeat {
         actions
     }
 
-    fn same_session(&self, other: &Self) -> bool {
+    pub(crate) fn same_session(&self, other: &Self) -> bool {
         self.own == other.own
             && self.session == other.session
             && self.pid == other.pid
@@ -88,23 +102,7 @@ impl Heartbeat {
         if matches!(action, GameAction::Town) {
             return self.dead;
         }
-        let Party::Active {
-            members, leader, ..
-        } = &self.party
-        else {
-            return false;
-        };
-        let Party::Active {
-            members: old,
-            leader: prior,
-            ..
-        } = &before.party
-        else {
-            return false;
-        };
-        leader == prior
-            && members.iter().map(|m| m.id).eq(old.iter().map(|m| m.id))
-            && self.choices().contains(action)
+        super::team::same_roster(before, self) && self.choices().contains(action)
     }
 }
 
@@ -113,6 +111,30 @@ pub(super) struct Pending {
     action: GameAction,
     requested: Instant,
     sent: Option<Instant>,
+    solo_since: Option<Instant>,
+}
+
+impl Pending {
+    fn confirmed(&mut self, current: &Heartbeat, sent: Instant) -> bool {
+        if current.at <= sent {
+            return false;
+        }
+        if current.party != Party::Solo {
+            self.solo_since = None;
+            return self.action.confirmed(&self.before, current);
+        }
+        // При передаче лидерства между очисткой и новым составом возможен временный Solo.
+        match self.action {
+            GameAction::Leave => {}
+            GameAction::Expel(..)
+                if matches!(
+                    &self.before.party, Party::Active { members, .. } if members.len() == 2
+                ) => {}
+            _ => return self.action.confirmed(&self.before, current),
+        }
+        let first = *self.solo_since.get_or_insert(current.at);
+        current.at.saturating_duration_since(first) >= Duration::from_secs(1)
+    }
 }
 
 impl Watch {
@@ -147,6 +169,7 @@ impl Watch {
             action,
             requested: now,
             sent: None,
+            solo_since: None,
         });
         true
     }
@@ -163,10 +186,11 @@ impl Watch {
         let result = if !h.same_session(&pending.before) {
             "Сессия изменилась. Результат не подтверждён."
         } else if let Some(sent) = pending.sent {
-            if pending.action.confirmed(h) {
-                "Подтверждено."
-            } else if now.saturating_duration_since(sent) >= Duration::from_secs(15) {
+            if now.saturating_duration_since(sent) >= Duration::from_secs(15) {
+                self.refresh_party.store(true, Ordering::Release);
                 "ERR-IG-025: результат не подтверждён за 15 с. Повтора нет."
+            } else if pending.confirmed(h, sent) {
+                "Подтверждено."
             } else {
                 return None;
             }

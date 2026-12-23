@@ -5,7 +5,7 @@ use std::path::Path;
 const BAD: &str = "некорректное поле пакета UE2";
 
 #[derive(Clone, Copy)]
-pub(super) struct Reader<'a>(pub &'a [u8]);
+pub(crate) struct Reader<'a>(pub &'a [u8]);
 impl<'a> Reader<'a> {
     pub fn take(&mut self, n: usize) -> Result<&'a [u8]> {
         let (head, tail) = self.0.split_at_checked(n).ok_or(BAD)?;
@@ -77,14 +77,16 @@ impl<'a> Reader<'a> {
     }
 }
 
-pub(super) struct Export {
+pub(crate) struct Export {
     pub class: i32,
+    #[cfg(any(test, windows))]
+    parent: i32,
     pub name: usize,
     flags: i32,
     offset: usize,
     pub size: usize,
 }
-pub(super) struct Package {
+pub(crate) struct Package {
     data: Vec<u8>,
     names: Vec<String>,
     imports: Vec<(i32, usize)>,
@@ -92,7 +94,7 @@ pub(super) struct Package {
     pub surface_tail: usize,
 }
 
-pub(super) struct Props<'a>(std::collections::HashMap<&'a str, &'a [u8]>);
+pub(crate) struct Props<'a>(std::collections::HashMap<&'a str, &'a [u8]>);
 impl<'a> Props<'a> {
     pub fn get(&self, key: &str) -> Option<Reader<'a>> {
         self.0.get(key).map(|v| Reader(v))
@@ -181,7 +183,7 @@ impl Package {
         for _ in 0..ne {
             let class = exports_in.ci()?;
             exports_in.ci()?;
-            exports_in.int()?; // Владелец экспорта.
+            let _parent = exports_in.int()?;
             let name = exports_in.count(nn.saturating_sub(1))?;
             let flags = exports_in.int()?;
             let size = exports_in.count(data.len())?;
@@ -192,6 +194,8 @@ impl Package {
             };
             exports.push(Export {
                 class,
+                #[cfg(any(test, windows))]
+                parent: _parent,
                 name,
                 flags,
                 size,
@@ -242,6 +246,28 @@ impl Package {
         }
         Err("Неверная ссылка на пакет".into())
     }
+    #[cfg(any(test, windows))]
+    pub fn qualified_name<'a>(&'a self, mut e: &'a Export) -> Result<String> {
+        let mut parts = Vec::new();
+        loop {
+            let name = self.name(e.name);
+            if name.is_empty()
+                || name.contains(['.', '/', '\\', ':'])
+                || name.chars().any(char::is_control)
+                || parts.len() >= 32
+            {
+                return Err(BAD.into());
+            }
+            parts.push(name);
+            if e.parent == 0 {
+                parts.reverse();
+                return Ok(parts.join("."));
+            }
+            let index = usize::try_from(e.parent).map_err(super::error)?;
+            e = self.exports.get(index - 1).ok_or(BAD)?;
+        }
+    }
+
     pub fn bytes(&self, e: &Export) -> &[u8] {
         &self.data[e.offset..e.offset + e.size]
     }

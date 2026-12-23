@@ -8,7 +8,7 @@ BEGIN
     POPUP "&Бот"
     BEGIN
         MENUITEM "Создать и войти…", 127
-        MENUITEM "Шаг при входе", 162
+        MENUITEM "Шаг и цель", 128, GRAYED
         MENUITEM SEPARATOR
         MENUITEM "В&ыход", IDCANCEL
     END
@@ -94,13 +94,34 @@ BEGIN
     LTEXT "Выберите папку с system, Maps, Textures и StaticMeshes.", -1, 6, 24, 336, 11
     DEFPUSHBUTTON "Сохранить", 173, 6, 39, 58, 15
     PUSHBUTTON "Геодата", 144, 68, 39, 58, 15
-    AUTOCHECKBOX "Пересоздать базу", 174, 132, 40, 104, 13
-    LTEXT "Подготовка сохраняет путь и обновляет SQLite при необходимости.", -1, 6, 58, 336, 12
+    PUSHBUTTON "Импорт", 175, 130, 39, 49, 15
+    PUSHBUTTON "Текстуры", 176, 183, 39, 54, 15
+    AUTOCHECKBOX "Пересоздать базу", 174, 242, 40, 100, 13
+    LTEXT "Импорт читает значки и элементы интерфейса из SysTextures.", -1, 6, 58, 336, 12
     EDITTEXT 146, 6, 72, 336, 66, ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL
     PUSHBUTTON "Логи", 147, 6, 143, 64, 15
     LTEXT "Пауза / стоп", 193, 81, 146, 55, 11
     COMBOBOX 161, 137, 143, 133, 75, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     PUSHBUTTON "Закрыть", IDCANCEL, 278, 143, 64, 15
+END
+
+107 DIALOGEX 0, 0, 408, 224
+STYLE DS_SETFONT | DS_CENTER | WS_CAPTION | WS_SYSMENU
+CAPTION "Eidolon   /   Текстуры Interlude"
+FONT 9, "Segoe UI"
+BEGIN
+    LTEXT "Фильтр", -1, 6, 9, 36, 11
+    EDITTEXT 200, 43, 6, 194, 14, ES_AUTOHSCROLL
+    LISTBOX 201, 6, 24, 231, 173, LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_HSCROLL | WS_VSCROLL | WS_TABSTOP
+    CONTROL "", 202, "Static", SS_OWNERDRAW, 244, 6, 158, 111
+    LTEXT "", 203, 244, 120, 158, 32, SS_NOPREFIX
+    COMBOBOX 204, 244, 154, 158, 106, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    PUSHBUTTON "Значок класса", 205, 244, 176, 87, 16
+    PUSHBUTTON "PNG…", 206, 336, 176, 66, 16
+    PUSHBUTTON "Назад", 207, 6, 202, 45, 16
+    LTEXT "", 209, 55, 205, 132, 12, SS_CENTER
+    PUSHBUTTON "Далее", 208, 192, 202, 45, 16
+    PUSHBUTTON "Закрыть", IDCANCEL, 336, 202, 66, 16
 END
 
 105 DIALOGEX 0, 0, 324, 127

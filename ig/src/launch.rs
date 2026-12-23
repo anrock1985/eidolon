@@ -41,19 +41,8 @@ pub fn client(_: &Path) -> Result<(), String> {
     Err("ERR-IG-002: запуск клиента доступен на Windows".into())
 }
 
-#[cfg(any(test, windows))]
-fn character_title(name: &str) -> Option<Vec<u16>> {
-    if name.trim().is_empty() || name.contains(['\0', '\n', '\r']) {
-        return None;
-    }
-    Some(name.encode_utf16().chain([0]).collect())
-}
-
 #[cfg(windows)]
-pub use windows::{check_character_title, set_character_title};
-
-#[cfg(windows)]
-mod windows {
+pub(crate) mod windows {
     use std::thread;
     use std::time::{Duration, Instant};
     use windows_sys::Win32::Foundation::{HWND, LPARAM};
@@ -96,17 +85,15 @@ mod windows {
         i32::from(search.main_only)
     }
 
-    pub fn set_character_title(pid: u32, name: &str) -> &'static str {
-        match check_character_title(pid, name) {
-            "unchanged" => "confirmed",
-            result => result,
-        }
+    pub(crate) fn is_main(window: HWND, pid: u32) -> bool {
+        visible_for(window, pid)
+            && unsafe {
+                GetWindow(window, GW_OWNER).is_null()
+                    && GetWindowLongW(window, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW == 0
+            }
     }
 
-    pub fn check_character_title(pid: u32, name: &str) -> &'static str {
-        let Some(title) = super::character_title(name) else {
-            return "missing_name";
-        };
+    pub(crate) fn main_window(pid: u32) -> Option<HWND> {
         let mut search = Search {
             pid,
             window: std::ptr::null_mut(),
@@ -114,39 +101,8 @@ mod windows {
         };
         let complete =
             unsafe { EnumWindows(Some(inspect_window), &mut search as *mut Search as LPARAM) };
-        let window = search.window;
-        if complete == 0 || window.is_null() || !visible_for(window, pid) {
-            return "window_unresolved";
-        }
-        let mut actual = vec![0; title.len() + 1];
-        let mut matches_title = || {
-            let length =
-                unsafe { GetWindowTextW(window, actual.as_mut_ptr(), actual.len() as i32) };
-            actual[..length as usize] == title[..title.len() - 1]
-        };
-        if matches_title() {
-            return "unchanged";
-        }
-        let mut result = 0;
-        let sent = unsafe {
-            SendMessageTimeoutW(
-                window,
-                WM_SETTEXT,
-                0,
-                title.as_ptr() as LPARAM,
-                SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT,
-                250,
-                &mut result,
-            )
-        };
-        // Во время загрузки клиент может принять текст, но не вернуть результат вовремя.
-        if matches_title() {
-            "confirmed"
-        } else if sent == 0 || result == 0 {
-            "write_failed"
-        } else {
-            "unconfirmed"
-        }
+        (complete != 0 && !search.window.is_null() && is_main(search.window, pid))
+            .then_some(search.window)
     }
 
     pub fn wait_for_window(pid: u32) -> Result<isize, String> {
@@ -166,18 +122,5 @@ mod windows {
         Err(format!(
             "ERR-IG-006: за 30 секунд не появилось видимое окно процесса {pid}"
         ))
-    }
-}
-
-#[test]
-fn title_uses_the_world_name_without_metadata() {
-    let title = character_title("Лучник").unwrap();
-    assert_eq!(title.last(), Some(&0));
-    assert_eq!(
-        String::from_utf16(&title[..title.len() - 1]).unwrap(),
-        "Лучник"
-    );
-    for invalid in ["", " ", "name\0suffix", "a\nb"] {
-        assert!(character_title(invalid).is_none());
     }
 }

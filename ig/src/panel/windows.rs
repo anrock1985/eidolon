@@ -1,8 +1,9 @@
 //! Поток окна — единственный владелец реестра. Долгие операции IG выполняются вне WM_COMMAND.
-use super::{Group, Registry, State, View};
+use super::{role_launch, Group, Registry, State, View};
 use crate::profiles::{Profile, Store};
 use crate::release_login;
 use crate::run_log::{self, RunLog};
+use crate::sessions::team::{profile_roles, ROLES};
 use crate::sessions::GameAction;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -26,6 +27,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 mod editor;
 #[path = "icons.rs"]
 mod icons;
+#[path = "orders.rs"]
+mod orders;
 #[path = "tools.rs"]
 mod tools;
 #[path = "tooltip.rs"]
@@ -45,11 +48,12 @@ const TOOLS: i32 = 126;
 const CREATE: i32 = 127;
 const STEP: i32 = 128;
 const PAUSE: i32 = 129;
-const AUTO_STEP: i32 = 162;
 const SETTINGS: i32 = 170;
 const OVERVIEW: i32 = 190;
 const DIAGNOSTICS: i32 = 192;
 const GAME_FIRST: i32 = 1000;
+const ROLE_FIRST: i32 = 1;
+const _: () = assert!(ROLE_FIRST + ROLES.len() as i32 <= SORT);
 
 unsafe fn shortcuts(window: HWND, index: usize) -> Result<(), String> {
     UnregisterHotKey(window, PAUSE);
@@ -135,6 +139,8 @@ pub fn startup_error(error: &str) {
 
 struct Panel<'a> {
     root: &'a Path,
+    app: std::path::PathBuf,
+    active_classes: u128,
     log: &'a RunLog,
     store: Store,
     profiles: Vec<Profile>,
@@ -143,10 +149,9 @@ struct Panel<'a> {
     jobs: HashMap<i64, JoinHandle<Result<(), String>>>,
     closing: bool,
     rendered: Vec<(String, u64)>,
-    tooltip: tooltip::ListTooltip,
+    tooltip: Option<tooltip::ListTooltip>,
+    init_error: Option<String>,
     pause_shown: bool,
-    live_step_menu: bool,
-    step_on_login: Option<i64>,
     seen: HashMap<i64, (u64, State)>,
     page: i32,
     detail: String,
@@ -168,10 +173,6 @@ pub fn open(root: &Path, log: &RunLog) -> Result<(), String> {
         .open(app.join("panel.lock"))
         .map_err(|_| "ERR-IG-024: панель уже открыта или каталог профилей недоступен.")?;
     let store = Store::open(&app.join("profiles.sqlite3"))?;
-    let (loaded, invalid) = super::artwork::load(&app.join("icons/classes"));
-    log.record(format_args!(
-        "event=class_icons loaded={loaded} invalid={invalid}"
-    ))?;
     let pending = store.pending()?;
     if !pending.is_empty() {
         log.record(format_args!(
@@ -197,6 +198,8 @@ pub fn open(root: &Path, log: &RunLog) -> Result<(), String> {
     log.record(format_args!("event=panel_open profiles={}", profiles.len()))?;
     let state = RefCell::new(Panel {
         root,
+        app,
+        active_classes: 0,
         log,
         store,
         profiles,
@@ -205,16 +208,17 @@ pub fn open(root: &Path, log: &RunLog) -> Result<(), String> {
         jobs: HashMap::new(),
         closing: false,
         rendered: Vec::new(),
-        tooltip: tooltip::ListTooltip::default(),
+        tooltip: None,
+        init_error: None,
         pause_shown: false,
-        live_step_menu: false,
-        step_on_login: None,
         seen: HashMap::new(),
         page: OVERVIEW,
         detail: String::new(),
         hotkey: 0,
     });
-    dialog(101, std::ptr::null_mut(), procedure, &state)?;
+    let closed = dialog(101, std::ptr::null_mut(), procedure, &state);
+    super::artwork::load(&state.borrow().app, 0);
+    super::startup::dialog_result(closed?, state.into_inner().init_error)?;
     log.record("event=panel_closed")
 }
 
@@ -326,9 +330,11 @@ unsafe extern "system" fn procedure(window: HWND, msg: u32, w: WPARAM, l: LPARAM
             let _ = panel
                 .log
                 .record(format_args!("event=panel_error error={error:?}"));
-            message(window, &error, MB_ICONERROR);
             if msg == WM_INITDIALOG {
+                panel.init_error = Some(error);
                 EndDialog(window, 0);
+            } else {
+                message(window, &error, MB_ICONERROR);
             }
             1
         }
@@ -423,8 +429,7 @@ impl Panel<'_> {
     fn handle(&mut self, window: HWND, msg: u32, w: usize, l: LPARAM) -> Result<bool, String> {
         match msg {
             WM_INITDIALOG => {
-                unsafe { icons::hints(window) };
-                self.tooltip = unsafe { tooltip::ListTooltip::create(window)? };
+                self.tooltip = unsafe { tooltip::install(window, self.log)? };
                 for name in ["По имени", "По статусу"] {
                     send(window, SORT, CB_ADDSTRING, 0, wide(name).as_ptr() as isize);
                 }
@@ -443,11 +448,7 @@ impl Panel<'_> {
                 }
             }
             tooltip::HOVER => {
-                if w == 0 || self.closing {
-                    self.tooltip.hide();
-                } else {
-                    self.tooltip.refresh(&self.view.rows);
-                }
+                self.update_tooltip(w != 0);
                 return Ok(true);
             }
             WM_CLOSE => self.close(window),
@@ -499,7 +500,7 @@ impl Panel<'_> {
                         .choose(send(window, LIST, LB_GETCURSEL, 0, 0) as usize),
                     (
                         ADD | EDIT | REMOVE | START | CREATE | STEP | PAUSE | STOP | LOGS | TOOLS
-                        | SETTINGS | AUTO_STEP,
+                        | SETTINGS,
                         0,
                     ) => self.action(window, id)?,
                     _ => return Ok(false),
@@ -515,10 +516,12 @@ impl Panel<'_> {
             }
         } else {
             self.render(window);
-            if self.closing {
-                self.tooltip.hide();
-            } else {
-                self.tooltip.refresh(&self.view.rows);
+            self.update_tooltip(true);
+            if msg == WM_INITDIALOG {
+                self.log.record(format_args!(
+                    "event=panel_ready list_tooltip={}",
+                    self.tooltip.is_some()
+                ))?;
             }
             let now = Instant::now();
             for (&profile, entry) in &self.registry.0 {
@@ -547,6 +550,52 @@ impl Panel<'_> {
             }
         }
         Ok(true)
+    }
+
+    fn update_tooltip(&mut self, show: bool) {
+        if let Some(tooltip) = &mut self.tooltip {
+            if show && !self.closing {
+                tooltip.refresh(&self.view.rows);
+            } else {
+                tooltip.hide();
+            }
+        }
+    }
+
+    fn launch_role(&mut self, window: HWND, role: &str, label: &str) -> Result<(), String> {
+        let prepare =
+            || role_launch::Batch::offline(&self.store, &self.registry, &self.profiles, role);
+        let batch = prepare()?;
+        let prompt = batch.prompt(label);
+        if batch.ready.is_empty() {
+            message(window, &prompt, MB_ICONINFORMATION);
+            return Ok(());
+        }
+        if message(window, &prompt, MB_YESNO | MB_DEFBUTTON2) != IDYES {
+            return Ok(());
+        }
+        if prepare()? != batch {
+            return Err("ERR-IG-022: список изменился. Откройте меню заново.".into());
+        }
+        self.log.record(format_args!(
+            "event=role_launch role={role} requested={} skipped={}",
+            batch.ready.len(),
+            batch.skipped.len()
+        ))?;
+        let mut errors = Vec::new();
+        for profile in batch.ready {
+            if let Err(error) = self.start_profile(&profile, false) {
+                self.log.record(format_args!(
+                    "event=role_start_failed profile_id={} error={error:?}",
+                    profile.id
+                ))?;
+                errors.push(format!("{} — {error}", profile.character));
+            }
+        }
+        if !errors.is_empty() {
+            message(window, &errors.join("\n"), MB_ICONWARNING);
+        }
+        Ok(())
     }
 
     fn context_menu(&mut self, window: HWND, coords: LPARAM) -> Result<(), String> {
@@ -595,11 +644,13 @@ impl Panel<'_> {
         if unsafe { ClientToScreen(list, &mut point) } == 0 {
             return Ok(());
         }
-        let group_menu = clicked.marker == super::Marker::Header;
+        let guest = (clicked.marker == super::Marker::Guest).then_some(clicked.text.as_str());
+        let group_menu = clicked.marker == super::Marker::Header || guest.is_some();
+        let launch_menu = clicked.marker == super::Marker::Header && clicked.group == Group::Off;
         if let Some(id) = clicked.id {
             self.view.selected = Some(id);
             self.render(window);
-        } else if !group_menu || !matches!(clicked.group, Group::Active(..)) {
+        } else if !launch_menu && (!group_menu || !matches!(clicked.group, Group::Active(..))) {
             return Ok(());
         }
         // Временное представление включает участников даже свёрнутой группы.
@@ -610,80 +661,161 @@ impl Panel<'_> {
             .profiles
             .iter()
             .any(|p| Some(p.id) == clicked.id && !self.registry.busy(p));
+        let offline = self
+            .profiles
+            .iter()
+            .find(|p| Some(p.id) == clicked.id && !self.jobs.contains_key(&p.id));
+        let saved = offline.map(|p| self.store.roles(p)).transpose()?;
         let mut commands = Vec::new();
-        let command =
-            unsafe {
-                let menu = CreatePopupMenu();
-                if menu.is_null() {
-                    return Err("ERR-IG-024: не удалось открыть меню.".into());
+        let mut orders = orders::Orders::default();
+        let command = unsafe {
+            let menu = CreatePopupMenu();
+            if menu.is_null() {
+                return Err("ERR-IG-024: не удалось открыть меню.".into());
+            }
+            if launch_menu || saved.is_some() {
+                let title = if launch_menu {
+                    "Войти по роли"
+                } else {
+                    "Роли профиля"
+                };
+                let roles = profile_roles(saved.as_deref().unwrap_or_default());
+                if let Some(sub) = orders::submenu(menu, title) {
+                    for (index, &(key, label)) in ROLES.iter().enumerate() {
+                        let flags = if roles.contains(key) {
+                            MF_CHECKED
+                        } else {
+                            MF_STRING
+                        };
+                        AppendMenuW(
+                            sub,
+                            flags,
+                            ROLE_FIRST as usize + index,
+                            wide(label).as_ptr(),
+                        );
+                    }
                 }
-                for row in current.rows.iter().filter(|row| {
-                    row.group == clicked.group && (group_menu || row.id == clicked.id)
-                }) {
-                    let Some(id) = row.id else { continue };
-                    let Some(before) = self
-                        .registry
-                        .0
-                        .get(&id)
-                        .filter(|entry| entry.watch.can_act() && !entry.watch.context_busy())
-                        .and_then(|entry| entry.snapshot(now).1)
+            }
+            if group_menu && !launch_menu && guest.is_none() {
+                orders.group(menu, &current, &self.registry, &clicked.group);
+            }
+            let mut others: HMENU = std::ptr::null_mut();
+            for row in current.rows.iter().filter(|row| row.group == clicked.group) {
+                let Some(id) = row.id else { continue };
+                let on_member = !group_menu && row.id != clicked.id;
+                if on_member && !matches!(clicked.group, Group::Active(..)) {
+                    continue;
+                }
+                let Some(before) = self
+                    .registry
+                    .0
+                    .get(&id)
+                    .and_then(|entry| entry.snapshot(now).1)
+                else {
+                    continue;
+                };
+                if super::group(
+                    &self.registry.0[&id].profile.world,
+                    State::Online,
+                    Some(&before),
+                ) != clicked.group
+                {
+                    continue;
+                }
+                let watch = &self.registry.0[&id].watch;
+                let subject = if on_member {
+                    Some(clicked.text.as_str())
+                } else {
+                    guest
+                };
+                let mut choices = row.menu_actions(&before, group_menu || on_member);
+                if let Some(name) = subject {
+                    choices.retain(|a| matches!(a, GameAction::Transfer(_, n) | GameAction::Expel(_, n) if n.eq_ignore_ascii_case(name)));
+                }
+                if on_member && others.is_null() {
+                    let Some(popup) = orders::submenu(menu, "Действия над персонажем")
                     else {
                         continue;
                     };
-                    let choices = row.menu_actions(&before, group_menu);
-                    if choices.is_empty() {
+                    others = popup;
+                }
+                let target = if group_menu || on_member {
+                    let sub = CreatePopupMenu();
+                    if sub.is_null() {
                         continue;
                     }
-                    let target = if group_menu {
-                        let sub = CreatePopupMenu();
-                        if sub.is_null() {
-                            continue;
-                        }
-                        if AppendMenuW(
-                            menu,
-                            MF_POPUP,
-                            sub as usize,
-                            wide(&row.text.replace('&', "&&")).as_ptr(),
-                        ) == 0
-                        {
-                            DestroyMenu(sub);
-                            continue;
-                        }
-                        sub
-                    } else {
-                        menu
-                    };
-                    append_game_actions(target, commands.len(), &choices);
-                    commands.extend(
-                        choices
-                            .into_iter()
-                            .map(|action| (id, &row.text, before.clone(), action)),
-                    );
-                }
-                if group_menu {
-                    if commands.is_empty() {
-                        AppendMenuW(menu, MF_GRAYED, 0, wide("Нет доступных действий").as_ptr());
+                    if AppendMenuW(
+                        if on_member { others } else { menu },
+                        MF_POPUP,
+                        sub as usize,
+                        wide(&row.text.replace('&', "&&")).as_ptr(),
+                    ) == 0
+                    {
+                        DestroyMenu(sub);
+                        continue;
                     }
+                    sub
                 } else {
-                    if !commands.is_empty() {
-                        AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
-                    }
-                    let flags = if editable { MF_STRING } else { MF_GRAYED };
-                    AppendMenuW(menu, flags, EDIT as usize, wide("✎  Изменить…").as_ptr());
-                    AppendMenuW(menu, flags, REMOVE as usize, wide("×  Удалить…").as_ptr());
+                    menu
+                };
+                orders.actor(target, &self.registry, id, &before, row.leader, subject);
+                if !watch.can_act() || watch.context_busy() {
+                    AppendMenuW(
+                        target,
+                        MF_GRAYED,
+                        0,
+                        wide("Пауза или выполняется команда").as_ptr(),
+                    );
+                    continue;
                 }
-                let command = TrackPopupMenu(
-                    menu,
-                    TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
-                    point.x,
-                    point.y,
-                    0,
-                    window,
-                    std::ptr::null(),
+                append_game_actions(target, commands.len(), &choices);
+                commands.extend(
+                    choices
+                        .into_iter()
+                        .map(|action| (id, &row.text, before.clone(), action)),
                 );
-                DestroyMenu(menu);
-                command
-            };
+            }
+            if group_menu {
+                if GetMenuItemCount(menu) == 0 {
+                    AppendMenuW(menu, MF_GRAYED, 0, wide("Нет доступных действий").as_ptr());
+                }
+            } else {
+                if !commands.is_empty() {
+                    AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+                }
+                let flags = if editable { MF_STRING } else { MF_GRAYED };
+                AppendMenuW(menu, flags, EDIT as usize, wide("✎  Изменить…").as_ptr());
+                AppendMenuW(menu, flags, REMOVE as usize, wide("×  Удалить…").as_ptr());
+            }
+            let command = TrackPopupMenu(
+                menu,
+                TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
+                point.x,
+                point.y,
+                0,
+                window,
+                std::ptr::null(),
+            );
+            DestroyMenu(menu);
+            command
+        };
+        if let Some(&(role, label)) = ROLES.get((command - ROLE_FIRST) as usize) {
+            if launch_menu {
+                return self.launch_role(window, role, label);
+            }
+            if let Some(profile) = offline {
+                let roles = role_launch::toggle(&self.store, profile, role)?;
+                self.log.record(format_args!(
+                    "event=profile_role profile_id={} role={role} enabled={}",
+                    profile.id,
+                    roles.contains(role)
+                ))?;
+            }
+            return Ok(());
+        }
+        if (200..GAME_FIRST).contains(&command) {
+            return orders.execute(window, command, self);
+        }
         if editable && self.view.selected == clicked.id && matches!(command, EDIT | REMOVE) {
             self.action(window, command)?;
         } else if let Some((id, name, before, action)) =
@@ -721,12 +853,56 @@ impl Panel<'_> {
         }
     }
 
+    fn start_profile(&mut self, profile: &Profile, create: bool) -> Result<(), String> {
+        if self.registry.busy(profile) {
+            return Err("ERR-IG-022: аккаунт занят или выход не подтверждён.".into());
+        }
+        let id = profile.id;
+        let root = self.root.to_owned();
+        let directory = run_log::create_run_directory(&root.join("logs"), "panel")
+            .map_err(|e| format!("ERR-IG-024: каталог попытки: {e}"))?;
+        let attempt = directory
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or("ERR-IG-024: нет ID попытки.")?;
+        self.log.record(format_args!(
+            "event=panel_start profile_id={id} attempt={attempt} create={}",
+            create
+        ))?;
+        let roles = profile_roles(&self.store.roles(profile)?);
+        self.store.set_pending(id, Some(attempt))?;
+        let watch = self.registry.reserve(profile, directory.clone())?;
+        watch.team.lock().unwrap().roles = roles;
+        self.seen.remove(&id);
+        watch.create.store(create, Ordering::Release);
+        let profile = profile.clone();
+        let job = std::thread::Builder::new()
+            .name(format!("profile-{id}"))
+            .spawn(move || release_login::run_profile(&root, &directory, &profile, watch));
+        match job {
+            Ok(handle) => {
+                self.jobs.insert(id, handle);
+            }
+            Err(error) => {
+                let message = format!("ERR-IG-023: поток запуска: {error}");
+                self.registry.0.get_mut(&id).unwrap().result = Some(Err(message.clone()));
+                self.store.set_pending(id, None)?;
+                return Err(message);
+            }
+        }
+        Ok(())
+    }
+
     fn action(&mut self, window: HWND, action: i32) -> Result<(), String> {
         let selected = self
             .profiles
             .iter()
             .find(|p| Some(p.id) == self.view.selected);
         if matches!(action, TOOLS | SETTINGS) && self.jobs.is_empty() {
+            if action == SETTINGS {
+                self.active_classes = 0;
+                super::artwork::load(&self.app, 0);
+            }
             return tools::open(
                 window,
                 self.root,
@@ -786,9 +962,6 @@ impl Panel<'_> {
         };
         let id = profile.id;
         match action {
-            AUTO_STEP if !self.registry.busy(profile) => {
-                self.step_on_login = (self.step_on_login != Some(id)).then_some(id);
-            }
             REMOVE if !self.registry.busy(profile) => {
                 if message(
                     window,
@@ -816,38 +989,7 @@ impl Panel<'_> {
                         return Ok(());
                     }
                 }
-                let root = self.root.to_owned();
-                let directory = run_log::create_run_directory(&root.join("logs"), "panel")
-                    .map_err(|e| format!("ERR-IG-024: каталог попытки: {e}"))?;
-                let attempt = directory
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .ok_or("ERR-IG-024: нет ID попытки.")?;
-                let automatic = self.step_on_login.take() == Some(id);
-                self.log.record(format_args!(
-                    "event=panel_start profile_id={id} attempt={attempt} create={} auto_step={automatic}",
-                    action == CREATE
-                ))?;
-                self.store.set_pending(id, Some(attempt))?;
-                let watch = self.registry.reserve(profile, directory.clone())?;
-                self.seen.remove(&id);
-                watch.after_login.store(automatic, Ordering::Release);
-                watch.create.store(action == CREATE, Ordering::Release);
-                let profile = profile.clone();
-                let job = std::thread::Builder::new()
-                    .name(format!("profile-{id}"))
-                    .spawn(move || release_login::run_profile(&root, &directory, &profile, watch));
-                match job {
-                    Ok(handle) => {
-                        self.jobs.insert(id, handle);
-                    }
-                    Err(error) => {
-                        self.store.set_pending(id, None)?;
-                        let message = format!("ERR-IG-023: поток запуска: {error}");
-                        self.registry.0.get_mut(&id).unwrap().result = Some(Err(message.clone()));
-                        return Err(message);
-                    }
-                }
+                self.start_profile(&profile.clone(), action == CREATE)?;
             }
             STEP | PAUSE => {
                 if let Some(entry) = self.registry.0.get(&id) {
@@ -881,6 +1023,20 @@ impl Panel<'_> {
     fn render(&mut self, window: HWND) {
         self.view
             .refresh(&self.profiles, &self.registry, Instant::now());
+        let classes = self
+            .view
+            .rows
+            .iter()
+            .filter_map(|row| row.class_id)
+            .filter(|&id| id <= 118)
+            .fold(0u128, |set, id| set | (1u128 << id));
+        if self.active_classes != classes {
+            self.active_classes = classes;
+            let (loaded, invalid) = super::artwork::load(&self.app, classes);
+            let _ = self.log.record(format_args!(
+                "event=class_icons loaded={loaded} invalid={invalid}"
+            ));
+        }
         let index = self
             .view
             .selected
@@ -894,9 +1050,6 @@ impl Panel<'_> {
             .and_then(|p| self.registry.0.get(&p.id))
             .filter(|a| !self.closing && a.snapshot(Instant::now()).0 == State::Online);
         let paused = live.is_some_and(|a| a.watch.paused.load(Ordering::Acquire));
-        if self.step_on_login != self.view.selected || !editable {
-            self.step_on_login = None;
-        }
         enable(window, PAUSE, live.is_some());
         if paused != self.pause_shown {
             set(
@@ -920,47 +1073,10 @@ impl Panel<'_> {
         enable(window, SETTINGS, self.jobs.is_empty() && !self.closing);
         let menu = unsafe { GetMenu(window) };
         let profile_menu = unsafe { GetSubMenu(menu, 0) };
-        // Разные ID исключают отправку шага вместо настройки следующего входа.
-        if self.live_step_menu != live.is_some() {
-            let (previous, next, label) = if live.is_some() {
-                (AUTO_STEP, STEP, "Шаг и цель")
-            } else {
-                (STEP, AUTO_STEP, "Шаг при входе")
-            };
-            let changed = unsafe {
-                ModifyMenuW(
-                    profile_menu,
-                    previous as u32,
-                    MF_BYCOMMAND | MF_STRING,
-                    next as usize,
-                    wide(label).as_ptr(),
-                )
-            };
-            if changed != 0 {
-                self.live_step_menu = live.is_some();
-            }
-        }
-        let step_id = if self.live_step_menu { STEP } else { AUTO_STEP };
-        let step_allowed = if self.live_step_menu {
-            live.is_some_and(|a| a.watch.can_act() && !a.watch.context_busy())
-        } else {
-            editable
-        };
-        if !self.live_step_menu {
-            let checked = if self.step_on_login.is_some() {
-                MF_CHECKED
-            } else {
-                MF_UNCHECKED
-            };
-            unsafe {
-                if GetMenuState(profile_menu, AUTO_STEP as u32, MF_BYCOMMAND) & MF_CHECKED
-                    != checked
-                {
-                    CheckMenuItem(profile_menu, AUTO_STEP as u32, MF_BYCOMMAND | checked);
-                }
-            }
-        }
-        for (id, allowed) in [(CREATE, editable), (step_id, step_allowed)] {
+        let step_allowed = live.is_some_and(|a| {
+            a.watch.can_act() && !a.watch.context_busy() && !a.watch.team.lock().unwrap().active()
+        });
+        for (id, allowed) in [(CREATE, editable), (STEP, step_allowed)] {
             let enabled = allowed && !self.closing;
             let current = unsafe { GetMenuState(profile_menu, id as u32, MF_BYCOMMAND) };
             if (current & (MF_GRAYED | MF_DISABLED) == 0) != enabled {

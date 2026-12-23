@@ -2297,6 +2297,7 @@ impl ActionRun {
             let format = super::live_state::WorldFormat {
                 doors_revision: extended,
                 summon_kind: self.steering.summon_kind,
+                ..Default::default()
             };
             let snapshot = decode_world(&reply, self.session_id, format)?;
             if snapshot.own.id != self.own_id

@@ -109,6 +109,7 @@ pub(crate) struct LoginSettings<'a> {
     pub credentials: Option<(&'a str, &'a str)>,
     pub actions: Option<ActionPlan>,
     pub panel: Option<Arc<crate::sessions::Watch>>,
+    pub title: std::sync::Weak<crate::window_title::Session>,
     pub pipe: &'a str,
     pub launched_session: Arc<std::sync::atomic::AtomicU32>,
 }
@@ -168,7 +169,8 @@ fn login_on_platform(
         .ok_or_else(invalid)?;
     let user = credential("EIDOLON_IG_USER")?;
     let password = credential("EIDOLON_IG_PASSWORD")?;
-    login_configured(
+    let (title, checked) = crate::window_title::Session::once(log);
+    let summary = login_configured(
         directory,
         LoginSettings {
             game_path,
@@ -180,10 +182,19 @@ fn login_on_platform(
             panel: None,
             pipe,
             launched_session: Arc::default(),
+            title: Arc::downgrade(&title),
         },
         log,
         &Arc::new(AtomicBool::new(false)),
-    )
+    )?;
+    // Одноразовая команда завершает процесс сразу после возврата. Панель здесь не ждёт.
+    if checked
+        .recv_timeout(std::time::Duration::from_millis(2200))
+        .is_err()
+    {
+        log.record("event=client_title_check result=exit_timeout level=warning")?;
+    }
+    Ok(summary)
 }
 
 // Оператор может прервать в том числе паузу после переноса. При выходе

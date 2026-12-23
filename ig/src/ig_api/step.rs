@@ -1,5 +1,5 @@
 //! Одна попытка в уже проверенной сессии. Снимки и ответы читает один владелец канала.
-use super::live_state::{ActorSummary, WorldSnapshot};
+use super::live_state::{ActorSummary, PositionStamp, WorldSnapshot};
 use super::protocol::{take, take_string, Session, INVALID_FRAME};
 use crate::navigation::Navigator;
 use crate::sessions::Watch;
@@ -9,6 +9,9 @@ use std::time::{Duration, Instant};
 
 const DEADLINE: Duration = Duration::from_secs(15);
 const QUIET: Duration = Duration::from_secs(30);
+
+#[path = "formation.rs"]
+mod formation;
 
 enum Decision {
     Wait,
@@ -41,6 +44,13 @@ pub(super) struct Trial {
     manual: Option<Instant>,
     position: Option<(u32, Position, &'static str)>,
     interrupted: Option<&'static str>,
+    move_command: Option<u32>,
+    move_tick: Option<u64>,
+    current_stamp: Option<PositionStamp>,
+    move_stamp: Option<PositionStamp>,
+    stopping: Option<(u32, Option<PositionStamp>)>,
+    following: bool,
+    formation: formation::Planner,
     generation: u32,
 }
 
@@ -88,6 +98,16 @@ fn waypoint(
     session: &Session,
     record: &mut impl FnMut(&str) -> Result<(), String>,
 ) -> Result<Position, String> {
+    let mut nav = navigator(world, session, record)?;
+    let from = world.own.position;
+    short_step(&mut nav, from)
+}
+
+fn navigator(
+    world: &WorldSnapshot,
+    session: &Session,
+    record: &mut impl FnMut(&str) -> Result<(), String>,
+) -> Result<Navigator, String> {
     let (run, _) = world
         .run_dir
         .as_ref()
@@ -113,6 +133,10 @@ fn waypoint(
         return Err("ERR-IG-034: карта не подтверждает начальный слой.".into());
     }
     nav.update_actors(super::live_actions::obstacles(world, 0));
+    Ok(nav)
+}
+
+fn short_step(nav: &mut Navigator, from: Position) -> Result<Position, String> {
     // Не пересекаем даже открытую створку. Для короткого шага достаточно соседнего направления.
     for (dx, dy) in [
         (64, 0),
@@ -164,6 +188,50 @@ impl Trial {
             ..Self::default()
         }
     }
+    pub(super) fn track_position(&mut self, stamp: Option<PositionStamp>) {
+        self.current_stamp = stamp;
+        if let (Some(initial), Some(current)) = (self.move_stamp, stamp) {
+            if current.incarnation != initial.incarnation {
+                self.interrupted = Some("Изменился экземпляр персонажа. Шаг отменён.");
+            }
+        }
+    }
+
+    pub(super) fn track_move(&mut self, command: u32) {
+        self.move_command = Some(command);
+        self.move_stamp = self.current_stamp;
+        self.move_tick = None;
+    }
+
+    fn stop_result(
+        &self,
+        world: &WorldSnapshot,
+        before: u32,
+        stamp: Option<PositionStamp>,
+    ) -> Decision {
+        let Some((revision, position, "Stopped")) = self.position else {
+            return Decision::Wait;
+        };
+        if revision <= before || revision > world.revision || position != world.own.position {
+            return Decision::Wait;
+        }
+        if let Some(old) = stamp {
+            let Some(new) = self.current_stamp else {
+                return Decision::Wait;
+            };
+            let delta = new.revision.wrapping_sub(old.revision);
+            if new.incarnation != old.incarnation
+                || new.revision == 0
+                || delta == 0
+                || delta >= (1 << 31)
+                || new.tick_ms <= old.tick_ms
+            {
+                return Decision::Wait;
+            }
+        }
+        Decision::Finish("Остановка подтверждена сервером.".into())
+    }
+
     pub(super) fn reconcile(
         &mut self,
         world: &WorldSnapshot,
@@ -203,6 +271,39 @@ impl Trial {
         }
         let revision = number(&mut data)?;
         match u16::from_le_bytes(take(&mut data)?) {
+            event @ (8 | 11 | 12) => {
+                let command = if event == 12 {
+                    None
+                } else {
+                    Some(number(&mut data)?)
+                };
+                let generation = number(&mut data)?;
+                let object = number(&mut data)?;
+                let tick = u64::from_le_bytes(take(&mut data)?);
+                if generation != self.generation || object != own {
+                    return Ok(());
+                }
+                if event == 12 {
+                    let [synthetic] = take(&mut data)?;
+                    if synthetic > 1 {
+                        return Err(INVALID_FRAME.into());
+                    }
+                    point(&mut data)?;
+                    take::<4>(&mut data)?;
+                    if synthetic == 0 && self.started.is_some() {
+                        self.interrupted = Some("Ручная остановка прервала шаг.");
+                    }
+                }
+                if !data.is_empty() {
+                    return Err(INVALID_FRAME.into());
+                }
+                if event == 8 && self.move_command.is_some() {
+                    self.move_tick = (command == self.move_command && tick != 0).then_some(tick);
+                }
+                record(&format!(
+                    "event=panel_motion kind={event} command={command:?} generation={generation} object={object} tick={tick}"
+                ))?;
+            }
             event @ (9 | 10) => {
                 let report = event == 10;
                 let generation = number(&mut data)?;
@@ -300,6 +401,15 @@ impl Trial {
             Err(format!("ERR-IG-022: {reason}"))
         } else if watch.cancel.load(Ordering::Acquire) {
             Err("Остановлено оператором.".into())
+        } else if let Some((before, stamp)) = self.stopping {
+            if self
+                .started
+                .is_some_and(|start| now.saturating_duration_since(start) >= DEADLINE)
+            {
+                Err("ERR-IG-025: сервер не подтвердил остановку. Повтора нет.".into())
+            } else {
+                Ok(self.stop_result(world, before, stamp))
+            }
         } else if watch.paused.load(Ordering::Acquire)
             || self
                 .manual
@@ -308,6 +418,29 @@ impl Trial {
             if self.started.is_none() {
                 *watch.action.lock().unwrap() = "Ожидание окончания паузы и нового снимка.".into();
                 return Ok(None);
+            }
+            // Пауза отменяет только собственный шаг с подтверждённой отметкой команды.
+            let stamp_known = self.current_stamp.is_none_or(|stamp| {
+                stamp.incarnation != 0 && stamp.revision != 0 && stamp.tick_ms != 0
+            });
+            if watch.paused.load(Ordering::Acquire)
+                && matches!(self.phase, Phase::Moving { .. })
+                && !matches!(self.position, Some((_, _, "Stopped")))
+                && stamp_known
+                && self
+                    .started
+                    .is_some_and(|start| now.saturating_duration_since(start) < DEADLINE)
+            {
+                if let Some(tick) = self.move_tick.take() {
+                    let mut fields = world.generation.to_le_bytes().to_vec();
+                    fields.extend(world.own.id.to_le_bytes());
+                    fields.extend(tick.to_le_bytes());
+                    self.stopping = Some((world.revision, self.current_stamp));
+                    self.started = Some(now);
+                    self.position = None;
+                    self.move_command = None;
+                    return Ok(Some((25, fields)));
+                }
             }
             Err("Пауза. Отправленная команда не повторяется.".into())
         } else if self
@@ -331,10 +464,21 @@ impl Trial {
             Ok(Decision::Wait) => Ok(None),
             Ok(Decision::Send(kind, fields)) => Ok(Some((kind, fields))),
             Ok(Decision::Finish(message)) | Err(message) => {
+                if self.following {
+                    if !self.formation.arrived && !watch.paused.load(Ordering::Acquire) {
+                        watch.team.lock().unwrap().formation.clear_targets();
+                    }
+                    self.formation.arrived = false;
+                    self.following = false;
+                }
                 let elapsed = self
                     .started
                     .map(|time| now.saturating_duration_since(time).as_millis());
                 self.phase = Phase::Idle;
+                self.move_command = None;
+                self.move_tick = None;
+                self.move_stamp = None;
+                self.stopping = None;
                 self.started = None;
                 self.position = None;
                 record(&format!(
@@ -382,10 +526,14 @@ impl Trial {
                 };
                 if world.revision < revision
                     || position != actual
-                    || distance_squared(from, position) < 32 * 32
+                    || distance_squared(from, position) < if self.following { 1 } else { 32 * 32 }
                     || distance_squared(position, to) > 24 * 24
                 {
                     return Ok(Decision::Wait);
+                }
+                if self.following {
+                    self.formation.arrived = true;
+                    return Ok(Decision::Finish(formation::ARRIVED.into()));
                 }
                 let candidate = nearest(world, position).ok().flatten().map(|a| a.id);
                 record(&format!(
@@ -431,9 +579,12 @@ impl Trial {
                 }
                 if world.revision > before && world.target_id == id {
                     let label = if kind == 1 { "игрок" } else { "NPC" };
-                    return Ok(Decision::Finish(format!(
-                        "Шаг и выбор подтверждены · {label} · ID {id}."
-                    )));
+                    let result = if self.formation.selection.is_some() {
+                        "Выбор подтверждён"
+                    } else {
+                        "Шаг и выбор подтверждены"
+                    };
+                    return Ok(Decision::Finish(format!("{result} · {label} · ID {id}.")));
                 }
                 Ok(Decision::Wait)
             }
@@ -493,6 +644,89 @@ mod tests {
             ..Trial::default()
         }
     }
+    #[test]
+    fn pause_stops_only_our_move_once_and_requires_a_new_server_position() {
+        let session = Session { id: 7, pid: 1 };
+        let mut world = scene();
+        let watch = Watch::default();
+        watch.paused.store(true, Ordering::Release);
+        let mut record = |_: &str| Ok(());
+        let stamp = PositionStamp {
+            incarnation: 4,
+            revision: 3,
+            tick_ms: 100,
+        };
+        let mut requested = 7u32.to_le_bytes().to_vec();
+        requested.extend(8u32.to_le_bytes());
+        requested.extend(8u16.to_le_bytes());
+        for v in [42u32, 1, 1] {
+            requested.extend(v.to_le_bytes());
+        }
+        requested.extend(101u64.to_le_bytes());
+        let mut trial = moving();
+        trial.track_position(Some(stamp));
+        trial.track_move(42);
+        trial.observe(&requested, 7, 1, &mut record).unwrap();
+        let now = Instant::now();
+        let (kind, fields) = trial
+            .tick(&watch, &world, &session, now, &mut record)
+            .unwrap()
+            .unwrap();
+        assert_eq!(kind, 25);
+        assert_eq!(fields, requested[14..]);
+        assert!(trial
+            .tick(&watch, &world, &session, now, &mut record)
+            .unwrap()
+            .is_none());
+        world.revision += 1;
+        trial
+            .observe(&motion(6, 1, world.revision), 7, 1, &mut record)
+            .unwrap();
+        trial
+            .tick(&watch, &world, &session, now, &mut record)
+            .unwrap();
+        assert!(trial.stopping.is_some());
+        trial.track_position(Some(PositionStamp {
+            revision: 4,
+            tick_ms: 103,
+            ..stamp
+        }));
+        trial
+            .tick(&watch, &world, &session, now, &mut record)
+            .unwrap();
+        assert!(matches!(trial.phase, Phase::Idle));
+        assert!(watch.action.lock().unwrap().contains("подтверждена"));
+
+        for case in 0..5 {
+            let mut trial = moving();
+            trial.track_position(Some(stamp));
+            if case != 0 {
+                trial.track_move(if case == 1 { 43 } else { 42 });
+            }
+            trial.observe(&requested, 7, 1, &mut record).unwrap();
+            match case {
+                2 => trial.track_position(Some(PositionStamp {
+                    incarnation: 5,
+                    ..stamp
+                })),
+                3 => {
+                    let mut manual = requested[..8].to_vec();
+                    manual.extend(9u16.to_le_bytes());
+                    manual.extend(&requested[14..]);
+                    manual.extend([0; 25]);
+                    trial.observe(&manual, 7, 1, &mut record).unwrap();
+                }
+                4 => trial.observe(&motion(6, 1, 9), 7, 1, &mut record).unwrap(),
+                _ => {}
+            }
+            assert!(trial
+                .tick(&watch, &world, &session, now, &mut record)
+                .unwrap()
+                .is_none());
+            assert!(matches!(trial.phase, Phase::Idle));
+        }
+    }
+
     #[test]
     fn ranking_requires_known_class_and_uses_actual_position_then_id() {
         let mut w = scene();
@@ -702,6 +936,67 @@ mod tests {
         assert_eq!(kind, 24);
         assert_eq!(bytes.len(), 24);
         assert_eq!(point(&mut &bytes[12..]).unwrap(), [-96936, 132000, 0]);
+        // На той же карте следование должно дождаться позиции и завершить отрезок без автовыбора.
+        use crate::sessions::{Actor, Heartbeat, Party};
+        let mut follow = Trial::new(1, false);
+        let follower = Watch::default();
+        let anchor = Actor {
+            id: 20,
+            incarnation: 7,
+            kind: 1,
+        };
+        let mut details = super::super::live_state::Details::default();
+        let stamp = PositionStamp {
+            incarnation: 7,
+            revision: 1,
+            tick_ms: 500,
+        };
+        details.own_position = Some(stamp);
+        details.positions.insert(20, stamp);
+        w.actors = vec![ActorSummary {
+            position: [-96600, 132000, 0],
+            ..actor(20, 1, 0)
+        }];
+        follower.team.lock().unwrap().formation.leaders.push(anchor);
+        let h = Heartbeat {
+            at: Instant::now(),
+            pid: 1,
+            session: 7,
+            generation: 1,
+            own: 1,
+            dead: false,
+            vitals: Default::default(),
+            class_id: None,
+            party: Party::Solo,
+        };
+        follower.report(h);
+        follow.observe_team(&follower, &w, &details, 501, true);
+        let (kind, fields) = follow
+            .team_tick(&follower, &w, &session, &mut |_| Ok(()))
+            .unwrap()
+            .unwrap_or_else(|| panic!("Нет отрезка: {:?}", follower.action.lock().unwrap()));
+        assert_eq!(kind, 24);
+        let dest = point(&mut &fields[12..]).unwrap();
+        assert!(dest[0] > w.own.position[0]);
+        assert!(distance_squared(w.own.position, dest) <= 241 * 241);
+        assert!(follow
+            .team_tick(&follower, &w, &session, &mut |_| Ok(()))
+            .unwrap()
+            .is_none());
+        w.own.position = dest;
+        w.revision += 1;
+        let mut stopped = motion(6, 1, w.revision);
+        for (index, coordinate) in dest.into_iter().enumerate() {
+            let offset = 16 + index * 4;
+            stopped[offset..offset + 4].copy_from_slice(&coordinate.to_le_bytes());
+        }
+        follow.observe(&stopped, 7, 1, &mut |_| Ok(())).unwrap();
+        assert!(follow
+            .team_tick(&follower, &w, &session, &mut |_| Ok(()))
+            .unwrap()
+            .is_none());
+        assert_eq!(*follower.action.lock().unwrap(), formation::ARRIVED);
+        assert!(!follower.step_busy.load(Ordering::Acquire));
         std::fs::remove_dir_all(root).unwrap();
     }
 }

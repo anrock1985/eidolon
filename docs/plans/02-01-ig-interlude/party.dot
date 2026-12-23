@@ -1,0 +1,20 @@
+digraph party {
+    graph [bgcolor="white", pad=0.24, ranksep=0.38, nodesep=0.28]
+    node [shape=box, style="rounded,filled", fontname="Arial", fontsize=13, margin="0.18,0.11", fillcolor="#EAF3FF", color="#7395BB", fontcolor="#132D44"]
+    edge [color="#557390", arrowsize=0.7]
+    ig [label="Сессия IG"]
+    oog [label="Сессия OOG"]
+    model [label="Состав и роли", fillcolor="#DDF5EE", color="#258572"]
+    ui [label="Панель"]
+    coordinator [label="Координатор"]
+    script [label="Скрипт"]
+    rights [label="Проверка прав и цели", fillcolor="#FFF1DA", color="#BF8738"]
+    actor [label="Исполнитель одной сессии"]
+    check [label="Сверка результата", fillcolor="#DDF5EE", color="#258572"]
+    {rank=same; ui; coordinator; script}
+    {ig oog} -> model
+    model -> {ui coordinator script}
+    {ui coordinator script} -> rights
+    rights -> actor -> check
+    check:e -> model:e [constraint=false, color="#258572"]
+}

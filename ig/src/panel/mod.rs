@@ -5,8 +5,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
 mod artwork;
+mod following;
 mod profession;
+mod role_launch;
 mod scenarios;
+mod startup;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
@@ -327,6 +330,7 @@ impl View {
     fn refresh(&mut self, profiles: &[Profile], registry: &Registry, now: Instant) {
         let mut entries = Vec::new();
         let mut owners = BTreeMap::new();
+        let mut inactive_members = BTreeMap::new();
         let mut rosters = BTreeMap::<Group, Roster>::new();
         for p in profiles {
             let attempt = registry.0.get(&p.id);
@@ -340,6 +344,8 @@ impl View {
                         .or_default()
                         .observe(h.own, *leader);
                 }
+            } else if let Some(id) = attempt.and_then(|a| a.watch.last_character_id()) {
+                inactive_members.insert((p.world.as_str(), id), p.id);
             }
             entries.push((p, state, live, key, attempt));
         }
@@ -352,17 +358,14 @@ impl View {
                 Some(roster),
                 Some(Heartbeat {
                     party: Party::Active { members, .. },
-                    own,
                     ..
                 }),
             ) = (rosters.get_mut(key), live.as_ref())
             {
                 for member in members {
-                    // Своя запись может быть дополнена без сведений о классе.
-                    // Нулевой ID подтверждаем наблюдением из другого окна.
-                    if member.id != *own || member.class_id != 0 {
-                        if profession::find(member.class_id).is_some() {
-                            roster.classes.insert(member.id, member.class_id as u8);
+                    if let Some(class_id) = member.class_id {
+                        if profession::find(class_id).is_some() {
+                            roster.classes.insert(member.id, class_id as u8);
                         } else {
                             roster.classes.remove(&member.id);
                         }
@@ -378,6 +381,8 @@ impl View {
                 }
             }
         }
+        // Размещение отключённого бота подтверждает только актуальный состав другого окна.
+        let mut reported_groups = BTreeMap::new();
         for (key, roster) in &mut rosters {
             if let Group::Active(world, ids) = key {
                 roster.conflict |= ids.iter().any(|id| {
@@ -385,6 +390,16 @@ impl View {
                         .get(&(world.as_str(), *id))
                         .is_some_and(|other| other != key)
                 });
+                if !roster.conflict {
+                    for id in ids {
+                        if let Some(&profile_id) = inactive_members.get(&(world.as_str(), *id)) {
+                            reported_groups
+                                .entry(profile_id)
+                                .and_modify(|group| *group = Group::Unknown)
+                                .or_insert_with(|| key.clone());
+                        }
+                    }
+                }
             }
         }
         let mut visible = BTreeMap::<Group, Vec<Row>>::new();
@@ -408,7 +423,9 @@ impl View {
                 if creating { " · Создание" } else { "" },
                 if paused { " · Пауза" } else { "" }
             );
-            if rosters.get(&key).is_some_and(|roster| roster.conflict) {
+            if let Some(reported) = reported_groups.remove(&profile.id) {
+                key = reported;
+            } else if rosters.get(&key).is_some_and(|roster| roster.conflict) {
                 key = Group::Unknown;
             }
             let roster = rosters.get(&key);
@@ -420,9 +437,10 @@ impl View {
                 bars.update(h.vitals);
             }
             let leader = roster.and_then(|r| r.leader);
-            let class_id = live
-                .as_ref()
-                .and_then(|h| roster?.classes.get(&h.own).copied());
+            let class_id = live.as_ref().and_then(|h| match h.class_id {
+                Some(id) => profession::find(id).map(|_| id as u8),
+                None => roster?.classes.get(&h.own).copied(),
+            });
             let is_leader = live.as_ref().is_some_and(|h| Some(h.own) == leader);
             let badge = Badge::for_bot(state, live.as_ref());
             let identity = if badge == Badge::Skull {
@@ -465,12 +483,18 @@ impl View {
                 self.collapsed.remove(&key);
             }
             let rows = visible.entry(key.clone()).or_default();
-            if rows.is_empty() {
+            // Первой по сортировке может быть строка без собственного снимка.
+            if live
+                .as_ref()
+                .is_some_and(|h| roster.and_then(|r| r.bots.first()) == Some(&h.own))
+            {
                 if let (Some(roster), Some(Party::Active { members, .. })) =
                     (roster, live.as_ref().map(|h| &h.party))
                 {
                     for member in members {
-                        if !roster.bots.contains(&member.id) {
+                        if !roster.bots.contains(&member.id)
+                            && !inactive_members.contains_key(&(profile.world.as_str(), member.id))
+                        {
                             rows.push(Row::informational(
                                 &key,
                                 member.name.clone(),
@@ -556,6 +580,7 @@ mod tests {
         Heartbeat {
             at: Instant::now(),
             session: own,
+            class_id: None,
             pid: own + 10,
             generation: 1,
             own,
@@ -575,7 +600,7 @@ mod tests {
                             mp: [0, 1],
                         },
                         level: 10,
-                        class_id: 2,
+                        class_id: Some(2),
                     })
                     .collect(),
             },
@@ -872,8 +897,8 @@ mod tests {
         let sample = |own, class_id| {
             let mut h = heartbeat(own);
             if let Party::Active { members, .. } = &mut h.party {
-                members[0].class_id = class_id;
-                members[2].class_id = 97;
+                members[0].class_id = (class_id != 0 || own != 1).then_some(class_id);
+                members[2].class_id = Some(97);
             }
             h
         };
@@ -912,6 +937,11 @@ mod tests {
         }
         let mut solo = sample(1, 9);
         solo.party = Party::Solo;
+        solo.class_id = Some(0);
+        first.report(solo.clone());
+        view.refresh(&profiles, &registry, Instant::now());
+        assert_eq!(code(&view), 1);
+        solo.class_id = None;
         first.report(solo);
         view.refresh(&profiles, &registry, Instant::now());
         assert_eq!(code(&view), 0);
@@ -1071,6 +1101,90 @@ mod tests {
             indicator(State::Failed, true),
             indicator(State::Failed, false)
         );
+    }
+
+    #[test]
+    fn stopping_member_never_reappears_as_a_guest_during_delayed_logout() {
+        let mut profiles = profiles();
+        profiles[1].character = "Player2".into();
+        profiles[2].world = "other".into();
+        let mut registry = Registry::default();
+        for (profile, own) in profiles.iter().zip([1, 2, 1]) {
+            registry
+                .reserve(profile, Default::default())
+                .unwrap()
+                .report(heartbeat(own));
+        }
+        let mut view = View::default();
+        let now = Instant::now();
+        view.refresh(&profiles, &registry, now);
+        view.selected = Some(2);
+        registry.0[&2].watch.stop();
+        for state in [State::Stopping, State::Stopped] {
+            if state == State::Stopped {
+                registry.0.get_mut(&2).unwrap().result = Some(Ok(()));
+            }
+            view.refresh(&profiles, &registry, now);
+            let row = view.rows.iter().find(|r| r.id == Some(2)).unwrap();
+            assert_eq!(row.state, state);
+            assert_eq!(row.group, Group::Active("ls".into(), vec![1, 2, 3]));
+            if state == State::Stopped {
+                assert_eq!(row.badge, Badge::BrokenLink);
+                assert_eq!(row.marker, Marker::Offline);
+            }
+            assert!(view.rows.iter().any(|r| {
+                r.group == row.group && r.marker == Marker::Guest && r.text == "Player3"
+            }));
+            assert_eq!(row.bars, Bars::EMPTY);
+            assert_eq!(view.selected, Some(2));
+            let guests: Vec<_> = view
+                .rows
+                .iter()
+                .filter(|r| r.marker == Marker::Guest && r.text == "Player2")
+                .map(|r| &r.group)
+                .collect();
+            assert_eq!(guests, [&Group::Active("other".into(), vec![1, 2, 3])]);
+        }
+        let mut remaining = heartbeat(1);
+        remaining.party = Party::Solo;
+        registry.0[&1].watch.report(remaining);
+        view.refresh(&profiles, &registry, Instant::now());
+        assert_eq!(view.rows.iter().filter(|r| r.id == Some(2)).count(), 1);
+        assert!(view
+            .rows
+            .iter()
+            .any(|r| r.id == Some(2) && r.group == Group::Off));
+        assert_eq!(view.selected, Some(2));
+    }
+
+    #[test]
+    fn disconnected_member_needs_a_fresh_witness_and_zero_never_implies_leadership() {
+        let p = profiles();
+        let mut registry = Registry::default();
+        let mut view = View::default();
+        let witness = registry.reserve(&p[0], Default::default()).unwrap();
+        let member = registry.reserve(&p[1], Default::default()).unwrap();
+        member.report(heartbeat(2));
+        member
+            .disconnected
+            .store(true, std::sync::atomic::Ordering::Release);
+        let mut sample = heartbeat(1);
+        if let Party::Active { leader, .. } = &mut sample.party {
+            *leader = 0;
+        }
+        let now = sample.at;
+        witness.report(sample);
+        view.refresh(&p[..2], &registry, now);
+        assert!(!view.rows.iter().any(|r| r.leader));
+        let row = view.rows.iter().find(|r| r.id == Some(2)).unwrap();
+        assert!(matches!(row.group, Group::Active(..)));
+        assert_eq!(row.badge, Badge::BrokenLink);
+        assert_eq!(row.marker, Marker::Failed);
+        view.refresh(&p[..2], &registry, now + std::time::Duration::from_secs(3));
+        assert!(view
+            .rows
+            .iter()
+            .any(|r| r.id == Some(2) && r.group == Group::Off));
     }
 
     #[test]

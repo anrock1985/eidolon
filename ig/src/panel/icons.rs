@@ -2,56 +2,10 @@
 use super::super::{artwork, profession, Badge, BarLayout, IconColumn, Marker, LEADER, UNKNOWN};
 use super::{ADD, LOGS, PAUSE, SETTINGS, START, STOP, TOOLS};
 use windows_sys::core::w;
-use windows_sys::Win32::Foundation::{HWND, RECT};
+use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::*;
-use windows_sys::Win32::UI::Controls::{
-    DRAWITEMSTRUCT, ODS_DISABLED, ODS_FOCUS, ODS_SELECTED, TOOLTIPS_CLASSW, TTF_IDISHWND,
-    TTF_SUBCLASS, TTM_ADDTOOLW, TTS_ALWAYSTIP, TTTOOLINFOW,
-};
+use windows_sys::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_DISABLED, ODS_FOCUS, ODS_SELECTED};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
-
-const BUTTONS: [i32; 7] = [ADD, START, PAUSE, STOP, SETTINGS, TOOLS, LOGS];
-
-pub(super) unsafe fn hints(window: HWND) {
-    let tips = CreateWindowExW(
-        WS_EX_TOPMOST,
-        TOOLTIPS_CLASSW,
-        std::ptr::null(),
-        WS_POPUP | TTS_ALWAYSTIP,
-        0,
-        0,
-        0,
-        0,
-        window,
-        std::ptr::null_mut(),
-        std::ptr::null_mut(),
-        std::ptr::null(),
-    );
-    if tips.is_null() {
-        return;
-    }
-    for id in BUTTONS {
-        let text = match id {
-            ADD => w!("Добавить персонажа"),
-            START => w!("Войти в мир"),
-            PAUSE => w!("Пауза / продолжить"),
-            STOP => w!("Остановить бота"),
-            SETTINGS => w!("Настройки"),
-            TOOLS => w!("Сценарии"),
-            LOGS => w!("Открыть папку журналов"),
-            _ => continue,
-        };
-        let tool = TTTOOLINFOW {
-            cbSize: size_of::<TTTOOLINFOW>() as u32,
-            uFlags: TTF_IDISHWND | TTF_SUBCLASS,
-            hwnd: window,
-            uId: GetDlgItem(window, id) as usize,
-            lpszText: text.cast_mut(),
-            ..Default::default()
-        };
-        SendMessageW(tips, TTM_ADDTOOLW, 0, std::ptr::from_ref(&tool) as isize);
-    }
-}
 
 unsafe fn glyph(dc: HDC, mut rect: RECT, symbol: u16, color: u32) {
     let height = rect.bottom - rect.top;

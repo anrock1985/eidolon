@@ -12,13 +12,37 @@ pub(super) const CLIENT_FLAG_SUMMON_KIND: u32 = 0x0004;
 pub(super) struct WorldFormat {
     pub doors_revision: bool,
     pub summon_kind: bool,
+    pub cp_class: bool,
+    pub position: bool,
 }
 
 impl WorldFormat {
+    // Расширения панели включаем только после входа и повторного Hello.
+    pub(super) fn panel(mut self, caps: u32) -> Self {
+        self.cp_class = caps & 0x4000 != 0;
+        self.position = caps & 0x8000 != 0;
+        self
+    }
+
+    pub(super) fn flags(self) -> u32 {
+        let mut flags = if self.doors_revision { 3 } else { 0 };
+        if self.summon_kind {
+            flags |= CLIENT_FLAG_SUMMON_KIND;
+        }
+        if self.cp_class {
+            flags |= 0x10;
+        }
+        if self.position {
+            flags |= 0x20;
+        }
+        flags
+    }
+
     pub(super) fn negotiated(doors_revision: bool, capabilities: u32) -> Self {
         Self {
             doors_revision,
             summon_kind: capabilities & AGENT_CAP_SUMMON_KIND != 0,
+            ..Self::default()
         }
     }
 }
@@ -215,11 +239,33 @@ pub(super) fn decode_world(
     decode_scene(payload, session_id, format).map(|(snapshot, ..)| snapshot)
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct PositionStamp {
+    pub incarnation: u32,
+    pub revision: u32,
+    pub tick_ms: u64,
+}
+
+#[derive(Default)]
+pub(super) struct Details {
+    pub class_id: Option<u32>,
+    pub own_position: Option<PositionStamp>,
+    pub positions: std::collections::BTreeMap<u32, PositionStamp>,
+}
+
+pub(super) fn presence(data: &mut &[u8]) -> Result<u8, String> {
+    let [mask] = take(data)?;
+    if mask & !7 != 0 {
+        return Err(INVALID_FRAME.into());
+    }
+    Ok(mask)
+}
+
 pub(super) fn decode_scene(
     mut payload: &[u8],
     session_id: u32,
     format: WorldFormat,
-) -> Result<(WorldSnapshot, u16, Vitals), String> {
+) -> Result<(WorldSnapshot, u16, Vitals, Details), String> {
     if u32::from_le_bytes(take(&mut payload)?) != session_id {
         return Err(INVALID_FRAME.into());
     }
@@ -230,8 +276,17 @@ pub(super) fn decode_scene(
     if phase != 3 || take::<1>(&mut payload)? != [1] {
         return Err("ERR-IG-022: снимок не подтверждает собственного персонажа в мире".into());
     }
-    let mut vitals = Vitals::default();
-    let (own, own_name, _) = read_actor_data(&mut payload, format.summon_kind, &mut vitals)?;
+    let mut fields = ActorFields::default();
+    let (own, own_name, _) = read_actor_data(&mut payload, format, &mut fields)?;
+    let vitals = fields.vitals;
+    let mut details = Details {
+        class_id: fields.class_id,
+        own_position: fields.position,
+        ..Details::default()
+    };
+    if let Some(stamp) = fields.position {
+        details.positions.insert(own.id, stamp);
+    }
     if own.id == 0 || own.kind != 1 {
         return Err(INVALID_FRAME.into());
     }
@@ -240,7 +295,14 @@ pub(super) fn decode_scene(
     let mut actors = Vec::new();
     let mut excluded = format.summon_kind.then(Vec::new);
     for _ in 0..actor_count {
-        let (actor, _, summon_kind) = read_actor(&mut payload, format.summon_kind)?;
+        let mut fields = ActorFields::default();
+        let (actor, _, summon_kind) = read_actor_data(&mut payload, format, &mut fields)?;
+        if let Some(stamp) = fields
+            .position
+            .filter(|_| actor.kind == 1 && actor.id != own.id)
+        {
+            details.positions.insert(actor.id, stamp);
+        }
         if summon_kind == 0 {
             actors.push(actor);
         } else if let Some(entries) = &mut excluded {
@@ -270,6 +332,7 @@ pub(super) fn decode_scene(
         },
         item_count,
         vitals,
+        details,
     ))
 }
 
@@ -277,13 +340,33 @@ pub(super) fn read_actor<'a>(
     payload: &mut &'a [u8],
     extended: bool,
 ) -> Result<(ActorSummary, &'a str, u8), String> {
-    read_actor_data(payload, extended, &mut Vitals::default())
+    read_actor_event(
+        payload,
+        WorldFormat {
+            summon_kind: extended,
+            ..Default::default()
+        },
+    )
+}
+
+pub(super) fn read_actor_event<'a>(
+    payload: &mut &'a [u8],
+    format: WorldFormat,
+) -> Result<(ActorSummary, &'a str, u8), String> {
+    read_actor_data(payload, format, &mut ActorFields::default())
+}
+
+#[derive(Default)]
+struct ActorFields {
+    vitals: Vitals,
+    class_id: Option<u32>,
+    position: Option<PositionStamp>,
 }
 
 fn read_actor_data<'a>(
     payload: &mut &'a [u8],
-    extended: bool,
-    vitals: &mut Vitals,
+    format: WorldFormat,
+    fields: &mut ActorFields,
 ) -> Result<(ActorSummary, &'a str, u8), String> {
     let id = u32::from_le_bytes(take(payload)?);
     let [kind] = take(payload)?;
@@ -295,11 +378,11 @@ fn read_actor_data<'a>(
         *coordinate = i32::from_le_bytes(take(payload)?);
     }
     take::<4>(payload)?; // Направление.
-    vitals.hp = [
+    fields.vitals.hp = [
         u32::from_le_bytes(take(payload)?),
         u32::from_le_bytes(take(payload)?),
     ];
-    vitals.mp = [
+    fields.vitals.mp = [
         u32::from_le_bytes(take(payload)?),
         u32::from_le_bytes(take(payload)?),
     ];
@@ -307,9 +390,34 @@ fn read_actor_data<'a>(
     let dead = take::<1>(payload)? != [0];
     take::<1>(payload)?; // Режим бега.
     let attackable = take::<1>(payload)? != [0];
-    let summon_kind = if extended { take::<1>(payload)?[0] } else { 0 };
+    let summon_kind = if format.summon_kind {
+        take::<1>(payload)?[0]
+    } else {
+        0
+    };
     if summon_kind > 4 || (summon_kind != 0 && kind != 2) {
         return Err(INVALID_FRAME.into());
+    }
+    if format.cp_class {
+        let mask = presence(payload)?;
+        let mut field = |bit: u8| -> Result<Option<u32>, &'static str> {
+            (mask & bit != 0)
+                .then(|| take(payload).map(u32::from_le_bytes))
+                .transpose()
+        };
+        let cp = field(1)?;
+        let max_cp = field(2)?;
+        fields.class_id = field(4)?;
+        if let (Some(current), Some(maximum)) = (cp, max_cp) {
+            fields.vitals.cp = [current, maximum];
+        }
+    }
+    if format.position {
+        fields.position = Some(PositionStamp {
+            incarnation: u32::from_le_bytes(take(payload)?),
+            revision: u32::from_le_bytes(take(payload)?),
+            tick_ms: u64::from_le_bytes(take(payload)?),
+        });
     }
     Ok((
         ActorSummary {
@@ -413,10 +521,76 @@ mod tests {
         }
         bytes.extend([0; 8]); // PvP, карма и признаки персонажа.
         bytes.extend([0; 8]); // Нет цели, других объектов и предметов.
-        let (_, _, vitals) = super::decode_scene(&bytes, 7, Default::default()).unwrap();
+        let (_, _, vitals, _) = super::decode_scene(&bytes, 7, Default::default()).unwrap();
         assert_eq!(vitals.hp, [321, 500]);
         assert_eq!(vitals.mp, [70, 235]);
         assert_eq!(vitals.cp, [0, 0]);
+    }
+
+    #[test]
+    fn panel_extensions_are_independent_and_preserve_actor_boundaries() {
+        for caps in [0u32, 0x4000, 0x8000, 0xc000] {
+            let format = super::WorldFormat::negotiated(true, 0x1000).panel(caps);
+            assert_eq!(format.flags(), 7 | (caps >> 10));
+            for mask in 0u8..8 {
+                let mut bytes = 7u32.to_le_bytes().to_vec();
+                bytes.extend([0; 8]);
+                bytes.push(3);
+                bytes.extend([0; 8]);
+                bytes.push(1);
+                for id in [1u32, 2] {
+                    bytes.extend(id.to_le_bytes());
+                    bytes.push(1);
+                    bytes.extend([0; 6 + 12 + 4 + 16 + 8 + 1]);
+                    if format.cp_class {
+                        let bits = if id == 1 { mask } else { 4 };
+                        bytes.push(bits);
+                        for (bit, value) in [(1, 0u32), (2, 120), (4, id - 1)] {
+                            if bits & bit != 0 {
+                                bytes.extend(value.to_le_bytes());
+                            }
+                        }
+                    }
+                    if format.position {
+                        bytes.extend(id.to_le_bytes());
+                        bytes.extend(9u32.to_le_bytes());
+                        bytes.extend(1234u64.to_le_bytes());
+                    }
+                    if id == 1 {
+                        bytes.extend(2u32.to_le_bytes());
+                        bytes.extend(1u16.to_le_bytes());
+                    }
+                }
+                bytes.extend([0; 2]);
+                bytes.extend(55u32.to_le_bytes());
+                let (world, _, vitals, details) = super::decode_scene(&bytes, 7, format).unwrap();
+                assert_eq!(world.actors[0].id, 2);
+                assert_eq!(world.doors_revision, Some(55));
+                assert_eq!(
+                    details.class_id,
+                    (format.cp_class && mask & 4 != 0).then_some(0)
+                );
+                assert_eq!(
+                    vitals.cp,
+                    if format.cp_class && mask & 3 == 3 {
+                        [0, 120]
+                    } else {
+                        [0, 0]
+                    }
+                );
+                if format.position {
+                    assert_eq!(details.own_position.unwrap().incarnation, 1);
+                    assert_eq!(details.positions[&2].incarnation, 2);
+                    assert_eq!(details.positions[&2].tick_ms, 1234);
+                } else {
+                    assert!(details.positions.is_empty());
+                }
+                for n in 0..bytes.len() {
+                    assert!(super::decode_scene(&bytes[..n], 7, format).is_err());
+                }
+            }
+        }
+        assert!(super::presence(&mut &[8u8][..]).is_err());
     }
 
     #[test]

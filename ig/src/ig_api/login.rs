@@ -190,19 +190,6 @@ impl Login {
             format,
             &mut record,
         )?;
-        #[cfg(windows)]
-        if !cfg!(test) && !control.cancelled.load(Ordering::Acquire) {
-            let pid = outcome.session.pid;
-            let result = crate::launch::set_character_title(pid, &world.own_name);
-            let failure = if result == "confirmed" {
-                ""
-            } else {
-                " code=ERR-IG-006"
-            };
-            record(&format!(
-                "event=client_title pid={pid} result={result}{failure}"
-            ))?;
-        }
         outcome.snapshot = Some(world);
         Ok(outcome)
     }

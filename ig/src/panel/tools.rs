@@ -20,6 +20,9 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
+#[path = "gallery.rs"]
+mod gallery;
+
 const LIST: i32 = 140;
 const HINT: i32 = 141;
 const LABEL: i32 = 142;
@@ -32,6 +35,8 @@ const GAME: i32 = 171;
 const BROWSE: i32 = 172;
 const SAVE: i32 = 173;
 const REBUILD: i32 = 174;
+const IMPORT: i32 = 175;
+const GALLERY: i32 = 176;
 
 unsafe extern "system" fn select_initial(window: HWND, msg: u32, _: LPARAM, path: LPARAM) -> i32 {
     if msg == BFFM_INITIALIZED {
@@ -80,6 +85,7 @@ struct MapForm {
 }
 
 struct Job {
+    assets: bool,
     handle: JoinHandle<Result<(), String>>,
     stop: Arc<AtomicBool>,
     lines: mpsc::Receiver<String>,
@@ -162,9 +168,28 @@ impl Tools<'_> {
         let (_, action) = self.action(window)?;
         let idle = self.job.is_none();
         if self.settings {
-            for id in [GAME, BROWSE, SAVE, START, REBUILD] {
+            let importing = self.job.as_ref().is_some_and(|job| job.assets);
+            for id in [GAME, BROWSE, SAVE, START, REBUILD, GALLERY] {
                 enable(window, id, idle);
             }
+            enable(
+                window,
+                IMPORT,
+                idle || importing
+                    && self
+                        .job
+                        .as_ref()
+                        .is_some_and(|j| !j.stop.load(Ordering::Acquire)),
+            );
+            set(
+                window,
+                IMPORT,
+                if importing {
+                    "Отмена"
+                } else {
+                    "Импорт"
+                },
+            );
             return Ok(());
         }
         set(window, HINT, action.hint());
@@ -283,7 +308,20 @@ impl Tools<'_> {
                 self.refresh_text(window);
             }
             (WM_COMMAND, LIST, LBN_SELCHANGE) => self.buttons(window)?,
-            (WM_COMMAND, START, 0) if self.job.is_none() => self.start(window)?,
+            (WM_COMMAND, GALLERY, 0) if self.settings && self.job.is_none() => {
+                gallery::open(window, Path::new(&get(window, GAME)), self.log)?;
+            }
+            (WM_COMMAND, IMPORT, 0) if self.settings => {
+                if let Some(job) = &self.job {
+                    if job.assets {
+                        job.stop.store(true, Ordering::Release);
+                        self.buttons(window)?;
+                    }
+                } else {
+                    self.start(window, true)?;
+                }
+            }
+            (WM_COMMAND, START, 0) if self.job.is_none() => self.start(window, false)?,
             (WM_COMMAND, LOGS, 0) => crate::release_menu::open_logs(self.root)?,
             (WM_COMMAND, STOP, 0) => {
                 if let Some(job) = &self.job {
@@ -294,7 +332,7 @@ impl Tools<'_> {
             (WM_TIMER, _, _) => self.tick(window)?,
             (WM_CLOSE, _, _) | (WM_COMMAND, IDCANCEL, _) => {
                 if let Some(job) = &self.job {
-                    if matches!(self.action(window)?.1, Action::Map) {
+                    if !job.assets && matches!(self.action(window)?.1, Action::Map) {
                         message(
                             window,
                             "Дождитесь окончания подготовки карты.",
@@ -361,8 +399,13 @@ impl Tools<'_> {
         Ok(())
     }
 
-    fn start(&mut self, window: HWND) -> Result<(), String> {
+    fn start(&mut self, window: HWND, assets: bool) -> Result<(), String> {
         let (title, action) = self.action(window)?;
+        let title = if assets {
+            "Импорт текстур Interlude"
+        } else {
+            title
+        };
         self.log
             .record(format_args!("event=scenario_selected title={title:?}"))?;
         let mut map = MapForm::default();
@@ -440,6 +483,7 @@ impl Tools<'_> {
                 };
                 let result = match action {
                     Action::Game(mode) => release_login::start(&root, &log, mode, &control),
+                    Action::Map if assets => gallery::import(&map.source,map.rebuild,&control,&log),
                     Action::Map if settings => geodata::prepare_client(
                         &root,
                         Path::new(&map.source),
@@ -481,6 +525,7 @@ impl Tools<'_> {
             })
             .map_err(|e| format!("ERR-IG-023: запуск сценария: {e}"))?;
         self.job = Some(Job {
+            assets,
             handle,
             lines,
             stop,

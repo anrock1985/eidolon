@@ -2,7 +2,7 @@
 
 <!-- sources: fb5b7638237de440d87f2888e87408c94138c43adedb2a2330d1462b47dc4a9d -->
 
-[Каталог источников](README.md) · Уникальных адресов — 610.
+[Каталог источников](README.md) · Уникальных адресов — 612.
 
 Указатель создаёт `sync.py`. Исправляйте ссылки в указанных материалах. Префикс `Каталог/` обозначает этот раздел, `Протокол/` — [справочник](../protocol/README.md). Остальные пути начинаются с названия проекта.
 
@@ -300,6 +300,13 @@
 | Источник | Где упоминается |
 |---|---|
 | [Сообщение команды на GitHub](https://github.com/L2J/l2j-server-game) | `Протокол/client-reference/21-l2j-server.md` |
+
+## github.com/L2jBrasil/InterludeClassicInterface
+
+| Источник | Где упоминается |
+|---|---|
+| [InterludeClassicInterface](https://github.com/L2jBrasil/InterludeClassicInterface) | `Eidolon/docs/attributions/09-attributions.md` |
+| [InterludeClassicInterface](https://github.com/L2jBrasil/InterludeClassicInterface/blob/56faed3a11ccf5dd9fc7ac149bdc39160fd967de/src/Interface/Classes/UICommonAPI.uc) | `Eidolon/docs/client-artwork.md` |
 
 ## github.com/L2jBrasil/L2jBrasil
 

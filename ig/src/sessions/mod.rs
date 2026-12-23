@@ -7,7 +7,18 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 mod context;
+pub(crate) mod coordination;
+pub(crate) mod movement;
+pub(crate) mod team;
 pub(crate) use context::GameAction;
+
+/// Наблюдаемый экземпляр объекта в пределах текущей сессии и поколения мира.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Actor {
+    pub id: u32,
+    pub incarnation: u32,
+    pub kind: u8,
+}
 
 /// Пары [текущее значение, максимум]. Нулевой максимум означает отсутствие шкалы.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -24,7 +35,7 @@ pub struct Member {
     pub dead: Option<bool>,
     pub vitals: Vitals,
     pub level: u32,
-    pub class_id: u32,
+    pub class_id: Option<u32>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -48,6 +59,7 @@ pub struct Heartbeat {
     pub own: u32,
     pub dead: bool,
     pub vitals: Vitals,
+    pub class_id: Option<u32>,
     pub party: Party,
 }
 
@@ -86,12 +98,13 @@ impl State {
 pub struct Watch {
     pub cancel: Arc<AtomicBool>,
     pub create: AtomicBool,
-    pub after_login: AtomicBool,
     pub published: std::sync::atomic::AtomicU64,
     pub paused: AtomicBool,
     pub step_requested: AtomicBool,
     pub step_busy: AtomicBool,
     context: Mutex<Option<context::Pending>>,
+    pub(crate) team: Mutex<team::Team>,
+    pub(crate) refresh_party: AtomicBool,
     pub recovering: AtomicBool,
     pub action: Mutex<String>,
     pub scene: Mutex<String>,
@@ -116,6 +129,7 @@ impl Watch {
     pub fn request_step(&self) -> bool {
         let context = self.context.lock().unwrap();
         if context.is_some()
+            || self.team.lock().unwrap().active()
             || self.cancel.load(Ordering::Acquire)
             || self.paused.load(Ordering::Acquire)
             || self.recovering.load(Ordering::Acquire)
@@ -146,6 +160,11 @@ impl Watch {
 
     pub fn latest(&self) -> Option<Heartbeat> {
         self.last.lock().unwrap().clone()
+    }
+
+    /// Идентификатор для сопоставления строк. Не подтверждает присутствие в мире.
+    pub fn last_character_id(&self) -> Option<u32> {
+        self.last.lock().unwrap().as_ref().map(|sample| sample.own)
     }
 
     pub fn has_sample(&self) -> bool {
@@ -276,6 +295,7 @@ mod tests {
             own: 4,
             dead: false,
             vitals: Vitals::default(),
+            class_id: None,
             party: Party::Solo,
         };
         assert!(!first.has_sample());
@@ -299,6 +319,7 @@ mod tests {
         first.disconnected.store(false, Ordering::Release);
         first.stop();
         assert_eq!(entry.snapshot(now).0, State::Stopping);
+        assert_eq!(first.last_character_id(), Some(4));
         assert!(!second.cancel.load(Ordering::Acquire));
         registry.0.get_mut(&p[0].id).unwrap().result = Some(Ok(()));
         first.uncertain.store(true, Ordering::Release);
@@ -307,6 +328,7 @@ mod tests {
         registry.reserve(&p[0], Default::default()).unwrap();
         first.report(sample);
         assert_eq!(registry.0[&p[0].id].snapshot(now).0, State::Starting);
+        assert_eq!(registry.0[&p[0].id].watch.last_character_id(), None);
         assert_eq!(State::Failed.label(), "Ошибка · Нет связи");
     }
 }

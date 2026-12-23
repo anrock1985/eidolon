@@ -1,11 +1,13 @@
-//! Подготовка значков панели. Диск читается один раз до открытия окна.
+//! Ресурсы строк списка. Отрисовка не обращается к диску.
+use crate::assets::{Catalog, Item};
 use image::{ImageFormat, ImageReader, Limits, RgbaImage};
+use std::cell::LazyCell;
 use std::collections::BTreeMap;
 use std::io::{BufReader, Read};
 use std::path::Path;
-use std::sync::OnceLock;
+use std::sync::RwLock;
 
-static CLASSES: OnceLock<BTreeMap<u8, RgbaImage>> = OnceLock::new();
+static CLASSES: RwLock<BTreeMap<u8, RgbaImage>> = RwLock::new(BTreeMap::new());
 
 fn decode(bytes: &[u8], format: ImageFormat) -> Option<RgbaImage> {
     let mut reader = ImageReader::with_format(std::io::Cursor::new(bytes), format);
@@ -25,38 +27,116 @@ fn decode(bytes: &[u8], format: ImageFormat) -> Option<RgbaImage> {
     )
 }
 
-pub(super) fn load(directory: &Path) -> (usize, usize) {
+// Альтернативное оформление InterludeClassicInterface. Значок умения может быть общим
+// для нескольких профессий, поэтому по нему нельзя определять класс персонажа.
+fn skill_id(class: u8) -> Option<u16> {
+    Some(match class {
+        1 | 2 | 88 => 1,
+        0 | 18 | 31 | 44 => 3,
+        7 | 22 | 35 => 16,
+        8 | 23 | 36 | 93 | 101 | 108 => 30,
+        4 | 5 | 6 | 90 | 91 => 92,
+        9 | 24 | 37 | 92 | 102 | 109 => 101,
+        19 | 20 | 32 | 33 | 99 | 106 => 153,
+        56 | 57 | 118 => 172,
+        45 | 46 | 113 => 176,
+        53 | 54 | 55 | 117 => 254,
+        21 | 100 => 267,
+        34 | 107 => 276,
+        47 | 48 | 114 => 284,
+        3 | 89 => 452,
+        49 | 50 => 1001,
+        29 | 30 => 1013,
+        42 | 43 | 112 => 1059,
+        15 | 17 | 98 => 1062,
+        10 | 25 | 38 => 1177,
+        16 | 97 => 1218,
+        11 | 12 | 94 => 1230,
+        26 | 27 | 103 => 1235,
+        39 | 40 | 110 => 1239,
+        13 | 95 => 1263,
+        14 | 96 => 1331,
+        28 | 104 => 1332,
+        41 | 111 => 1333,
+        105 => 1355,
+        52 | 116 => 1363,
+        51 | 115 => 1414,
+        _ => return None,
+    })
+}
+
+fn imported_icon(catalog: &Catalog, class: u8) -> Option<RgbaImage> {
+    let skill = skill_id(class)?;
+    let texture = catalog
+        .image(&Item {
+            file: "systextures/icon.utx".into(),
+            name: format!("skill_i.skill{skill:04}"),
+            width: 32,
+            height: 32,
+        })
+        .ok()?;
+    Some(image::imageops::resize(
+        &texture,
+        16,
+        16,
+        image::imageops::FilterType::Triangle,
+    ))
+}
+
+#[cfg(windows)]
+pub(super) fn load(app: &Path, active: u128) -> (usize, usize) {
+    refresh(&app.join("icons/classes"), active, || {
+        let root = crate::release_login::client_path::game().ok()?;
+        Catalog::open(app, &root).ok()
+    })
+}
+
+fn refresh(
+    directory: &Path,
+    active: u128,
+    open: impl FnOnce() -> Option<Catalog>,
+) -> (usize, usize) {
+    let catalog = LazyCell::new(open);
     let mut invalid = 0;
-    let classes = CLASSES.get_or_init(|| {
-        let mut icons = BTreeMap::new();
-        for id in (0..=118u8).filter(|id| super::profession::find((*id).into()).is_some()) {
-            for (extension, format) in [("png", ImageFormat::Png), ("tga", ImageFormat::Tga)] {
-                let path = directory.join(format!("{id}.{extension}"));
-                let Ok(file) = std::fs::File::open(path) else {
-                    continue;
-                };
-                let mut bytes = Vec::new();
-                if BufReader::new(file)
-                    .take(1048577)
-                    .read_to_end(&mut bytes)
-                    .is_ok()
-                    && bytes.len() <= 1048576
-                {
-                    if let Some(image) = decode(&bytes, format) {
-                        icons.insert(id, image);
-                        break;
-                    }
+    let mut icons = CLASSES.write().unwrap();
+    icons.retain(|id, _| active & (1u128 << id) != 0);
+    for id in (0..=118u8)
+        .filter(|id| active & (1u128 << id) != 0 && super::profession::find((*id).into()).is_some())
+    {
+        if icons.contains_key(&id) {
+            continue;
+        }
+        for (extension, format) in [("png", ImageFormat::Png), ("tga", ImageFormat::Tga)] {
+            let path = directory.join(format!("{id}.{extension}"));
+            let Ok(file) = std::fs::File::open(path) else {
+                continue;
+            };
+            let mut bytes = Vec::new();
+            if BufReader::new(file)
+                .take(1048577)
+                .read_to_end(&mut bytes)
+                .is_ok()
+                && bytes.len() <= 1048576
+            {
+                if let Some(image) = decode(&bytes, format) {
+                    icons.insert(id, image);
+                    break;
                 }
-                invalid += 1;
+            }
+            invalid += 1;
+        }
+        if let std::collections::btree_map::Entry::Vacant(slot) = icons.entry(id) {
+            if let Some(icon) = catalog.as_ref().and_then(|db| imported_icon(db, id)) {
+                slot.insert(icon);
             }
         }
-        icons
-    });
-    (classes.len(), invalid)
+    }
+    (icons.len(), invalid)
 }
 
 pub(super) fn pixels(id: u8, background: u32) -> Option<[u32; 256]> {
-    let image = CLASSES.get()?.get(&id)?;
+    let classes = CLASSES.read().ok()?;
+    let image = classes.get(&id)?;
     Some(composite(background, |index| {
         image.get_pixel((index % 16) as u32, (index / 16) as u32).0
     }))
@@ -89,14 +169,64 @@ fn compositing_preserves_channel_order_and_rounds_partial_alpha() {
 
 #[test]
 fn malformed_png_falls_back_to_tga_and_preserves_transparency() {
+    let load = |dir: &Path, active| refresh(dir, active, || panic!("Есть локальное назначение"));
     let dir = std::env::temp_dir().join(format!("eidolon-icons-{}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
     std::fs::write(dir.join("0.png"), b"broken").unwrap();
     RgbaImage::new(16, 16).save(dir.join("0.tga")).unwrap();
-    assert_eq!(load(&dir), (1, 1));
+    RgbaImage::new(16, 16).save(dir.join("1.png")).unwrap();
+    assert_eq!(load(&dir, 1), (1, 1));
     assert_eq!(pixels(0, 0x112233), Some([0x332211; 256]));
     assert_eq!(pixels(1, 0), None);
+    assert_eq!(load(&dir, 2), (1, 0));
+    assert_eq!(pixels(0, 0), None);
+    assert!(pixels(1, 0).is_some());
+    assert_eq!(load(&dir, 0), (0, 0));
+    assert_eq!(refresh(&dir, 1 << 2, || None), (0, 0));
+    assert!(pixels(2, 0).is_none());
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn skill_icons_cover_only_interlude_professions() {
+    for id in 0..=u8::MAX {
+        assert_eq!(
+            skill_id(id).is_some(),
+            super::profession::find(id.into()).is_some(),
+            "{id}"
+        );
+    }
+    assert_eq!(skill_id(0), Some(3));
+    assert_eq!(skill_id(90), Some(92));
+    assert_eq!(skill_id(115), Some(1414));
+    assert_eq!(
+        (0..=118)
+            .filter_map(skill_id)
+            .collect::<std::collections::BTreeSet<_>>()
+            .len(),
+        30
+    );
+}
+
+#[test]
+#[ignore = "Требуется SysTextures Interlude"]
+fn local_assets_class_icons() {
+    let root = std::path::PathBuf::from(std::env::var_os("EIDOLON_GAME").unwrap());
+    let app = std::env::temp_dir().join(format!("eidolon-class-icons-{}", std::process::id()));
+    std::fs::create_dir(&app).unwrap();
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    crate::assets::import(&root, &app, false, &stop, |_| Ok(())).unwrap();
+    let db = Catalog::open(&app, &root).unwrap();
+    let mut count = 0;
+    for class in (0..=118).filter(|id| super::profession::find((*id).into()).is_some()) {
+        let icon = imported_icon(&db, class).unwrap_or_else(|| panic!("Класс {class}"));
+        assert_eq!(icon.dimensions(), (16, 16));
+        assert!(icon.pixels().any(|pixel| pixel[3] != 0));
+        count += 1;
+    }
+    drop(db);
+    std::fs::remove_dir_all(app).unwrap();
+    assert_eq!(count, 89);
 }
 
 #[test]

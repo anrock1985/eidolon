@@ -2,7 +2,7 @@
 
 <!-- sources: fb5b7638237de440d87f2888e87408c94138c43adedb2a2330d1462b47dc4a9d -->
 
-[Каталог источников](README.md) · Уникальных адресов — 146.
+[Каталог источников](README.md) · Уникальных адресов — 148.
 
 Указатель создаёт `sync.py`. Исправляйте ссылки в указанных материалах. Префикс `Каталог/` обозначает этот раздел, `Протокол/` — [справочник](../protocol/README.md). Остальные пути начинаются с названия проекта.
 
@@ -178,6 +178,18 @@
 | Источник | Где упоминается |
 |---|---|
 | [снимки форм настроек на L2Top-Clan](https://l2top-clan.ru/buy-adrenalin-bot-lineage-2-english/) | `Eidolon/docs/plans/02-01-ig-interlude/design.md` |
+
+## la2wiki.com
+
+| Источник | Где упоминается |
+|---|---|
+| [распределение добычи и подбор участников](https://la2wiki.com/high-five/guide/party) | `Eidolon/docs/plans/02-01-ig-interlude/party.md` |
+
+## la2wiki.online
+
+| Источник | Где упоминается |
+|---|---|
+| [командный канал](https://la2wiki.online/high-five/guide/command-channel) | `Eidolon/docs/plans/02-01-ig-interlude/party.md` |
 
 ## learn.microsoft.com
 

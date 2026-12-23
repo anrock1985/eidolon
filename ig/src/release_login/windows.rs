@@ -265,6 +265,7 @@ fn login(
         show(log, "Кнопка «Стоп» доступна и до подтверждения входа.\n")?;
     }
     let launched_session = Arc::clone(&agent.session);
+    let title = crate::window_title::Session::new(log);
     monitor_login(
         &mut agent,
         log,
@@ -283,6 +284,7 @@ fn login(
                 panel: None,
                 pipe: &pipe,
                 launched_session,
+                title: Arc::downgrade(&title),
             };
             ig_api::login_from_release(directory, settings, cancelled)
         },
@@ -301,9 +303,8 @@ pub(crate) fn run_profile(
             profile.id, profile.version, profile.world
         ))?;
         let create = watch.create.load(Ordering::Acquire);
-        let auto_step = watch.after_login.load(Ordering::Acquire);
         log.record(format_args!(
-            "event=panel_preflight create={create} auto_step={auto_step} agent_started=false \
+            "event=panel_preflight create={create} agent_started=false \
              protocol_source=profile server_protocol=unknown"
         ))?;
         let client = client_path::configured()?;
@@ -349,7 +350,9 @@ pub(crate) fn run_profile(
             "event=agent_started pid={} game_dump=true",
             agent.child.id()
         ))?;
+        let title = crate::window_title::Session::new(log);
         let settings = LoginSettings {
+            title: Arc::downgrade(&title),
             game_path,
             backend: Backend::EnginePacket,
             server_id: LS_SERVER_ID,
@@ -361,6 +364,7 @@ pub(crate) fn run_profile(
             launched_session: agent.session.clone(),
         };
         let result = ig_api::login_configured(directory, settings, log, &watch.cancel);
+        drop(title);
         if result.is_err() && !watch.cancel.load(Ordering::Acquire) {
             watch.disconnected.store(true, Ordering::Release);
         }
@@ -485,6 +489,7 @@ fn monitor_login(
                         )?;
                     }
                     Err(error) => {
+                        cancelled.store(true, Ordering::Release);
                         let stopped = stop_agent(agent, log);
                         agent_stopped = true;
                         show(
@@ -507,6 +512,7 @@ fn monitor_login(
                 )
             }
         };
+        cancelled.store(true, Ordering::Release);
         if !agent_stopped {
             stop_agent(agent, log)?;
         }

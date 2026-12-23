@@ -1032,6 +1032,75 @@ mod tests {
     }
 
     #[test]
+    fn panel_negotiates_actor_extensions_without_a_party_and_on_the_same_channel() {
+        use super::{read_frame, HELLO};
+        use crate::ig_api::{login::Outcome, party};
+        use crate::sessions::Watch;
+
+        let initial = approach_snapshot("Test", 1, 0, 20);
+        for party_supported in [false, true] {
+            let caps = 0x1c1ff | if party_supported { 0x2000 } else { 0 };
+            let mut input = ack(1, caps, 1);
+            let mut world = initial[..22 + actor(20, 1, "Test", 20).len()].to_vec();
+            world.push(7);
+            for value in [15u32, 90, 0, 3, 5] {
+                world.extend(value.to_le_bytes());
+            }
+            world.extend(1234u64.to_le_bytes());
+            world.extend([0; 8]);
+            input.extend(session_list(1001, 42, 3));
+            input.extend(frame(0x53, 1002, &world));
+            if party_supported {
+                let mut payload = Vec::new();
+                for n in [7u32, 0, 1, 1, 9] {
+                    payload.extend(n.to_le_bytes());
+                }
+                payload.push(1);
+                payload.extend([0; 13]);
+                input.extend(frame(0x5a, 1003, &payload));
+            }
+            let outcome = Outcome {
+                stream: FragmentedStream::new(input),
+                agent: HelloAck {
+                    version: "0.1.230".into(),
+                    capabilities: caps,
+                    session_count: 0,
+                },
+                session: Session { id: 7, pid: 42 },
+                snapshot: Some(world_snapshot(&initial, 7).unwrap()),
+                selection: None,
+            };
+            let watch = Watch::default();
+            let mut position_logged = false;
+            let outcome = party::supervise(
+                outcome,
+                WorldFormat::default(),
+                1,
+                &watch,
+                || panic!("неожиданное переподключение"),
+                |event| {
+                    position_logged |=
+                        event.contains("incarnation=3 position_revision=5 position_tick_ms=1234");
+                    if event == "event=panel_first_refresh" {
+                        watch.stop();
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap();
+            let current = watch.latest().unwrap();
+            assert_eq!(current.class_id, Some(0));
+            assert_eq!(current.vitals.cp, [15, 90]);
+            assert!(position_logged);
+            let mut sent = outcome.stream.outgoing.as_slice();
+            let (kind, _, hello) = read_frame(&mut sent).unwrap();
+            assert_eq!(kind, HELLO);
+            let expected = if party_supported { 0x38u32 } else { 0x30 };
+            assert_eq!(hello[4..], expected.to_le_bytes());
+        }
+    }
+
+    #[test]
     fn panel_reconnects_to_the_same_identity_without_replaying_commands() {
         use crate::ig_api::{login::Outcome, party};
         use crate::sessions::Watch;
@@ -1080,7 +1149,7 @@ mod tests {
     }
 
     #[test]
-    fn panel_automatic_step_sends_exactly_one_move_then_a_single_selection() {
+    fn panel_manual_step_sends_exactly_one_move_then_a_single_selection() {
         use crate::ig_api::{login::Outcome, party};
         use crate::sessions::Watch;
         let root =
@@ -1117,7 +1186,6 @@ mod tests {
             }
         }
         let watch = Watch::default();
-        watch.after_login.store(true, Ordering::Release);
         let mut outcome = Outcome {
             stream: FragmentedStream::new(input),
             agent: HelloAck {
@@ -1138,6 +1206,10 @@ mod tests {
             &mut super::super::step::Trial::new(1, false),
             |event| {
                 events.push(event.to_owned());
+                if event == "event=panel_first_refresh" {
+                    assert!(!watch.step_requested.load(Ordering::Acquire));
+                    assert!(watch.request_step());
+                }
                 if event.starts_with("event=step_finished") {
                     watch.stop();
                 }

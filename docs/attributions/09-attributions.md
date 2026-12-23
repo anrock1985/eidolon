@@ -13,3 +13,4 @@
 - [L2jFrozen](https://github.com/Shyla-L2jFrozen/l2jfrozen)
 - [lineage2wireshark](https://github.com/eldarkg/lineage2wireshark)
 - [image-rs](https://github.com/image-rs/image)
+- [InterludeClassicInterface](https://github.com/L2jBrasil/InterludeClassicInterface)

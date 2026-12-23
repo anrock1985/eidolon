@@ -3,6 +3,8 @@
     windows_subsystem = "windows"
 )]
 
+#[cfg(all(any(test, windows), not(feature = "standalone")))]
+mod assets;
 mod console;
 #[cfg(not(feature = "standalone"))]
 #[cfg_attr(not(any(test, windows)), allow(dead_code))]
@@ -27,6 +29,8 @@ mod run_log;
 #[cfg(all(any(test, windows), not(feature = "standalone")))]
 mod sessions;
 mod stage1;
+#[cfg(all(any(test, windows), not(feature = "standalone")))]
+mod window_title;
 mod world;
 
 use std::fs::File;

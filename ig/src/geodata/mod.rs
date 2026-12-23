@@ -8,7 +8,7 @@ mod codec;
 #[cfg(test)]
 mod fixtures;
 mod geometry;
-mod package;
+pub(crate) mod package;
 mod parallel;
 #[cfg(test)]
 mod tests;
