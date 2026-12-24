@@ -126,7 +126,9 @@ pub fn same_roster(before: &Heartbeat, current: &Heartbeat) -> bool {
                     .map(|m| (m.id, &m.name))
                     .eq(b.iter().map(|m| (m.id, &m.name)))
         }
-        (Party::Solo, Party::Solo) | (Party::Unknown, Party::Unknown) => true,
+        (Party::Solo, Party::Solo)
+        | (Party::InitialUnknown, Party::InitialUnknown)
+        | (Party::Unknown, Party::Unknown) => true,
         _ => false,
     }
 }

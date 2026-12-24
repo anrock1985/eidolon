@@ -101,6 +101,7 @@ struct Panel<'a> {
     detail: String,
     hotkey: usize,
     splitter: super::splitter::Splitter,
+    assembly: crate::sessions::assembly::Assembly,
 }
 
 pub fn open(root: &Path, log: &RunLog) -> Result<(), String> {
@@ -140,10 +141,13 @@ pub fn open(root: &Path, log: &RunLog) -> Result<(), String> {
         store.acknowledge_pending()?;
     }
     let profiles = store.list()?;
+    let mut assembly = crate::sessions::assembly::Assembly::default();
+    assembly.configure(store.auto_invites()?);
     log.record(format_args!("event=panel_open profiles={}", profiles.len()))?;
     let state = RefCell::new(Panel {
         root,
         splitter: super::splitter::Splitter::load(&app),
+        assembly,
         app,
         active_classes: 0,
         log,
@@ -478,6 +482,11 @@ impl Panel<'_> {
                         "event=panel_finished profile_id={id} success={}",
                         entry.result.as_ref().is_some_and(Result::is_ok)
                     ))?;
+                }
+                if !self.closing {
+                    self.assembly.tick(&self.registry, Instant::now(), |leader, member| {
+                        let _ = self.log.record(format_args!("event=party_invite_queued leader_profile={leader} member_profile={member}"));
+                    });
                 }
             }
             WM_COMMAND if !self.closing => {
@@ -863,9 +872,11 @@ impl Panel<'_> {
             "event=panel_start profile_id={id} attempt={attempt} create={}",
             create
         ))?;
-        let roles = profile_roles(&self.store.roles(profile)?);
+        let settings = self.store.party_settings(profile)?;
+        let roles = profile_roles(&settings.roles);
         self.store.set_pending(id, Some(attempt))?;
         let watch = self.registry.reserve(profile, directory.clone())?;
+        watch.invite_policy.lock().unwrap().allowed = settings.allowed;
         watch.team.lock().unwrap().roles = roles;
         self.seen.remove(&id);
         watch.create.store(create, Ordering::Release);
@@ -933,6 +944,7 @@ impl Panel<'_> {
             match editor::edit(window, &mut self.store, previous, &self.registry)? {
                 Some(editor::Change::Profile(id)) => {
                     self.profiles = self.store.list()?;
+                    self.refresh_assembly()?;
                     self.registry.0.remove(&id);
                     self.view.selected = Some(id);
                     self.log
@@ -966,6 +978,7 @@ impl Panel<'_> {
                     self.store.remove(profile)?;
                     self.registry.0.remove(&id);
                     self.profiles = self.store.list()?;
+                    self.refresh_assembly()?;
                     self.view.selected = None;
                     self.log
                         .record(format_args!("event=panel_profile_removed profile_id={id}"))?;

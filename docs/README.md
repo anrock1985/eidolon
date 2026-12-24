@@ -3,6 +3,7 @@
 | Задача | Начните здесь | Подробности |
 |---|---|---|
 | Запустить приложение | [Инструкция для Windows](release-operator.md) | [Возможности и ограничения](features.md) |
+| Спроектировать функцию | [База знаний по GUI Adrenaline](research/adrenaline-gui/README.md) | [Обязательная сверка перед анализом и реализацией](requirements/project/gui-reference.md#requirement-eid-ui-05) |
 | Управлять персонажами | [Панель и команды группы](panel.md) | [Иконки профессий](client-artwork.md) · [Макеты окон](plans/02-01-ig-interlude/mockups/README.md) |
 | Разобрать ошибку | [Каталоги журналов](release-operator.md#2-журналы-игровых-запусков) | [Ошибки создания](release-operator.md#ошибки-создания-персонажа) · [Диагностика движения](architecture/pathfinding.md#диагностика-движения) |
 | Разобраться в системе | [Архитектура](architecture/README.md) | [Реализация](architecture/implementation.md) · [Инварианты](../INVARIANTS.md) · [Граница IG](architecture/07-ig-contract.md) |

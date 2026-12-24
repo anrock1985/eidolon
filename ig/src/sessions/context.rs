@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 pub(crate) enum GameAction {
     Town,
     Leave,
+    Invite(u32, String),
     Transfer(u32, String),
     Expel(u32, String),
 }
@@ -16,6 +17,7 @@ impl GameAction {
         match self {
             Self::Town => "town",
             Self::Leave => "leave",
+            Self::Invite(..) => "invite",
             Self::Transfer(..) => "transfer",
             Self::Expel(..) => "expel",
         }
@@ -25,6 +27,7 @@ impl GameAction {
         match self {
             Self::Town => "Возродиться в городе".into(),
             Self::Leave => "Выйти из группы".into(),
+            Self::Invite(_, name) => format!("Пригласить в группу — {name}"),
             Self::Transfer(_, name) => format!("Передать лидерство — {name}"),
             Self::Expel(_, name) => format!("Исключить из группы — {name}"),
         }
@@ -33,6 +36,7 @@ impl GameAction {
     fn confirmed(&self, before: &Heartbeat, current: &Heartbeat) -> bool {
         match (self, &current.party) {
             (Self::Town, _) => !current.dead,
+            (Self::Invite(id, name), _) => current.includes(*id, name),
             (
                 Self::Transfer(id, _) | Self::Expel(id, _),
                 Party::Active {
@@ -102,7 +106,11 @@ impl Heartbeat {
         if matches!(action, GameAction::Town) {
             return self.dead;
         }
-        super::team::same_roster(before, self) && self.choices().contains(action)
+        super::team::same_roster(before, self)
+            && match action {
+                GameAction::Invite(id, name) => self.may_invite(*id, name),
+                _ => self.choices().contains(action),
+            }
     }
 }
 
@@ -112,6 +120,7 @@ pub(super) struct Pending {
     requested: Instant,
     sent: Option<Instant>,
     solo_since: Option<Instant>,
+    permit: Option<super::assembly::Permit>,
 }
 
 impl Pending {
@@ -151,11 +160,21 @@ impl Watch {
     }
 
     pub fn request_context(&self, before: Heartbeat, action: GameAction) -> bool {
+        self.enqueue(before, action, None)
+    }
+
+    pub(super) fn enqueue(
+        &self,
+        before: Heartbeat,
+        action: GameAction,
+        permit: Option<super::assembly::Permit>,
+    ) -> bool {
         let mut slot = self.context.lock().unwrap();
         let now = Instant::now();
         if slot.is_some()
             || !self.can_act()
-            || !before.choices().contains(&action)
+            || matches!(action, GameAction::Invite(..)) != permit.is_some()
+            || !before.allows(&before, &action)
             || !self.latest().is_some_and(|h| {
                 now.saturating_duration_since(h.at) < Duration::from_secs(3)
                     && h.allows(&before, &action)
@@ -170,6 +189,7 @@ impl Watch {
             requested: now,
             sent: None,
             solo_since: None,
+            permit,
         });
         true
     }
@@ -202,6 +222,8 @@ impl Watch {
         } else if h.at < pending.requested {
             // Дождаться снимка, запрос которого начался после выбора команды.
             return None;
+        } else if pending.permit.as_ref().is_some_and(|p| !p.take(now)) {
+            "Автоприглашение отменено. Изменились настройки или состояние участника."
         } else {
             pending.sent = Some(now);
             *self.action.lock().unwrap() =

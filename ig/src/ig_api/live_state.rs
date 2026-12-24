@@ -6,6 +6,8 @@ use crate::sessions::Vitals;
 use std::io::{Read, Write};
 
 const AGENT_CAP_SUMMON_KIND: u32 = 0x1000;
+const AGENT_CAP_TARGETED_ACTIONS: u32 = 0x40000;
+const CLIENT_FLAG_TARGETED_ACTIONS: u32 = 0x0080;
 pub(super) const CLIENT_FLAG_SUMMON_KIND: u32 = 0x0004;
 
 #[derive(Clone, Copy, Default)]
@@ -14,6 +16,7 @@ pub(super) struct WorldFormat {
     pub summon_kind: bool,
     pub cp_class: bool,
     pub position: bool,
+    pub targeted_actions: bool,
 }
 
 impl WorldFormat {
@@ -21,6 +24,8 @@ impl WorldFormat {
     pub(super) fn panel(mut self, caps: u32) -> Self {
         self.cp_class = caps & 0x4000 != 0;
         self.position = caps & 0x8000 != 0;
+        // Без incarnation приложение не может отличить новый объект с тем же ID.
+        self.targeted_actions = self.position && caps & AGENT_CAP_TARGETED_ACTIONS != 0;
         self
     }
 
@@ -34,6 +39,9 @@ impl WorldFormat {
         }
         if self.position {
             flags |= 0x20;
+        }
+        if self.targeted_actions {
+            flags |= CLIENT_FLAG_TARGETED_ACTIONS;
         }
         flags
     }
@@ -152,9 +160,9 @@ pub(super) fn request_with_events(
             return Ok(payload);
         }
         match (reply, reply_seq) {
-            (SESSION_EVENT, 0) | (super::protocol::DOOR_EVENT, _) | (super::party::EVENT, _) => {
-                observe(reply, &payload)?
-            }
+            (SESSION_EVENT | 0x005C..=0x005E, 0)
+            | (super::protocol::DOOR_EVENT, _)
+            | (super::party::EVENT, _) => observe(reply, &payload)?,
             (ERROR, _) if reply_seq == 0 || reply_seq == seq => {
                 let status = error_status(&payload)?;
                 return Err(format!(
@@ -250,7 +258,35 @@ pub(super) struct PositionStamp {
 pub(super) struct Details {
     pub class_id: Option<u32>,
     pub own_position: Option<PositionStamp>,
+    pub target_incarnation: Option<u32>,
     pub positions: std::collections::BTreeMap<u32, PositionStamp>,
+    pub companions: std::collections::BTreeMap<u32, Companion>,
+}
+
+// Снимок не отличает ноль от отсутствия измерения. Явные Status, Die и Revive
+// остаются отдельными событиями. Имя и ресурсы хозяина здесь не используются.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Companion {
+    pub kind: u8,
+    pub incarnation: Option<u32>,
+    pub hp: [Option<u32>; 2],
+    pub mp: [Option<u32>; 2],
+    pub dead: Option<bool>,
+}
+
+impl Companion {
+    fn observed(kind: u8, fields: &ActorFields, dead: bool) -> Self {
+        let reported = |value| (value != 0).then_some(value);
+        Self {
+            kind,
+            incarnation: fields
+                .position
+                .and_then(|stamp| reported(stamp.incarnation)),
+            hp: fields.vitals.hp.map(reported),
+            mp: fields.vitals.mp.map(reported),
+            dead: dead.then_some(true),
+        }
+    }
 }
 
 pub(super) fn presence(data: &mut &[u8]) -> Result<u8, String> {
@@ -297,6 +333,10 @@ pub(super) fn decode_scene(
     for _ in 0..actor_count {
         let mut fields = ActorFields::default();
         let (actor, _, summon_kind) = read_actor_data(&mut payload, format, &mut fields)?;
+        // Выбранный NPC не должен попадать в список игроков для групповых поручений.
+        if target_id != 0 && actor.id == target_id && actor.id != own.id {
+            details.target_incarnation = fields.position.map(|stamp| stamp.incarnation);
+        }
         if let Some(stamp) = fields
             .position
             .filter(|_| actor.kind == 1 && actor.id != own.id)
@@ -306,6 +346,12 @@ pub(super) fn decode_scene(
         if summon_kind == 0 {
             actors.push(actor);
         } else if let Some(entries) = &mut excluded {
+            if matches!(summon_kind, 1..=3) && actor.id != 0 && actor.id != own.id {
+                let observed = Companion::observed(summon_kind, &fields, actor.dead);
+                if details.companions.insert(actor.id, observed).is_some() {
+                    return Err(INVALID_FRAME.into());
+                }
+            }
             entries.push((actor, summon_kind));
         }
     }
@@ -507,6 +553,72 @@ mod tests {
     use std::io::Cursor;
 
     #[test]
+    fn target_extension_needs_both_capabilities_and_preserves_existing_flags() {
+        let base = super::WorldFormat::negotiated(true, 0x1000);
+        assert_eq!(base.panel(0x40000).flags(), 7);
+        assert_eq!(base.panel(0x8000).flags(), 0x27);
+        let extended = base.panel(0x4c000);
+        assert_eq!(extended.flags(), 0xb7);
+        assert_eq!(extended.panel(0xc000).flags(), 0x37);
+    }
+
+    #[test]
+    fn companion_values_are_per_instance_and_never_come_from_the_owner() {
+        let snapshot = |tag: u8, incarnation: u32, health: u32, dead: bool| {
+            let mut data = 7u32.to_le_bytes().to_vec();
+            data.extend([0; 8]);
+            data.push(3);
+            data.extend([0; 8]);
+            data.push(1);
+            for id in [1u32, 2] {
+                data.extend(id.to_le_bytes());
+                data.push(id as u8);
+                data.extend([0; 6 + 12 + 4]);
+                let resources = if id == 1 {
+                    [90, 100, 30, 40]
+                } else {
+                    [health, 0, 0, 7]
+                };
+                for value in resources {
+                    data.extend(value.to_le_bytes());
+                }
+                data.extend([0; 5]);
+                data.extend([
+                    u8::from(id == 2 && dead),
+                    0,
+                    0,
+                    if id == 1 { 0 } else { tag },
+                ]);
+                data.extend(incarnation.to_le_bytes());
+                data.extend([0; 12]);
+                if id == 1 {
+                    data.extend(2u32.to_le_bytes());
+                    data.extend(1u16.to_le_bytes());
+                }
+            }
+            data.extend(0u16.to_le_bytes());
+            let format = super::WorldFormat::negotiated(false, 0x1000).panel(0x8000);
+            super::decode_scene(&data, 7, format).unwrap()
+        };
+        let (world, _, own, details) = snapshot(3, 5, 12, true);
+        assert!(world.actors.is_empty());
+        assert_eq!(details.target_incarnation, Some(5));
+        assert!(!details.positions.contains_key(&world.target_id));
+        assert_eq!(own.hp, [90, 100]);
+        let pet = &details.companions[&2];
+        assert_eq!(pet.hp, [Some(12), None]);
+        assert_eq!(pet.mp, [None, Some(7)]);
+        assert_eq!(pet.dead, Some(true));
+        assert_eq!(pet.incarnation, Some(5));
+        let next = snapshot(3, 6, 0, false).3;
+        assert_eq!(next.companions[&2].incarnation, Some(6));
+        assert_eq!(next.companions[&2].hp, [None, None]);
+        assert_eq!(next.companions[&2].dead, None);
+        assert!(snapshot(4, 6, 0, false).3.companions.is_empty());
+        assert!(snapshot(0, 6, 0, false).3.companions.is_empty());
+    }
+
+    #[test]
     fn scene_preserves_own_health_and_mana_without_party_data() {
         let mut bytes = 7u32.to_le_bytes().to_vec();
         bytes.extend([0; 8]);
@@ -579,10 +691,12 @@ mod tests {
                     }
                 );
                 if format.position {
+                    assert_eq!(details.target_incarnation, Some(2));
                     assert_eq!(details.own_position.unwrap().incarnation, 1);
                     assert_eq!(details.positions[&2].incarnation, 2);
                     assert_eq!(details.positions[&2].tick_ms, 1234);
                 } else {
+                    assert_eq!(details.target_incarnation, None);
                     assert!(details.positions.is_empty());
                 }
                 for n in 0..bytes.len() {

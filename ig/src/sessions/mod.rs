@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+pub(crate) mod assembly;
 mod context;
 pub(crate) mod coordination;
 pub(crate) mod movement;
@@ -42,6 +43,8 @@ pub struct Member {
 pub enum Party {
     #[default]
     Unknown,
+    /// Начальный ответ IG до первого события группы. Отсутствие группы не подтверждено.
+    InitialUnknown,
     Solo,
     Active {
         leader: u32,
@@ -105,6 +108,8 @@ pub struct Watch {
     context: Mutex<Option<context::Pending>>,
     pub(crate) team: Mutex<team::Team>,
     pub(crate) refresh_party: AtomicBool,
+    pub(crate) party_actions: AtomicBool,
+    pub(crate) invite_policy: Mutex<crate::profiles::party::Settings>,
     pub recovering: AtomicBool,
     pub action: Mutex<String>,
     pub scene: Mutex<String>,

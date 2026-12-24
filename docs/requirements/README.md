@@ -2,11 +2,13 @@
 
 [Правила выпуска и допуск по задачам](infrastructure/release.md) · [Матрица подготовки](infrastructure/preflight.md) · [Порядок сборки](../release-cycle.md)
 
-Перед разбором проблемы, новой функции или улучшения выполните [правило чтения актуальной документации протокола](project/README.md#requirement-eid-doc-09).
+Перед разбором проблемы, новой функции или улучшения выполните [правило чтения актуальной документации протокола](project/README.md#requirement-eid-doc-09). Анализ и реализацию каждой функции начинайте со [сверки с Adrenaline](project/gui-reference.md#requirement-eid-ui-05) по [базе знаний GUI](../research/adrenaline-gui/README.md).
 
 [Как формировать имена и идентификаторы](infrastructure/naming.md) · [Пример требования проекта](project/README.md#requirement-eid-ig-01)
 
 [Покрытие проекта](project/coverage.md) · [Общие проверки](integration/coverage.md) · [Готовность к выпуску и статусы](infrastructure/preflight.md)
+
+[Автосбор группы](project/party-assembly.md) определяет правила приглашений, возврата участников и приёма по белому списку.
 
 Пример `REQUIREMENT-EID-IG-01` разбирается по четырём полям. `REQUIREMENT` обозначает требование, `EID` — проект Eidolon, `IG` — работу с запущенным игровым клиентом, `01` — номер в этой серии.
 

@@ -2,10 +2,11 @@
 use super::super::{following, party_setup};
 use super::orders::{Order, Orders};
 use super::*;
-use crate::profiles::party::Settings;
+use crate::profiles::party::{allowed_names, Settings};
 use crate::profiles::routes::Route;
 use crate::sessions::movement::DEFAULT_RECOVERY;
 use crate::sessions::Party;
+use windows_sys::Win32::UI::Controls::EM_SETLIMITTEXT;
 
 const MEMBERS: i32 = 300;
 const LIVE: i32 = 301;
@@ -30,6 +31,20 @@ const STATUS: i32 = 344;
 const SAVE: i32 = 350;
 const FOLLOW: i32 = 351;
 const RELEASE: i32 = 352;
+const AUTO_INVITE: i32 = 353;
+const ALLOWED: i32 = 354;
+const ACCEPT_HINT: i32 = 355;
+
+impl Panel<'_> {
+    pub(super) fn refresh_assembly(&mut self) -> Result<(), String> {
+        let rules = self.store.auto_invites();
+        if rules.is_err() {
+            self.assembly.configure(Vec::new());
+        }
+        self.assembly.configure(rules?);
+        Ok(())
+    }
+}
 
 struct Screen<'a, 'b> {
     parent: &'a RefCell<Panel<'b>>,
@@ -240,6 +255,7 @@ impl Screen<'_, '_> {
             add(window, RANGE, &range_label(range));
         }
         add(window, ORGANIZER, "Без назначения");
+        send(window, ALLOWED, EM_SETLIMITTEXT, 4095, 0);
         for p in &self.profiles {
             add(window, ORGANIZER, &p.character);
         }
@@ -255,6 +271,11 @@ impl Screen<'_, '_> {
                 None => "—",
                 Some(id) if id == profile.id => "Сам",
                 Some(id) => self.name(id),
+            };
+            let owner = if settings.auto_invite {
+                format!("+ {owner}")
+            } else {
+                owner.to_owned()
             };
             let leaders = settings
                 .route
@@ -311,6 +332,14 @@ impl Screen<'_, '_> {
             .position(|p| Some(p.id) == saved.organizer)
             .map_or(0, |i| i + 1);
         choose(window, ORGANIZER, organizer);
+        send(
+            window,
+            AUTO_INVITE,
+            BM_SETCHECK,
+            usize::from(saved.auto_invite),
+            0,
+        );
+        set(window, ALLOWED, &saved.allowed.join(", "));
         send(window, CANDIDATE, CB_RESETCONTENT, 0, 0);
         self.candidates.clear();
         for other in &self.profiles {
@@ -357,6 +386,31 @@ impl Screen<'_, '_> {
     }
 
     fn controls(&self, window: HWND) {
+        let organizer = selected(window, ORGANIZER)
+            .checked_sub(1)
+            .and_then(|i| self.profiles.get(i))
+            .filter(|p| p.id != self.profiles[self.index].id);
+        enable(window, AUTO_INVITE, organizer.is_some());
+        if organizer.is_none() {
+            send(window, AUTO_INVITE, BM_SETCHECK, 0, 0);
+        }
+        let hint = match allowed_names(&get(window, ALLOWED)) {
+            Err(_) => "Проверьте имена. Разделитель — запятая.",
+            Ok(allowed) => {
+                let draft = Settings {
+                    allowed,
+                    ..Settings::default()
+                };
+                if draft.allowed.is_empty() {
+                    "Список пуст. Приём вручную."
+                } else if organizer.is_some_and(|p| !draft.permits(&p.character)) {
+                    "Лидер вне списка. От него — вручную."
+                } else {
+                    "Автоприём только от игроков из списка."
+                }
+            }
+        };
+        set(window, ACCEPT_HINT, hint);
         let index = selected(window, LEADERS);
         let link = self.route.links.get(index);
         select_value(
@@ -410,6 +464,13 @@ impl Screen<'_, '_> {
         if let (Some(entry), Some(h)) = (attempt, sample) {
             let watch = &entry.watch;
             let plan = watch.team.lock().unwrap().formation.clone();
+            if !saved.allowed.is_empty() {
+                lines.push(if watch.party_actions.load(Ordering::Acquire) {
+                    "Автоприём · по сохранённому списку".into()
+                } else {
+                    "Приём вручную · нет поддержки IG".into()
+                });
+            }
             assigned = plan.assigned();
             capture = !plan.regroup && !plan.leaders.is_empty();
             ready = watch.can_act() && !h.dead && !watch.context_busy() && !assigned;
@@ -445,7 +506,7 @@ impl Screen<'_, '_> {
                     };
                     format!("Лидер · {name}  /  В группе · {}", members.len())
                 }
-                Party::Unknown => "Состав неизвестен".into(),
+                Party::Unknown | Party::InitialUnknown => "Состав неизвестен".into(),
             });
             lines.push(if plan.station.is_some() {
                 "Удержание позиции".into()
@@ -481,6 +542,15 @@ impl Screen<'_, '_> {
                 .0
                 .get(&organizer)
                 .and_then(|a| a.snapshot(now).1);
+            if saved.auto_invite {
+                if let Some(reason) =
+                    panel
+                        .assembly
+                        .wait_reason(&panel.registry, organizer, id, now)
+                {
+                    lines.push(format!("Автосбор · {reason}"));
+                }
+            }
             lines.push(party_setup::assembly_status(
                 self.name(organizer),
                 &invited,
@@ -515,6 +585,8 @@ impl Screen<'_, '_> {
             .join(" ");
         let mut settings = Settings {
             roles,
+            auto_invite: send(window, AUTO_INVITE, BM_GETCHECK, 0, 0) == 1,
+            allowed: allowed_names(&get(window, ALLOWED))?,
             organizer: match selected(window, ORGANIZER) {
                 0 => None,
                 n => Some(
@@ -535,21 +607,29 @@ impl Screen<'_, '_> {
             selected(window, RECOVERY),
         )?;
         {
-            let panel = self.parent.borrow();
+            let mut panel = self.parent.borrow_mut();
             panel.store.save_party(profile, &settings)?;
             if let Some(entry) = panel.registry.0.get(&profile.id) {
+                entry
+                    .watch
+                    .invite_policy
+                    .lock()
+                    .unwrap()
+                    .allowed
+                    .clone_from(&settings.allowed);
                 entry.watch.team.lock().unwrap().roles = profile_roles(&settings.roles);
             }
+            panel.refresh_assembly()?;
             self.saved = self
                 .profiles
                 .iter()
                 .map(|p| panel.store.party_settings(p))
                 .collect::<Result<Vec<_>, _>>()?;
             panel.log.record(format_args!(
-                "event=party_settings_saved profile_id={} leaders={} organizer={:?}",
+                "event=party_settings_saved profile_id={} leaders={} organizer={:?} auto_invite={} allow_count={}",
                 profile.id,
                 settings.route.as_ref().map_or(0, |r| r.links.len()),
-                settings.organizer
+                settings.organizer, settings.auto_invite, settings.allowed.len()
             ))?;
         }
         self.roster(window);
@@ -660,7 +740,9 @@ impl Screen<'_, '_> {
                     self.show_links(window, i);
                 }
             }
-            (ORGANIZER | RADIUS | MODE | LOSS | RECOVERY, CBN_SELCHANGE) | (310..=321, 0) => {}
+            (ORGANIZER | RADIUS | MODE | LOSS | RECOVERY, CBN_SELCHANGE)
+            | (310..=321 | AUTO_INVITE, 0)
+            | (ALLOWED, EN_CHANGE) => {}
             _ => return Ok(()),
         }
         self.dirty = true;

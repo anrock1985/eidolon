@@ -253,6 +253,7 @@ impl Row {
             .filter(|action| match action {
                 GameAction::Town => !group_menu,
                 GameAction::Leave => same_party,
+                GameAction::Invite(..) => false,
                 GameAction::Transfer(..) | GameAction::Expel(..) => same_party && self.leader,
             })
             .collect()
