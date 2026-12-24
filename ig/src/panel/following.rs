@@ -4,6 +4,17 @@ use crate::sessions::movement::Formation;
 use crate::sessions::{Actor, Heartbeat, Registry};
 use std::time::Instant;
 
+pub(super) const DELAYS: [u8; 5] = [0, 1, 2, 5, 10];
+pub(super) const RADII: [u32; 6] = [80, 120, 180, 250, 400, 600];
+pub(super) const RANGES: [Option<(u32, u32)>; 6] = [
+    None,
+    Some((0, 80)),
+    Some((60, 180)),
+    Some((120, 250)),
+    Some((200, 400)),
+    Some((300, 600)),
+];
+
 fn visible_leader(
     registry: &Registry,
     follower: i64,

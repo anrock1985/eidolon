@@ -6,9 +6,11 @@ use std::time::Instant;
 
 mod artwork;
 mod following;
+mod party_setup;
 mod profession;
 mod role_launch;
 mod scenarios;
+mod splitter;
 mod startup;
 #[cfg(windows)]
 mod windows;

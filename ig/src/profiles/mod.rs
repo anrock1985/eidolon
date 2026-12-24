@@ -2,6 +2,7 @@
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use std::path::Path;
 
+pub(crate) mod party;
 pub(crate) mod routes;
 
 pub const LEGACY: &str = "Eidolon/L2CAT-LS";
@@ -91,6 +92,7 @@ impl Store {
         )
         .map_err(db)?;
         routes::initialize(&tx)?;
+        party::initialize(&tx)?;
         tx.commit().map_err(db)?;
         let store = Self(connection);
         store.list()?;

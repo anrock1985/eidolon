@@ -478,7 +478,7 @@ impl Orders {
                     ("Возврат к приоритетному", false),
                 ] {
                     if let Some(delays) = submenu(moves, title) {
-                        for seconds in [0, 1, 2, 5, 10] {
+                        for seconds in following::DELAYS {
                             let mut next = plan.clone();
                             let selected = if loss {
                                 next.loss_seconds = seconds;
@@ -500,7 +500,7 @@ impl Orders {
                 }
             }
             if let Some(distance) = submenu(moves, "Радиус") {
-                for radius in [80, 120, 180, 250, 400, 600] {
+                for radius in following::RADII {
                     let mut next = plan.clone();
                     next.radius = radius;
                     self.add(
@@ -523,14 +523,7 @@ impl Orders {
                     .unwrap_or_else(|| format!("#{}", actor.id));
                 if let Some(person) = submenu(moves, &label) {
                     self.add(person, "Снять", false, id, h, change(next));
-                    for range in [
-                        None,
-                        Some((0, 80)),
-                        Some((60, 180)),
-                        Some((120, 250)),
-                        Some((200, 400)),
-                        Some((300, 600)),
-                    ] {
+                    for range in following::RANGES {
                         let mut updated = plan.clone();
                         let label = if let Some((min, max)) = range {
                             updated.ranges.insert(actor.id, (min, max));
@@ -583,6 +576,16 @@ impl Orders {
         else {
             return Ok(());
         };
+        Self::execute_one(window, panel, id, before, order)
+    }
+
+    pub(super) fn execute_one(
+        window: HWND,
+        panel: &Panel<'_>,
+        id: i64,
+        before: Heartbeat,
+        order: Order,
+    ) -> Result<(), String> {
         let now = Instant::now();
         let lookup = |id: i64, old: &Heartbeat| {
             let entry = panel.registry.0.get(&id)?;

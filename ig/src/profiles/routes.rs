@@ -120,6 +120,15 @@ impl Store {
 
     pub fn save_route(&self, profile: &Profile, route: Option<&Route>) -> Result<(), String> {
         let tx = self.0.unchecked_transaction().map_err(db)?;
+        Self::write_route(&tx, profile, route)?;
+        tx.commit().map_err(db)
+    }
+
+    pub(super) fn write_route(
+        tx: &rusqlite::Transaction<'_>,
+        profile: &Profile,
+        route: Option<&Route>,
+    ) -> Result<(), String> {
         let valid: bool = tx
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM profiles WHERE id=?1 AND version=?2 AND world=?3)",
@@ -171,8 +180,24 @@ impl Store {
                     return Err("ERR-IG-024: профиль ведущего недоступен.".into());
                 }
             }
+            // Проверяем итоговый граф в той же транзакции для обоих редакторов шаблона.
+            let cycle: bool = tx
+                .query_row(
+                    "WITH RECURSIVE leaders(id) AS (
+                    SELECT leader FROM follow_links WHERE follower=?1
+                    UNION SELECT f.leader FROM follow_links f JOIN leaders l ON f.follower=l.id
+                ) SELECT EXISTS(SELECT 1 FROM leaders WHERE id=?1)",
+                    [profile.id],
+                    |r| r.get(0),
+                )
+                .map_err(db)?;
+            if cycle {
+                return Err(
+                    "ERR-IG-022: ведущие образуют цикл. Измените список следования.".into(),
+                );
+            }
         }
-        tx.commit().map_err(db)
+        Ok(())
     }
 }
 
@@ -211,6 +236,14 @@ fn route_is_atomic_ordered_and_invalidated_by_a_leader_rebind() {
         ],
     };
     store.save_route(owner, Some(&route)).unwrap();
+    let mut reversed = route.clone();
+    reversed.links.truncate(1);
+    reversed.links[0].leader = owner.id;
+    assert!(store
+        .save_route(&profiles[2], Some(&reversed))
+        .unwrap_err()
+        .contains("цикл"));
+    assert_eq!(store.route(&profiles[2]).unwrap(), None);
     drop(store);
     let mut store = Store::open(&path).unwrap();
     assert_eq!(store.route(owner).unwrap().as_ref(), Some(&route));

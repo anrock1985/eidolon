@@ -27,8 +27,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 mod editor;
 #[path = "icons.rs"]
 mod icons;
+#[path = "layout.rs"]
+mod layout;
 #[path = "orders.rs"]
 mod orders;
+#[path = "party_window.rs"]
+mod party_window;
 #[path = "tools.rs"]
 mod tools;
 #[path = "tooltip.rs"]
@@ -50,6 +54,7 @@ const STEP: i32 = 128;
 const PAUSE: i32 = 129;
 const SETTINGS: i32 = 170;
 const OVERVIEW: i32 = 190;
+const PARTY_SETTINGS: i32 = 191;
 const DIAGNOSTICS: i32 = 192;
 const GAME_FIRST: i32 = 1000;
 const ROLE_FIRST: i32 = 1;
@@ -70,67 +75,6 @@ unsafe fn shortcuts(window: HWND, index: usize) -> Result<(), String> {
         return Err("ERR-IG-024: сочетание занято. Выберите другую пару клавиш.".into());
     }
     Ok(())
-}
-
-unsafe fn layout(window: HWND, msg: u32, l: LPARAM) -> bool {
-    let mut size = RECT {
-        right: 330,
-        bottom: 182,
-        ..Default::default()
-    };
-    MapDialogRect(window, &mut size);
-    let mut outer = RECT::default();
-    let mut client = RECT::default();
-    GetWindowRect(window, &mut outer);
-    GetClientRect(window, &mut client);
-    if msg == WM_GETMINMAXINFO {
-        let min = &mut (*(l as *mut MINMAXINFO)).ptMinTrackSize;
-        min.x = size.right + outer.right - outer.left - client.right;
-        min.y = size.bottom + outer.bottom - outer.top - client.bottom;
-        return true;
-    }
-    if client.right < size.right || client.bottom < size.bottom {
-        return false;
-    }
-    // Список сохраняет ширину. С ростом окна расширяется рабочая область.
-    let right = client.right - size.right;
-    let down = client.bottom - size.bottom;
-    for (id, x, y, width, height) in [
-        (LIST, 4, 23, 100, 155),
-        (DIVIDER, 105, 3, 1, 175),
-        (TOOLS, 286, 3, 18, 17),
-        (SETTINGS, 307, 3, 18, 17),
-        (LOGS, 307, 21, 18, 17),
-        (DETAILS, 107, 40, 218, 138),
-    ] {
-        let mut r = RECT {
-            left: x,
-            top: y,
-            right: x + width,
-            bottom: y + height,
-        };
-        MapDialogRect(window, &mut r);
-        match id {
-            LIST | DIVIDER => r.bottom += down,
-            TOOLS | SETTINGS | LOGS => {
-                OffsetRect(&mut r, right, 0);
-            }
-            DETAILS => {
-                r.right += right;
-                r.bottom += down;
-            }
-            _ => unreachable!(),
-        }
-        MoveWindow(
-            GetDlgItem(window, id),
-            r.left,
-            r.top,
-            r.right - r.left,
-            r.bottom - r.top,
-            1,
-        );
-    }
-    true
 }
 
 pub fn startup_error(error: &str) {
@@ -156,6 +100,7 @@ struct Panel<'a> {
     page: i32,
     detail: String,
     hotkey: usize,
+    splitter: super::splitter::Splitter,
 }
 
 pub fn open(root: &Path, log: &RunLog) -> Result<(), String> {
@@ -198,6 +143,7 @@ pub fn open(root: &Path, log: &RunLog) -> Result<(), String> {
     log.record(format_args!("event=panel_open profiles={}", profiles.len()))?;
     let state = RefCell::new(Panel {
         root,
+        splitter: super::splitter::Splitter::load(&app),
         app,
         active_classes: 0,
         log,
@@ -217,8 +163,14 @@ pub fn open(root: &Path, log: &RunLog) -> Result<(), String> {
         hotkey: 0,
     });
     let closed = dialog(101, std::ptr::null_mut(), procedure, &state);
-    super::artwork::load(&state.borrow().app, 0);
-    super::startup::dialog_result(closed?, state.into_inner().init_error)?;
+    let panel = state.into_inner();
+    super::artwork::load(&panel.app, 0);
+    super::startup::dialog_result(closed?, panel.init_error)?;
+    if let Err(error) = panel.splitter.save(&panel.app) {
+        log.record(format_args!(
+            "event=panel_width_save_failed code=ERR-IG-024 error={error:?}"
+        ))?;
+    }
     log.record("event=panel_closed")
 }
 
@@ -302,11 +254,16 @@ unsafe extern "system" fn procedure(window: HWND, msg: u32, w: WPARAM, l: LPARAM
     if let Some(brush) = palette(msg, w, l) {
         return brush;
     }
-    if matches!(msg, WM_GETMINMAXINFO | WM_SIZE) && !GetDlgItem(window, LIST).is_null() {
-        return layout(window, msg, l) as isize;
+    if msg == WM_GETMINMAXINFO && !GetDlgItem(window, LIST).is_null() {
+        layout::minimum(window, l);
+        return 1;
     }
     if msg == WM_DRAWITEM {
         let item = &*(l as *const DRAWITEMSTRUCT);
+        if w == DIVIDER as usize {
+            layout::draw_divider(item);
+            return 1;
+        }
         if w == LIST as usize {
             draw(item);
             return 1;
@@ -319,6 +276,21 @@ unsafe extern "system" fn procedure(window: HWND, msg: u32, w: WPARAM, l: LPARAM
     let ptr = GetWindowLongPtrW(window, GWLP_USERDATA) as *const RefCell<Panel<'_>>;
     if ptr.is_null() {
         return 0;
+    }
+    // У родителя остаются таймер сессий и горячие клавиши, пока открыт редактор.
+    if msg == WM_COMMAND && w == PARTY_SETTINGS as usize {
+        let panel = &*ptr;
+        if panel.try_borrow().is_ok_and(|p| !p.closing) {
+            if let Err(error) = party_window::open(window, panel) {
+                if let Ok(p) = panel.try_borrow() {
+                    let _ = p
+                        .log
+                        .record(format_args!("event=party_screen_error error={error:?}"));
+                }
+                message(window, &error, MB_ICONERROR);
+            }
+        }
+        return 1;
     }
     // Системные уведомления и модальные окна могут повторно войти в процедуру.
     let Ok(mut panel) = (*ptr).try_borrow_mut() else {
@@ -341,25 +313,33 @@ unsafe extern "system" fn procedure(window: HWND, msg: u32, w: WPARAM, l: LPARAM
     }
 }
 
-unsafe fn draw(item: &DRAWITEMSTRUCT) {
+unsafe fn list_text(item: &DRAWITEMSTRUCT) -> Option<Vec<u16>> {
     if item.itemID == u32::MAX {
-        return;
+        return None;
     }
     let send_item = |kind, l| SendMessageW(item.hwndItem, kind, item.itemID as usize, l);
     let len = send_item(LB_GETTEXTLEN, 0);
     if !(0..=65536).contains(&len) {
-        return;
+        return None;
     }
     let mut text = vec![0u16; len as usize + 1];
     if send_item(LB_GETTEXT, text.as_mut_ptr() as isize) < 0 {
-        return;
+        return None;
     }
+    text.truncate(len as usize);
+    Some(text)
+}
+
+unsafe fn draw(item: &DRAWITEMSTRUCT) {
+    let Some(text) = list_text(item) else {
+        return;
+    };
     let selected = item.itemState & ODS_SELECTED != 0;
 
     let dc = item.hDC;
     let saved = SaveDC(dc);
     let mut rect = item.rcItem;
-    let data = send_item(LB_GETITEMDATA, 0);
+    let data = SendMessageW(item.hwndItem, LB_GETITEMDATA, item.itemID as usize, 0);
     let dead = data >= 0 && data as u8 & super::Badge::Skull as u8 != 0;
     let background = match (dead, selected) {
         (true, true) => ROSE_SELECTED,
@@ -385,7 +365,7 @@ unsafe fn draw(item: &DRAWITEMSTRUCT) {
     DrawTextW(
         dc,
         text.as_ptr(),
-        len as i32,
+        text.len() as i32,
         &mut rect,
         DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
     );
@@ -429,6 +409,13 @@ impl Panel<'_> {
     fn handle(&mut self, window: HWND, msg: u32, w: usize, l: LPARAM) -> Result<bool, String> {
         match msg {
             WM_INITDIALOG => {
+                unsafe {
+                    if !layout::install(window) {
+                        self.log
+                            .record("event=panel_divider_unavailable code=ERR-IG-024")?;
+                    }
+                    layout::update(window, &mut self.splitter, WM_SIZE, 0);
+                }
                 self.tooltip = unsafe { tooltip::install(window, self.log)? };
                 for name in ["По имени", "По статусу"] {
                     send(window, SORT, CB_ADDSTRING, 0, wide(name).as_ptr() as isize);
@@ -446,6 +433,13 @@ impl Panel<'_> {
                 if unsafe { SetTimer(window, 1, 250, None) } == 0 {
                     return Err("ERR-IG-024: таймер панели недоступен.".into());
                 }
+            }
+            WM_SIZE | layout::CHANGE => {
+                let event = if msg == WM_SIZE { WM_SIZE } else { w as u32 };
+                unsafe {
+                    layout::update(window, &mut self.splitter, event, l);
+                }
+                return Ok(true);
             }
             tooltip::HOVER => {
                 self.update_tooltip(w != 0);
@@ -1090,6 +1084,11 @@ impl Panel<'_> {
             !self.closing && selected.is_some_and(|p| self.jobs.contains_key(&p.id)),
         );
         enable(window, ADD, !self.closing);
+        enable(
+            window,
+            PARTY_SETTINGS,
+            !self.closing && !self.profiles.is_empty(),
+        );
         let mut changed = false;
         for (i, row) in self.view.rows.iter().enumerate() {
             let data = row.drawing_data();
