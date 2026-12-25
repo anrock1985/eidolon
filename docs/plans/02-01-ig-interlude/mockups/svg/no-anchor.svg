@@ -1,0 +1,7 @@
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" width="436" height="68" viewBox="0 0 436 68" font-family="Segoe UI, Arial, sans-serif" role="group" aria-label="Ожидание построения">
+<title>Ожидание построения</title>
+<rect x="1" y="1" width="434" height="66" rx="6" fill="#fdfdfd" stroke="#afb9bf"/>
+<text x="31" y="23.5" font-size="13" text-anchor="start" font-weight="400" fill="#7c8792">Aster · 62 · проверьте видимость и назначения</text>
+<text x="31" y="52.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Vega</text>
+<g data-action="item:1" role="button" aria-label="Vega" tabindex="0"><title>Vega</title><rect x="5" y="34" width="426" height="29" rx="3" fill="transparent" stroke="none"/></g>
+</svg>

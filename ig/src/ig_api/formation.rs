@@ -16,6 +16,7 @@ pub(super) struct Planner {
     nav: Option<Navigator>,
     tracking: Tracking,
     last: Option<(Formation, Vec<Position>)>,
+    waiting_for_position: bool,
     pub(super) selection: Option<Actor>,
 }
 
@@ -140,6 +141,7 @@ impl Trial {
                 .own_position
                 .is_some_and(|s| s.incarnation != 0 && s.revision != 0 && s.tick_ms != 0);
         team.position = team.movement.then_some(world.own.position);
+        team.nearby.clone_from(&details.nearby);
         team.visible.clear();
         self.formation.tracking.positions.clear();
         for actor in &world.actors {
@@ -241,6 +243,16 @@ impl Trial {
         } else {
             self.formation.tracking.goals(&plan, now)
         };
+        // Координаты могут устареть, пока мы заканчиваем уже проверенный отрезок.
+        // До новой позиции не строим следующий, но и не включаем операторскую паузу.
+        let waiting = plan.assigned() && goals.is_none();
+        if self.formation.waiting_for_position != waiting {
+            self.formation.waiting_for_position = waiting;
+            record(&format!(
+                "event=team_position waiting={waiting} movement={enabled} leaders={} fresh={} moving={}",
+                plan.leaders.len(), self.formation.tracking.positions.len(), self.following
+            ))?;
+        }
         if self.following
             && self.stopping.is_none()
             && !watch.paused.load(Ordering::Acquire)
@@ -250,13 +262,17 @@ impl Trial {
                 .as_ref()
                 .is_none_or(|(previous, points)| {
                     previous != &plan
-                        || goals.as_ref().is_none_or(|current| {
-                            current.len() != points.len()
-                                || current
-                                    .iter()
-                                    .zip(points)
-                                    .any(|(&a, &b)| distance_squared(a, b) > 600 * 600)
-                        })
+                        || !enabled
+                        || match &goals {
+                            None => plan.leaders.iter().any(|&actor| !visible(actor)),
+                            Some(current) => {
+                                current.len() != points.len()
+                                    || current
+                                        .iter()
+                                        .zip(points)
+                                        .any(|(&a, &b)| distance_squared(a, b) > 600 * 600)
+                            }
+                        }
                 })
         {
             watch.paused.store(true, Ordering::Release);
@@ -467,6 +483,91 @@ mod tests {
             planner.goals(&plan, start + Duration::from_secs(2)),
             Some(vec![[0; 3]])
         );
+    }
+
+    #[test]
+    fn ageing_visible_anchor_does_not_pause_an_inflight_segment_but_loss_still_does() {
+        let session = Session { id: 2, pid: 1 };
+        let own = ActorSummary {
+            id: 1,
+            kind: 1,
+            position: [0; 3],
+            dead: false,
+            attackable: false,
+        };
+        let mut world = WorldSnapshot {
+            own,
+            actors: vec![ActorSummary {
+                id: 2,
+                position: [600, 0, 0],
+                ..own
+            }],
+            generation: 1,
+            revision: 10,
+            target_id: 0,
+            run_dir: None,
+            doors_revision: None,
+            own_name: "A".into(),
+            excluded: Some(vec![]),
+        };
+        let stamp = PositionStamp {
+            incarnation: 7,
+            revision: 3,
+            tick_ms: 500,
+        };
+        let mut details = Details {
+            own_position: Some(stamp),
+            ..Details::default()
+        };
+        details.positions.insert(2, stamp);
+        let watch = Watch::default();
+        watch.report(Heartbeat {
+            at: Instant::now(),
+            pid: 1,
+            session: 2,
+            generation: 1,
+            own: 1,
+            dead: false,
+            vitals: Default::default(),
+            class_id: None,
+            party: Party::Solo,
+        });
+        let mut trial = Trial::new(1, false);
+        let plan = Formation {
+            leaders: vec![leader(2)],
+            ..Default::default()
+        };
+        watch.team.lock().unwrap().formation = plan.clone();
+        trial.formation.last = Some((plan, vec![[600, 0, 0]]));
+        trial.following = true;
+        trial.started = Some(Instant::now());
+        trial.move_tick = Some(700);
+        trial.phase = Phase::Moving {
+            from: [0; 3],
+            to: [240, 0, 0],
+            before: 9,
+        };
+        trial.observe_team(&watch, &world, &details, 3500, true);
+        let mut events = Vec::new();
+        for _ in 0..2 {
+            assert!(trial
+                .team_tick(&watch, &world, &session, &mut |event| {
+                    events.push(event.to_string());
+                    Ok(())
+                })
+                .unwrap()
+                .is_none());
+            assert!(!watch.paused.load(Ordering::Acquire));
+        }
+        assert_eq!(events.len(), 1);
+        assert!(events[0].contains("waiting=true"));
+        world.actors.clear();
+        trial.observe_team(&watch, &world, &details, 3600, true);
+        let stop = trial
+            .team_tick(&watch, &world, &session, &mut |_| Ok(()))
+            .unwrap();
+        assert_eq!(stop.unwrap().0, 25);
+        assert!(watch.paused.load(Ordering::Acquire));
     }
 
     #[test]

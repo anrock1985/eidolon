@@ -1,0 +1,26 @@
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" width="648" height="290" viewBox="0 0 648 290" font-family="Segoe UI, Arial, sans-serif" role="group" aria-label="Подготовка карты">
+<title>Подготовка карты</title>
+<rect x="1" y="1" width="646" height="288" rx="8" fill="#faf4ec" stroke="#afb9bf"/>
+<rect x="2" y="2" width="644" height="31" rx="6" fill="#f1f5f8" stroke="none"/>
+<text x="12" y="23" font-size="14" text-anchor="start" font-weight="400" fill="#233244">Eidolon   /   Подготовка карты</text>
+<text x="622" y="23" font-size="18" text-anchor="start" font-weight="400" fill="#233244">×</text>
+<g data-action="back" role="button" aria-label="Закрыть" tabindex="0"><title>Закрыть</title><rect x="606" y="2" width="40" height="30" rx="3" fill="transparent" stroke="none"/></g>
+<svg x="12" y="52" width="118" height="22" viewBox="12 52 118 22" overflow="hidden"><text x="12" y="66" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Папка базы</text></svg>
+<rect x="136" y="46" width="500" height="28" rx="2" fill="white" stroke="#afb9bf"/>
+<svg x="136" y="46" width="500" height="28" viewBox="136 46 500 28" overflow="hidden"><text x="142" y="64" font-size="13" text-anchor="start" font-weight="400" fill="#233244">C:\Bot\data</text></svg>
+<g data-action="edit:160" role="button" aria-label="Редактировать поле 160" tabindex="0"><title>Редактировать поле 160</title><rect x="136" y="46" width="500" height="28" rx="3" fill="transparent" stroke="none"/></g>
+<rect x="136" y="83" width="14" height="14" rx="2" fill="white" stroke="#66818a"/>
+<text x="156" y="94" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Пересоздать существующую базу</text>
+<g data-action="control:161" role="button" aria-label="Пересоздать существующую базу" tabindex="0"><title>Пересоздать существующую базу</title><rect x="136" y="78" width="500" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<svg x="12" y="114" width="118" height="22" viewBox="12 114 118 22" overflow="hidden"><text x="12" y="128" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Источник</text></svg>
+<rect x="136" y="108" width="500" height="28" rx="2" fill="white" stroke="#afb9bf"/>
+<svg x="136" y="108" width="500" height="28" viewBox="136 108 500 28" overflow="hidden"><text x="142" y="126" font-size="13" text-anchor="start" font-weight="400" fill="#233244">C:\L2CAT</text></svg>
+<g data-action="edit:162" role="button" aria-label="Редактировать поле 162" tabindex="0"><title>Редактировать поле 162</title><rect x="136" y="108" width="500" height="28" rx="3" fill="transparent" stroke="none"/></g>
+<svg x="12" y="148" width="118" height="22" viewBox="12 148 118 22" overflow="hidden"><text x="12" y="162" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Регионы</text></svg>
+<rect x="136" y="142" width="500" height="28" rx="2" fill="white" stroke="#afb9bf"/>
+<svg x="136" y="142" width="500" height="28" viewBox="136 142 500 28" overflow="hidden"><text x="142" y="160" font-size="13" text-anchor="start" font-weight="400" fill="#233244">17_22 18_22</text></svg>
+<g data-action="edit:163" role="button" aria-label="Редактировать поле 163" tabindex="0"><title>Редактировать поле 163</title><rect x="136" y="142" width="500" height="28" rx="3" fill="transparent" stroke="none"/></g>
+<svg x="12" y="178" width="624" height="62" viewBox="12 178 624 62" overflow="hidden"><text x="12" y="192" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Для готовой базы оставьте источник пустым. Для сборки укажите папку клиента или L2J. Регионы</text><text x="12" y="209" font-size="13" text-anchor="start" font-weight="400" fill="#233244">через пробел, пустое поле — все, retry — повторить пропущенные.</text></svg>
+<rect x="372" y="248" width="132" height="30" rx="3" fill="#ccebd5" stroke="#528371"/><text x="438" y="267" font-size="13" text-anchor="middle" font-weight="400" fill="#233244">Продолжить</text><g data-action="control:IDOK" role="button" aria-label="Продолжить" tabindex="0"><title>Продолжить</title><rect x="372" y="248" width="132" height="30" rx="3" fill="transparent" stroke="none"/></g>
+<rect x="512" y="248" width="124" height="30" rx="3" fill="#fdfdfd" stroke="#afb9bf"/><text x="574" y="267" font-size="13" text-anchor="middle" font-weight="400" fill="#233244">Отмена</text><g data-action="control:IDCANCEL" role="button" aria-label="Отмена" tabindex="0"><title>Отмена</title><rect x="512" y="248" width="124" height="30" rx="3" fill="transparent" stroke="none"/></g>
+</svg>

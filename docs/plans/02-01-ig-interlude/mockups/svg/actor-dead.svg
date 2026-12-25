@@ -1,0 +1,11 @@
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" width="196" height="97" viewBox="0 0 196 97" font-family="Segoe UI, Arial, sans-serif" role="group" aria-label="Персонаж · погиб">
+<title>Персонаж · погиб</title>
+<rect x="1" y="1" width="194" height="95" rx="6" fill="#fdfdfd" stroke="#afb9bf"/>
+<text x="31" y="23.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Сверить состав</text>
+<g data-action="item:0" role="button" aria-label="Сверить состав" tabindex="0"><title>Сверить состав</title><rect x="5" y="5" width="186" height="29" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="52.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Роли профиля</text>
+<text x="173" y="54" font-size="20" text-anchor="start" font-weight="400" fill="#233244">›</text>
+<g data-action="item:1" role="button" aria-label="Роли профиля" tabindex="0"><title>Роли профиля</title><rect x="5" y="34" width="186" height="29" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="81.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Выйти из группы</text>
+<g data-action="item:2" role="button" aria-label="Выйти из группы" tabindex="0"><title>Выйти из группы</title><rect x="5" y="63" width="186" height="29" rx="3" fill="transparent" stroke="none"/></g>
+</svg>

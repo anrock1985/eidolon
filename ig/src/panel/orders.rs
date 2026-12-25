@@ -2,10 +2,7 @@
 use super::super::following;
 use super::*;
 use crate::sessions::coordination::{Assignment, Roster, Stations, Task};
-use crate::sessions::movement::{
-    Formation, March, DEFAULT_RADIUS, DEFAULT_RECOVERY, LINE_STEP, RING_RADIUS, SLOT_RADIUS,
-    STATION_RADIUS,
-};
+use crate::sessions::movement::{Formation, March, DEFAULT_RECOVERY, SLOT_RADIUS, STATION_RADIUS};
 use crate::sessions::team::{same_roster, Resource, Selection, ROLES};
 use crate::sessions::{Actor, Heartbeat, Party};
 use std::sync::Arc;
@@ -82,6 +79,7 @@ impl Orders {
         view: &View,
         registry: &Registry,
         group: &Group,
+        distances: &Distances,
     ) {
         let now = Instant::now();
         let members: Vec<_> = view
@@ -98,6 +96,8 @@ impl Orders {
             .collect();
         if let Some((id, h)) = members.first() {
             if members.len() > 1 {
+                let mut anchors: Vec<_> = members.iter().filter(|(_, h)| !h.dead).collect();
+                anchors.sort_by_key(|(_, h)| distances.rank(h.own));
                 for (title, mode) in [
                     ("Собраться у…", March::Gather),
                     ("Следовать группой за…", March::Follow),
@@ -107,7 +107,7 @@ impl Orders {
                     let Some(gather) = submenu(menu, title) else {
                         continue;
                     };
-                    for (leader, anchor) in members.iter().filter(|(_, h)| !h.dead) {
+                    for &(leader, anchor) in &anchors {
                         let participants: Option<Vec<_>> = members
                             .iter()
                             .filter(|(id, _)| id != leader)
@@ -118,11 +118,12 @@ impl Orders {
                                     .then(|| (*id, sample.clone(), actor))
                             })
                             .collect();
-                        let name = &registry.0[leader].profile.character;
+                        let name =
+                            distances.label(anchor.own, &registry.0[leader].profile.character);
                         if let Some(list) = participants {
                             self.add(
                                 gather,
-                                name,
+                                &name,
                                 false,
                                 *leader,
                                 anchor,
@@ -240,11 +241,12 @@ impl Orders {
         id: i64,
         h: &Heartbeat,
         leader: bool,
-        guest: Option<&str>,
+        distances: &Distances,
     ) {
         let entry = &registry.0[&id];
         let team = entry.watch.team.lock().unwrap();
         let visible = team.visible.clone();
+        let nearby = team.nearby.clone();
         let plan = team.formation.clone();
         let change = |next| Order::Move(Box::new((plan.clone(), next)));
         let stop = || {
@@ -296,53 +298,43 @@ impl Orders {
                 }
             }
         }
+        for player in nearby.iter() {
+            names
+                .entry(player.id)
+                .or_insert_with(|| player.name.clone());
+        }
         if let Some(actor) = visible.get(&target).filter(|a| a.kind == 1) {
             names
                 .entry(actor.id)
                 .or_insert_with(|| format!("Текущая цель #{}", actor.id));
         }
-        let matches = |object: &u32| {
-            guest.is_none_or(|name| {
-                names
-                    .get(object)
-                    .is_some_and(|s| s.eq_ignore_ascii_case(name))
-                    && names
-                        .values()
-                        .filter(|s| s.eq_ignore_ascii_case(name))
-                        .count()
-                        == 1
-            })
-        };
-        if guest.is_none() {
-            if !followers.is_empty() {
-                followers.sort_unstable();
-                note(
-                    menu,
-                    &format!(
-                        "Следуют за мной · {}",
-                        followers.join(", ").replace('&', "&&")
-                    ),
+        if !followers.is_empty() {
+            followers.sort_unstable();
+            note(
+                menu,
+                &format!(
+                    "Следуют за мной · {}",
+                    followers.join(", ").replace('&', "&&")
+                ),
+            );
+        }
+        if let Some(roles_menu) = submenu(menu, "Роли профиля") {
+            for &(role, label) in ROLES {
+                self.add(
+                    roles_menu,
+                    label,
+                    roles.contains(role),
+                    id,
+                    h,
+                    Order::Role(role),
                 );
-            }
-            if let Some(roles_menu) = submenu(menu, "Роли профиля") {
-                for &(role, label) in ROLES {
-                    self.add(
-                        roles_menu,
-                        label,
-                        roles.contains(role),
-                        id,
-                        h,
-                        Order::Role(role),
-                    );
-                }
             }
         }
         if h.dead {
             return;
         }
-        let players: Vec<_> = names
+        let mut players: Vec<_> = names
             .iter()
-            .filter(|(object, _)| matches(object))
             .filter_map(|(object, name)| {
                 visible
                     .get(object)
@@ -350,8 +342,18 @@ impl Orders {
                     .map(|a| (*a, name))
             })
             .collect();
+        players.sort_by_key(|(actor, _)| distances.rank(actor.id));
+        // Отдельные команды закреплены за снимком. Ограничиваем размер системного меню
+        // в толпе, оставляя выбранную цель, участников и уже назначенных ведущих.
+        let mut count = 0;
+        players.retain(|(actor, _)| {
+            count += 1;
+            let in_party = matches!(&h.party, Party::Active { members, .. }
+                if members.iter().any(|member| member.id == actor.id));
+            count <= 18 || actor.id == target || plan.leaders.contains(actor) || in_party
+        });
         if !entry.watch.can_act() || entry.watch.context_busy() {
-            if guest.is_none() && plan.assigned() {
+            if plan.assigned() {
                 self.add(menu, "Снять назначение движения", false, id, h, stop());
             }
             return;
@@ -361,41 +363,38 @@ impl Orders {
                 for &(actor, name) in &players {
                     self.add(
                         select,
-                        name,
+                        &distances.label(actor.id, name),
                         target == actor.id,
                         id,
                         h,
                         Order::Select(actor, None, None),
                     );
                 }
-                if guest.is_none() {
-                    for (label, resource) in [("HP", Resource::Hp), ("MP", Resource::Mp)] {
-                        if let Some((actor, name)) = resource
-                            .recipient(h)
-                            .and_then(|recipient| players.iter().find(|(a, _)| a.id == recipient))
-                        {
-                            self.add(
-                                select,
-                                &format!("Минимум {label} % · {name}"),
-                                false,
-                                id,
-                                h,
-                                Order::Select(*actor, None, Some(resource)),
-                            );
-                        }
+                for (label, resource) in [("HP", Resource::Hp), ("MP", Resource::Mp)] {
+                    if let Some((actor, name)) = resource
+                        .recipient(h)
+                        .and_then(|recipient| players.iter().find(|(a, _)| a.id == recipient))
+                    {
+                        self.add(
+                            select,
+                            &format!("Минимум {label} % · {name}"),
+                            false,
+                            id,
+                            h,
+                            Order::Select(*actor, None, Some(resource)),
+                        );
                     }
                 }
             }
-        } else if guest.is_some() {
-            note(menu, "Участник не наблюдается в этой сессии");
         }
-        peers.sort_by_key(|(primary, other, ..)| (!primary, *other));
-        if guest.is_none() && !peers.is_empty() {
+        peers.sort_by_key(|(primary, other, peer, _)| (!primary, distances.rank(peer.own), *other));
+        if !peers.is_empty() {
             if let Some(assist) = submenu(menu, "Ассист · только выбор цели")
             {
                 for (primary, other, peer, actor) in peers {
                     let prefix = if primary { "★ " } else { "" };
-                    let label = format!("{prefix}{} → #{}", names[&peer.own], actor.id);
+                    let name = distances.label(peer.own, &names[&peer.own]);
+                    let label = format!("{prefix}{name} → #{}", actor.id);
                     self.add(
                         assist,
                         &label,
@@ -410,37 +409,35 @@ impl Orders {
         let Some(moves) = submenu(menu, "Движение") else {
             return;
         };
-        if guest.is_none() {
-            if !plan.assigned() {
-                if let Some(point) = position {
-                    self.add(
-                        moves,
-                        "Удерживать эту позицию…",
-                        false,
-                        id,
-                        h,
-                        Order::Hold(vec![(id, h.clone(), point)]),
-                    );
-                }
-            }
-            if let Some(template) = submenu(moves, "Шаблон следования") {
-                if !plan.leaders.is_empty() && !plan.regroup {
-                    self.add(
-                        template,
-                        "Сохранить текущий…",
-                        false,
-                        id,
-                        h,
-                        Order::SaveRoute(plan.clone()),
-                    );
-                }
-                if !plan.assigned() && movement {
-                    self.add(template, "Применить…", false, id, h, Order::RestoreRoute);
-                }
-                self.add(template, "Удалить…", false, id, h, Order::ForgetRoute);
+        if !plan.assigned() {
+            if let Some(point) = position {
+                self.add(
+                    moves,
+                    "Удерживать эту позицию…",
+                    false,
+                    id,
+                    h,
+                    Order::Hold(vec![(id, h.clone(), point)]),
+                );
             }
         }
-        if plan.assigned() && guest.is_none() {
+        if let Some(template) = submenu(moves, "Шаблон следования") {
+            if !plan.leaders.is_empty() && !plan.regroup {
+                self.add(
+                    template,
+                    "Сохранить текущий…",
+                    false,
+                    id,
+                    h,
+                    Order::SaveRoute(plan.clone()),
+                );
+            }
+            if !plan.assigned() && movement {
+                self.add(template, "Применить…", false, id, h, Order::RestoreRoute);
+            }
+            self.add(template, "Удалить…", false, id, h, Order::ForgetRoute);
+        }
+        if plan.assigned() {
             self.add(moves, "Снять назначение движения", false, id, h, stop());
         }
         if let Some([x, y, z]) = plan.station {
@@ -461,86 +458,84 @@ impl Orders {
             note(moves, "Нет подтверждённой позиции или остановки");
             return;
         }
-        if guest.is_none() {
-            for reserve in [false, true] {
-                let mut next = plan.clone();
-                next.reserve = reserve;
-                let label = if reserve {
-                    "По приоритету добавления"
-                } else {
-                    "Совместно"
-                };
-                self.add(moves, label, plan.reserve == reserve, id, h, change(next));
-            }
-            if plan.reserve {
-                for (title, loss) in [
-                    ("Ожидать ведущего", true),
-                    ("Возврат к приоритетному", false),
-                ] {
-                    if let Some(delays) = submenu(moves, title) {
-                        for seconds in following::DELAYS {
-                            let mut next = plan.clone();
-                            let selected = if loss {
-                                next.loss_seconds = seconds;
-                                plan.loss_seconds == seconds
-                            } else {
-                                next.recovery_seconds = Some(seconds);
-                                plan.recovery_seconds.unwrap_or(DEFAULT_RECOVERY) == seconds
-                            };
-                            self.add(
-                                delays,
-                                &format!("{seconds} с"),
-                                selected,
-                                id,
-                                h,
-                                change(next),
-                            );
-                        }
-                    }
-                }
-            }
-            if let Some(distance) = submenu(moves, "Радиус") {
-                for radius in following::RADII {
-                    let mut next = plan.clone();
-                    next.radius = radius;
-                    self.add(
-                        distance,
-                        &radius.to_string(),
-                        plan.radius() == radius,
-                        id,
-                        h,
-                        change(next),
-                    );
-                }
-            }
-            for actor in &plan.leaders {
-                let mut next = plan.clone();
-                next.leaders.retain(|a| a != actor);
-                next.ranges.remove(&actor.id);
-                let label = names
-                    .get(&actor.id)
-                    .cloned()
-                    .unwrap_or_else(|| format!("#{}", actor.id));
-                if let Some(person) = submenu(moves, &label) {
-                    self.add(person, "Снять", false, id, h, change(next));
-                    for range in following::RANGES {
-                        let mut updated = plan.clone();
-                        let label = if let Some((min, max)) = range {
-                            updated.ranges.insert(actor.id, (min, max));
-                            format!("{min}–{max}")
+        for reserve in [false, true] {
+            let mut next = plan.clone();
+            next.reserve = reserve;
+            let label = if reserve {
+                "По приоритету добавления"
+            } else {
+                "Совместно"
+            };
+            self.add(moves, label, plan.reserve == reserve, id, h, change(next));
+        }
+        if plan.reserve {
+            for (title, loss) in [
+                ("Ожидать ведущего", true),
+                ("Возврат к приоритетному", false),
+            ] {
+                if let Some(delays) = submenu(moves, title) {
+                    for seconds in following::DELAYS {
+                        let mut next = plan.clone();
+                        let selected = if loss {
+                            next.loss_seconds = seconds;
+                            plan.loss_seconds == seconds
                         } else {
-                            updated.ranges.remove(&actor.id);
-                            "Общий радиус".to_string()
+                            next.recovery_seconds = Some(seconds);
+                            plan.recovery_seconds.unwrap_or(DEFAULT_RECOVERY) == seconds
                         };
                         self.add(
-                            person,
-                            &label,
-                            plan.ranges.get(&actor.id).copied() == range,
+                            delays,
+                            &format!("{seconds} с"),
+                            selected,
                             id,
                             h,
-                            change(updated),
+                            change(next),
                         );
                     }
+                }
+            }
+        }
+        if let Some(distance) = submenu(moves, "Радиус") {
+            for radius in following::RADII {
+                let mut next = plan.clone();
+                next.radius = radius;
+                self.add(
+                    distance,
+                    &radius.to_string(),
+                    plan.radius() == radius,
+                    id,
+                    h,
+                    change(next),
+                );
+            }
+        }
+        for actor in &plan.leaders {
+            let mut next = plan.clone();
+            next.leaders.retain(|a| a != actor);
+            next.ranges.remove(&actor.id);
+            let label = names
+                .get(&actor.id)
+                .map(|name| distances.label(actor.id, name))
+                .unwrap_or_else(|| format!("#{}", actor.id));
+            if let Some(person) = submenu(moves, &label) {
+                self.add(person, "Снять", false, id, h, change(next));
+                for range in following::RANGES {
+                    let mut updated = plan.clone();
+                    let label = if let Some((min, max)) = range {
+                        updated.ranges.insert(actor.id, (min, max));
+                        format!("{min}–{max}")
+                    } else {
+                        updated.ranges.remove(&actor.id);
+                        "Общий радиус".to_string()
+                    };
+                    self.add(
+                        person,
+                        &label,
+                        plan.ranges.get(&actor.id).copied() == range,
+                        id,
+                        h,
+                        change(updated),
+                    );
                 }
             }
         }
@@ -553,7 +548,7 @@ impl Orders {
                 next.regroup = false;
                 self.add(
                     moves,
-                    &format!("Следовать · {name}"),
+                    &format!("Следовать · {}", distances.label(actor.id, name)),
                     false,
                     id,
                     h,
@@ -612,14 +607,6 @@ impl Orders {
             return Ok(());
         }
         if let Order::StopFollowing(followers) = &order {
-            let names = followers
-                .iter()
-                .map(|(profile, _, _)| panel.registry.0[profile].profile.character.as_str())
-                .collect::<Vec<_>>();
-            if message(window, &format!("Снять все назначения движения у этих ботов, включая ведущих из других групп?\n{}", names.join(", ")), MB_YESNO | MB_DEFBUTTON2) != IDYES {
-                return Ok(());
-            }
-            let now = Instant::now();
             let mut skipped = 0;
             for (profile, sample, plan) in followers {
                 let accepted = panel.registry.stop_following(*profile, sample, plan, now);
@@ -636,24 +623,6 @@ impl Orders {
             return Ok(());
         }
         if let Order::Pause(members, pause) = order {
-            let names = members
-                .iter()
-                .map(|(id, _)| panel.registry.0[id].profile.character.as_str())
-                .collect::<Vec<_>>();
-            let title = if pause {
-                "Поставить на паузу"
-            } else {
-                "Продолжить"
-            };
-            if message(
-                window,
-                &format!("{title}?\n{}", names.join(", ")),
-                MB_YESNO | MB_DEFBUTTON2,
-            ) != IDYES
-            {
-                return Ok(());
-            }
-            let now = Instant::now();
             let mut skipped = 0;
             for (profile, sample) in members {
                 let accepted = panel
@@ -686,20 +655,6 @@ impl Orders {
         let watch = &entry.watch;
         let kind = match order {
             Order::Hold(stations) => {
-                let list = stations
-                    .iter()
-                    .map(|(profile, _, point)| {
-                        format!(
-                            "{} · {point:?}",
-                            panel.registry.0[profile].profile.character
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                let prompt = format!("Удерживать позиции в радиусе {STATION_RADIUS}? После смещения каждый бот вернётся к своей точке.\n{list}");
-                if message(window, &prompt, MB_YESNO | MB_DEFBUTTON2) != IDYES {
-                    return Ok(());
-                }
                 let accepted = panel.registry.hold_positions(&stations, Instant::now());
                 for (profile, _, _) in stations {
                     panel.log.record(format_args!(
@@ -712,26 +667,7 @@ impl Orders {
                 "hold"
             }
             Order::Regroup(members, mode) => {
-                let names = members
-                    .iter()
-                    .map(|(id, _, _)| panel.registry.0[id].profile.character.as_str())
-                    .collect::<Vec<_>>();
-                let anchor = &entry.profile.character;
                 let once = mode == March::Gather;
-                let action = match mode {
-                    March::Gather => format!("Собраться у {anchor} в радиусе {DEFAULT_RADIUS}?"),
-                    March::Follow => format!("Следовать за {anchor} до отмены?"),
-                    March::Ring => {
-                        format!("Удерживать места вокруг {anchor} на расстоянии {RING_RADIUS}?")
-                    }
-                    March::Line => {
-                        format!("Выстроиться по оси X с шагом {LINE_STEP} вокруг {anchor}?")
-                    }
-                };
-                let prompt = format!("{action}\n{}", names.join(", "));
-                if message(window, &prompt, MB_YESNO | MB_DEFBUTTON2) != IDYES {
-                    return Ok(());
-                }
                 if once {
                     panel
                         .registry
@@ -763,58 +699,12 @@ impl Orders {
             }
             Order::SaveRoute(_) | Order::RestoreRoute | Order::ForgetRoute => {
                 let saved = panel.store.route(&entry.profile)?;
-                let (title, route) = match &order {
-                    Order::SaveRoute(plan) => (
-                        "Сохранить вместо прежнего шаблона",
-                        following::save(&panel.registry, id, &before, plan, now)?,
-                    ),
-                    Order::RestoreRoute => (
-                        "Начать следование",
-                        saved.ok_or("ERR-IG-022: нет сохранённого шаблона.")?,
-                    ),
-                    _ => (
-                        "Удалить шаблон",
-                        saved.ok_or("ERR-IG-022: нет сохранённого шаблона.")?,
-                    ),
+                let route = match &order {
+                    Order::SaveRoute(plan) => {
+                        following::save(&panel.registry, id, &before, plan, now)?
+                    }
+                    _ => saved.ok_or("ERR-IG-022: нет сохранённого шаблона.")?,
                 };
-                let mut lines = Vec::new();
-                for link in &route.links {
-                    let profile = panel
-                        .profiles
-                        .iter()
-                        .find(|p| p.id == link.leader)
-                        .ok_or(changed)?;
-                    let (min, max) = link.range.unwrap_or((0, route.radius));
-                    lines.push(format!("{} · {min}–{max}", profile.character));
-                }
-                let mode = if let Some([dx, dy]) = route.offset {
-                    lines.clear();
-                    let profile = panel
-                        .profiles
-                        .iter()
-                        .find(|p| p.id == route.links[0].leader)
-                        .ok_or(changed)?;
-                    format!(
-                        "Место относительно {} · [{dx}, {dy}] ± {SLOT_RADIUS}",
-                        profile.character
-                    )
-                } else if route.reserve {
-                    format!(
-                        "По приоритету · ожидание {} с, возврат {} с",
-                        route.loss_seconds,
-                        route.recovery_seconds.unwrap_or(DEFAULT_RECOVERY)
-                    )
-                } else {
-                    "Совместно".into()
-                };
-                let prompt = format!(
-                    "{title} для {}?\n{mode}\n{}",
-                    entry.profile.character,
-                    lines.join("\n")
-                );
-                if message(window, &prompt, MB_YESNO | MB_DEFBUTTON2) != IDYES {
-                    return Ok(());
-                }
                 let now = Instant::now();
                 let current = entry
                     .snapshot(now)

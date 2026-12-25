@@ -5,10 +5,10 @@
 | Задача | Где искать интерфейс и тесты |
 |---|---|
 | Список персонажей и управление окном | [Панель](panel/README.md) |
-| Ручная команда «Шаг и цель» в мире | [Исполнитель](ig_api/step.rs) |
+| Проверки подтверждения движения и выбора цели | [Исполнитель](ig_api/step.rs) |
 | Реестр персонажей LS | [Профили](profiles/README.md) |
 | Резервирование аккаунтов и состояние попыток | [Сессии](sessions/README.md) |
-| Запуск панели | [release_menu](release_menu/README.md) |
+| Запуск панели | [Windows](release_menu/README.md) · [Локальная симуляция](panel/sandbox.rs) · [Общий экран](panel/desktop.rs) |
 | Вход в игру | [release_login](release_login/README.md) |
 | Вывод и дочерние процессы | [console](console/README.md) |
 | Проверка состава поставки | [integrity](integrity/README.md) |

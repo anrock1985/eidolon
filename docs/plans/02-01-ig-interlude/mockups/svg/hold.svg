@@ -1,0 +1,10 @@
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" width="348" height="97" viewBox="0 0 348 97" font-family="Segoe UI, Arial, sans-serif" role="group" aria-label="Удержание позиции">
+<title>Удержание позиции</title>
+<rect x="1" y="1" width="346" height="95" rx="6" fill="#fdfdfd" stroke="#afb9bf"/>
+<text x="31" y="23.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Шаблон следования</text>
+<text x="325" y="25" font-size="20" text-anchor="start" font-weight="400" fill="#233244">›</text>
+<g data-action="item:0" role="button" aria-label="Шаблон следования" tabindex="0"><title>Шаблон следования</title><rect x="5" y="5" width="338" height="29" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="52.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Снять назначение движения</text>
+<g data-action="item:1" role="button" aria-label="Снять назначение движения" tabindex="0"><title>Снять назначение движения</title><rect x="5" y="34" width="338" height="29" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="81.5" font-size="13" text-anchor="start" font-weight="400" fill="#7c8792">Позиция [120, 640, 32] · радиус 80</text>
+</svg>

@@ -1,0 +1,9 @@
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" width="204" height="97" viewBox="0 0 204 97" font-family="Segoe UI, Arial, sans-serif" role="group" aria-label="Бот">
+<title>Бот</title>
+<rect x="1" y="1" width="202" height="95" rx="6" fill="#fdfdfd" stroke="#afb9bf"/>
+<text x="31" y="23.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Создать и войти…</text>
+<g data-action="item:0" role="button" aria-label="Создать и войти…" tabindex="0"><title>Создать и войти…</title><rect x="5" y="5" width="194" height="29" rx="3" fill="transparent" stroke="none"/></g>
+<rect x="10" y="48" width="184" height="1" rx="0" fill="#afb9bf" stroke="none"/>
+<text x="31" y="81.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Выход</text>
+<g data-action="item:2" role="button" aria-label="Выход" tabindex="0"><title>Выход</title><rect x="5" y="63" width="194" height="29" rx="3" fill="transparent" stroke="none"/></g>
+</svg>

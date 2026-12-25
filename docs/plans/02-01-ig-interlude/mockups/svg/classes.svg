@@ -1,0 +1,183 @@
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" width="914" height="562" viewBox="0 0 914 562" font-family="Segoe UI, Arial, sans-serif" role="group" aria-label="Профессия">
+<title>Профессия</title>
+<rect x="1" y="1" width="912" height="560" rx="6" fill="#fdfdfd" stroke="#afb9bf"/>
+<rect x="5" y="5" width="226" height="24" rx="3" fill="#ccebd5" stroke="none"/>
+<text x="31" y="21" font-size="13" text-anchor="start" font-weight="400" fill="#233244">0 · Human Fighter</text>
+<g data-action="item:0" role="button" aria-label="0 · Human Fighter" tabindex="0"><title>0 · Human Fighter</title><rect x="5" y="5" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="45" font-size="13" text-anchor="start" font-weight="400" fill="#233244">1 · Warrior</text>
+<g data-action="item:1" role="button" aria-label="1 · Warrior" tabindex="0"><title>1 · Warrior</title><rect x="5" y="29" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="69" font-size="13" text-anchor="start" font-weight="400" fill="#233244">2 · Gladiator</text>
+<g data-action="item:2" role="button" aria-label="2 · Gladiator" tabindex="0"><title>2 · Gladiator</title><rect x="5" y="53" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="93" font-size="13" text-anchor="start" font-weight="400" fill="#233244">3 · Warlord</text>
+<g data-action="item:3" role="button" aria-label="3 · Warlord" tabindex="0"><title>3 · Warlord</title><rect x="5" y="77" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="117" font-size="13" text-anchor="start" font-weight="400" fill="#233244">4 · Knight</text>
+<g data-action="item:4" role="button" aria-label="4 · Knight" tabindex="0"><title>4 · Knight</title><rect x="5" y="101" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="141" font-size="13" text-anchor="start" font-weight="400" fill="#233244">5 · Paladin</text>
+<g data-action="item:5" role="button" aria-label="5 · Paladin" tabindex="0"><title>5 · Paladin</title><rect x="5" y="125" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="165" font-size="13" text-anchor="start" font-weight="400" fill="#233244">6 · Dark Avenger</text>
+<g data-action="item:6" role="button" aria-label="6 · Dark Avenger" tabindex="0"><title>6 · Dark Avenger</title><rect x="5" y="149" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="189" font-size="13" text-anchor="start" font-weight="400" fill="#233244">7 · Rogue</text>
+<g data-action="item:7" role="button" aria-label="7 · Rogue" tabindex="0"><title>7 · Rogue</title><rect x="5" y="173" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="213" font-size="13" text-anchor="start" font-weight="400" fill="#233244">8 · Treasure Hunter</text>
+<g data-action="item:8" role="button" aria-label="8 · Treasure Hunter" tabindex="0"><title>8 · Treasure Hunter</title><rect x="5" y="197" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="237" font-size="13" text-anchor="start" font-weight="400" fill="#233244">9 · Hawkeye</text>
+<g data-action="item:9" role="button" aria-label="9 · Hawkeye" tabindex="0"><title>9 · Hawkeye</title><rect x="5" y="221" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="261" font-size="13" text-anchor="start" font-weight="400" fill="#233244">10 · Human Mystic</text>
+<g data-action="item:10" role="button" aria-label="10 · Human Mystic" tabindex="0"><title>10 · Human Mystic</title><rect x="5" y="245" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="285" font-size="13" text-anchor="start" font-weight="400" fill="#233244">11 · Wizard</text>
+<g data-action="item:11" role="button" aria-label="11 · Wizard" tabindex="0"><title>11 · Wizard</title><rect x="5" y="269" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="309" font-size="13" text-anchor="start" font-weight="400" fill="#233244">12 · Sorcerer</text>
+<g data-action="item:12" role="button" aria-label="12 · Sorcerer" tabindex="0"><title>12 · Sorcerer</title><rect x="5" y="293" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="333" font-size="13" text-anchor="start" font-weight="400" fill="#233244">13 · Necromancer</text>
+<g data-action="item:13" role="button" aria-label="13 · Necromancer" tabindex="0"><title>13 · Necromancer</title><rect x="5" y="317" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="357" font-size="13" text-anchor="start" font-weight="400" fill="#233244">14 · Warlock</text>
+<g data-action="item:14" role="button" aria-label="14 · Warlock" tabindex="0"><title>14 · Warlock</title><rect x="5" y="341" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="381" font-size="13" text-anchor="start" font-weight="400" fill="#233244">15 · Cleric</text>
+<g data-action="item:15" role="button" aria-label="15 · Cleric" tabindex="0"><title>15 · Cleric</title><rect x="5" y="365" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="405" font-size="13" text-anchor="start" font-weight="400" fill="#233244">16 · Bishop</text>
+<g data-action="item:16" role="button" aria-label="16 · Bishop" tabindex="0"><title>16 · Bishop</title><rect x="5" y="389" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="429" font-size="13" text-anchor="start" font-weight="400" fill="#233244">17 · Prophet</text>
+<g data-action="item:17" role="button" aria-label="17 · Prophet" tabindex="0"><title>17 · Prophet</title><rect x="5" y="413" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="453" font-size="13" text-anchor="start" font-weight="400" fill="#233244">18 · Elven Fighter</text>
+<g data-action="item:18" role="button" aria-label="18 · Elven Fighter" tabindex="0"><title>18 · Elven Fighter</title><rect x="5" y="437" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="477" font-size="13" text-anchor="start" font-weight="400" fill="#233244">19 · Elven Knight</text>
+<g data-action="item:19" role="button" aria-label="19 · Elven Knight" tabindex="0"><title>19 · Elven Knight</title><rect x="5" y="461" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="501" font-size="13" text-anchor="start" font-weight="400" fill="#233244">20 · Temple Knight</text>
+<g data-action="item:20" role="button" aria-label="20 · Temple Knight" tabindex="0"><title>20 · Temple Knight</title><rect x="5" y="485" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="525" font-size="13" text-anchor="start" font-weight="400" fill="#233244">21 · Swordsinger</text>
+<g data-action="item:21" role="button" aria-label="21 · Swordsinger" tabindex="0"><title>21 · Swordsinger</title><rect x="5" y="509" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="549" font-size="13" text-anchor="start" font-weight="400" fill="#233244">22 · Elven Scout</text>
+<g data-action="item:22" role="button" aria-label="22 · Elven Scout" tabindex="0"><title>22 · Elven Scout</title><rect x="5" y="533" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="257" y="21" font-size="13" text-anchor="start" font-weight="400" fill="#233244">23 · Plains Walker</text>
+<g data-action="item:23" role="button" aria-label="23 · Plains Walker" tabindex="0"><title>23 · Plains Walker</title><rect x="231" y="5" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="257" y="45" font-size="13" text-anchor="start" font-weight="400" fill="#233244">24 · Silver Ranger</text>
+<g data-action="item:24" role="button" aria-label="24 · Silver Ranger" tabindex="0"><title>24 · Silver Ranger</title><rect x="231" y="29" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="257" y="69" font-size="13" text-anchor="start" font-weight="400" fill="#233244">25 · Elven Mystic</text>
+<g data-action="item:25" role="button" aria-label="25 · Elven Mystic" tabindex="0"><title>25 · Elven Mystic</title><rect x="231" y="53" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="257" y="93" font-size="13" text-anchor="start" font-weight="400" fill="#233244">26 · Elven Wizard</text>
+<g data-action="item:26" role="button" aria-label="26 · Elven Wizard" tabindex="0"><title>26 · Elven Wizard</title><rect x="231" y="77" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="257" y="117" font-size="13" text-anchor="start" font-weight="400" fill="#233244">27 · Spellsinger</text>
+<g data-action="item:27" role="button" aria-label="27 · Spellsinger" tabindex="0"><title>27 · Spellsinger</title><rect x="231" y="101" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="257" y="141" font-size="13" text-anchor="start" font-weight="400" fill="#233244">28 · Elemental Summoner</text>
+<g data-action="item:28" role="button" aria-label="28 · Elemental Summoner" tabindex="0"><title>28 · Elemental Summoner</title><rect x="231" y="125" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="257" y="165" font-size="13" text-anchor="start" font-weight="400" fill="#233244">29 · Elven Oracle</text>
+<g data-action="item:29" role="button" aria-label="29 · Elven Oracle" tabindex="0"><title>29 · Elven Oracle</title><rect x="231" y="149" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="257" y="189" font-size="13" text-anchor="start" font-weight="400" fill="#233244">30 · Elven Elder</text>
+<g data-action="item:30" role="button" aria-label="30 · Elven Elder" tabindex="0"><title>30 · Elven Elder</title><rect x="231" y="173" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="257" y="213" font-size="13" text-anchor="start" font-weight="400" fill="#233244">31 · Dark Fighter</text>
+<g data-action="item:31" role="button" aria-label="31 · Dark Fighter" tabindex="0"><title>31 · Dark Fighter</title><rect x="231" y="197" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="257" y="237" font-size="13" text-anchor="start" font-weight="400" fill="#233244">32 · Palus Knight</text>
+<g data-action="item:32" role="button" aria-label="32 · Palus Knight" tabindex="0"><title>32 · Palus Knight</title><rect x="231" y="221" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="257" y="261" font-size="13" text-anchor="start" font-weight="400" fill="#233244">33 · Shillien Knight</text>
+<g data-action="item:33" role="button" aria-label="33 · Shillien Knight" tabindex="0"><title>33 · Shillien Knight</title><rect x="231" y="245" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="257" y="285" font-size="13" text-anchor="start" font-weight="400" fill="#233244">34 · Bladedancer</text>
+<g data-action="item:34" role="button" aria-label="34 · Bladedancer" tabindex="0"><title>34 · Bladedancer</title><rect x="231" y="269" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="257" y="309" font-size="13" text-anchor="start" font-weight="400" fill="#233244">35 · Assassin</text>
+<g data-action="item:35" role="button" aria-label="35 · Assassin" tabindex="0"><title>35 · Assassin</title><rect x="231" y="293" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="257" y="333" font-size="13" text-anchor="start" font-weight="400" fill="#233244">36 · Abyss Walker</text>
+<g data-action="item:36" role="button" aria-label="36 · Abyss Walker" tabindex="0"><title>36 · Abyss Walker</title><rect x="231" y="317" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="257" y="357" font-size="13" text-anchor="start" font-weight="400" fill="#233244">37 · Phantom Ranger</text>
+<g data-action="item:37" role="button" aria-label="37 · Phantom Ranger" tabindex="0"><title>37 · Phantom Ranger</title><rect x="231" y="341" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="257" y="381" font-size="13" text-anchor="start" font-weight="400" fill="#233244">38 · Dark Mystic</text>
+<g data-action="item:38" role="button" aria-label="38 · Dark Mystic" tabindex="0"><title>38 · Dark Mystic</title><rect x="231" y="365" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="257" y="405" font-size="13" text-anchor="start" font-weight="400" fill="#233244">39 · Dark Wizard</text>
+<g data-action="item:39" role="button" aria-label="39 · Dark Wizard" tabindex="0"><title>39 · Dark Wizard</title><rect x="231" y="389" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="257" y="429" font-size="13" text-anchor="start" font-weight="400" fill="#233244">40 · Spellhowler</text>
+<g data-action="item:40" role="button" aria-label="40 · Spellhowler" tabindex="0"><title>40 · Spellhowler</title><rect x="231" y="413" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="257" y="453" font-size="13" text-anchor="start" font-weight="400" fill="#233244">41 · Phantom Summoner</text>
+<g data-action="item:41" role="button" aria-label="41 · Phantom Summoner" tabindex="0"><title>41 · Phantom Summoner</title><rect x="231" y="437" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="257" y="477" font-size="13" text-anchor="start" font-weight="400" fill="#233244">42 · Shillien Oracle</text>
+<g data-action="item:42" role="button" aria-label="42 · Shillien Oracle" tabindex="0"><title>42 · Shillien Oracle</title><rect x="231" y="461" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="257" y="501" font-size="13" text-anchor="start" font-weight="400" fill="#233244">43 · Shillien Elder</text>
+<g data-action="item:43" role="button" aria-label="43 · Shillien Elder" tabindex="0"><title>43 · Shillien Elder</title><rect x="231" y="485" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="257" y="525" font-size="13" text-anchor="start" font-weight="400" fill="#233244">44 · Orc Fighter</text>
+<g data-action="item:44" role="button" aria-label="44 · Orc Fighter" tabindex="0"><title>44 · Orc Fighter</title><rect x="231" y="509" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="257" y="549" font-size="13" text-anchor="start" font-weight="400" fill="#233244">45 · Orc Raider</text>
+<g data-action="item:45" role="button" aria-label="45 · Orc Raider" tabindex="0"><title>45 · Orc Raider</title><rect x="231" y="533" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="483" y="21" font-size="13" text-anchor="start" font-weight="400" fill="#233244">46 · Destroyer</text>
+<g data-action="item:46" role="button" aria-label="46 · Destroyer" tabindex="0"><title>46 · Destroyer</title><rect x="457" y="5" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="483" y="45" font-size="13" text-anchor="start" font-weight="400" fill="#233244">47 · Orc Monk</text>
+<g data-action="item:47" role="button" aria-label="47 · Orc Monk" tabindex="0"><title>47 · Orc Monk</title><rect x="457" y="29" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="483" y="69" font-size="13" text-anchor="start" font-weight="400" fill="#233244">48 · Tyrant</text>
+<g data-action="item:48" role="button" aria-label="48 · Tyrant" tabindex="0"><title>48 · Tyrant</title><rect x="457" y="53" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="483" y="93" font-size="13" text-anchor="start" font-weight="400" fill="#233244">49 · Orc Mystic</text>
+<g data-action="item:49" role="button" aria-label="49 · Orc Mystic" tabindex="0"><title>49 · Orc Mystic</title><rect x="457" y="77" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="483" y="117" font-size="13" text-anchor="start" font-weight="400" fill="#233244">50 · Orc Shaman</text>
+<g data-action="item:50" role="button" aria-label="50 · Orc Shaman" tabindex="0"><title>50 · Orc Shaman</title><rect x="457" y="101" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="483" y="141" font-size="13" text-anchor="start" font-weight="400" fill="#233244">51 · Overlord</text>
+<g data-action="item:51" role="button" aria-label="51 · Overlord" tabindex="0"><title>51 · Overlord</title><rect x="457" y="125" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="483" y="165" font-size="13" text-anchor="start" font-weight="400" fill="#233244">52 · Warcryer</text>
+<g data-action="item:52" role="button" aria-label="52 · Warcryer" tabindex="0"><title>52 · Warcryer</title><rect x="457" y="149" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="483" y="189" font-size="13" text-anchor="start" font-weight="400" fill="#233244">53 · Dwarven Fighter</text>
+<g data-action="item:53" role="button" aria-label="53 · Dwarven Fighter" tabindex="0"><title>53 · Dwarven Fighter</title><rect x="457" y="173" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="483" y="213" font-size="13" text-anchor="start" font-weight="400" fill="#233244">54 · Scavenger</text>
+<g data-action="item:54" role="button" aria-label="54 · Scavenger" tabindex="0"><title>54 · Scavenger</title><rect x="457" y="197" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="483" y="237" font-size="13" text-anchor="start" font-weight="400" fill="#233244">55 · Bounty Hunter</text>
+<g data-action="item:55" role="button" aria-label="55 · Bounty Hunter" tabindex="0"><title>55 · Bounty Hunter</title><rect x="457" y="221" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="483" y="261" font-size="13" text-anchor="start" font-weight="400" fill="#233244">56 · Artisan</text>
+<g data-action="item:56" role="button" aria-label="56 · Artisan" tabindex="0"><title>56 · Artisan</title><rect x="457" y="245" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="483" y="285" font-size="13" text-anchor="start" font-weight="400" fill="#233244">57 · Warsmith</text>
+<g data-action="item:57" role="button" aria-label="57 · Warsmith" tabindex="0"><title>57 · Warsmith</title><rect x="457" y="269" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="483" y="309" font-size="13" text-anchor="start" font-weight="400" fill="#233244">88 · Duelist</text>
+<g data-action="item:58" role="button" aria-label="88 · Duelist" tabindex="0"><title>88 · Duelist</title><rect x="457" y="293" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="483" y="333" font-size="13" text-anchor="start" font-weight="400" fill="#233244">89 · Dreadnought</text>
+<g data-action="item:59" role="button" aria-label="89 · Dreadnought" tabindex="0"><title>89 · Dreadnought</title><rect x="457" y="317" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="483" y="357" font-size="13" text-anchor="start" font-weight="400" fill="#233244">90 · Phoenix Knight</text>
+<g data-action="item:60" role="button" aria-label="90 · Phoenix Knight" tabindex="0"><title>90 · Phoenix Knight</title><rect x="457" y="341" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="483" y="381" font-size="13" text-anchor="start" font-weight="400" fill="#233244">91 · Hell Knight</text>
+<g data-action="item:61" role="button" aria-label="91 · Hell Knight" tabindex="0"><title>91 · Hell Knight</title><rect x="457" y="365" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="483" y="405" font-size="13" text-anchor="start" font-weight="400" fill="#233244">92 · Sagittarius</text>
+<g data-action="item:62" role="button" aria-label="92 · Sagittarius" tabindex="0"><title>92 · Sagittarius</title><rect x="457" y="389" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="483" y="429" font-size="13" text-anchor="start" font-weight="400" fill="#233244">93 · Adventurer</text>
+<g data-action="item:63" role="button" aria-label="93 · Adventurer" tabindex="0"><title>93 · Adventurer</title><rect x="457" y="413" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="483" y="453" font-size="13" text-anchor="start" font-weight="400" fill="#233244">94 · Archmage</text>
+<g data-action="item:64" role="button" aria-label="94 · Archmage" tabindex="0"><title>94 · Archmage</title><rect x="457" y="437" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="483" y="477" font-size="13" text-anchor="start" font-weight="400" fill="#233244">95 · Soultaker</text>
+<g data-action="item:65" role="button" aria-label="95 · Soultaker" tabindex="0"><title>95 · Soultaker</title><rect x="457" y="461" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="483" y="501" font-size="13" text-anchor="start" font-weight="400" fill="#233244">96 · Arcana Lord</text>
+<g data-action="item:66" role="button" aria-label="96 · Arcana Lord" tabindex="0"><title>96 · Arcana Lord</title><rect x="457" y="485" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="483" y="525" font-size="13" text-anchor="start" font-weight="400" fill="#233244">97 · Cardinal</text>
+<g data-action="item:67" role="button" aria-label="97 · Cardinal" tabindex="0"><title>97 · Cardinal</title><rect x="457" y="509" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="483" y="549" font-size="13" text-anchor="start" font-weight="400" fill="#233244">98 · Hierophant</text>
+<g data-action="item:68" role="button" aria-label="98 · Hierophant" tabindex="0"><title>98 · Hierophant</title><rect x="457" y="533" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="709" y="21" font-size="13" text-anchor="start" font-weight="400" fill="#233244">99 · Eva's Templar</text>
+<g data-action="item:69" role="button" aria-label="99 · Eva's Templar" tabindex="0"><title>99 · Eva's Templar</title><rect x="683" y="5" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="709" y="45" font-size="13" text-anchor="start" font-weight="400" fill="#233244">100 · Sword Muse</text>
+<g data-action="item:70" role="button" aria-label="100 · Sword Muse" tabindex="0"><title>100 · Sword Muse</title><rect x="683" y="29" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="709" y="69" font-size="13" text-anchor="start" font-weight="400" fill="#233244">101 · Wind Rider</text>
+<g data-action="item:71" role="button" aria-label="101 · Wind Rider" tabindex="0"><title>101 · Wind Rider</title><rect x="683" y="53" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="709" y="93" font-size="13" text-anchor="start" font-weight="400" fill="#233244">102 · Moonlight Sentinel</text>
+<g data-action="item:72" role="button" aria-label="102 · Moonlight Sentinel" tabindex="0"><title>102 · Moonlight Sentinel</title><rect x="683" y="77" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="709" y="117" font-size="13" text-anchor="start" font-weight="400" fill="#233244">103 · Mystic Muse</text>
+<g data-action="item:73" role="button" aria-label="103 · Mystic Muse" tabindex="0"><title>103 · Mystic Muse</title><rect x="683" y="101" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="709" y="141" font-size="13" text-anchor="start" font-weight="400" fill="#233244">104 · Elemental Master</text>
+<g data-action="item:74" role="button" aria-label="104 · Elemental Master" tabindex="0"><title>104 · Elemental Master</title><rect x="683" y="125" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="709" y="165" font-size="13" text-anchor="start" font-weight="400" fill="#233244">105 · Eva's Saint</text>
+<g data-action="item:75" role="button" aria-label="105 · Eva's Saint" tabindex="0"><title>105 · Eva's Saint</title><rect x="683" y="149" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="709" y="189" font-size="13" text-anchor="start" font-weight="400" fill="#233244">106 · Shillien Templar</text>
+<g data-action="item:76" role="button" aria-label="106 · Shillien Templar" tabindex="0"><title>106 · Shillien Templar</title><rect x="683" y="173" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="709" y="213" font-size="13" text-anchor="start" font-weight="400" fill="#233244">107 · Spectral Dancer</text>
+<g data-action="item:77" role="button" aria-label="107 · Spectral Dancer" tabindex="0"><title>107 · Spectral Dancer</title><rect x="683" y="197" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="709" y="237" font-size="13" text-anchor="start" font-weight="400" fill="#233244">108 · Ghost Hunter</text>
+<g data-action="item:78" role="button" aria-label="108 · Ghost Hunter" tabindex="0"><title>108 · Ghost Hunter</title><rect x="683" y="221" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="709" y="261" font-size="13" text-anchor="start" font-weight="400" fill="#233244">109 · Ghost Sentinel</text>
+<g data-action="item:79" role="button" aria-label="109 · Ghost Sentinel" tabindex="0"><title>109 · Ghost Sentinel</title><rect x="683" y="245" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="709" y="285" font-size="13" text-anchor="start" font-weight="400" fill="#233244">110 · Storm Screamer</text>
+<g data-action="item:80" role="button" aria-label="110 · Storm Screamer" tabindex="0"><title>110 · Storm Screamer</title><rect x="683" y="269" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="709" y="309" font-size="13" text-anchor="start" font-weight="400" fill="#233244">111 · Spectral Master</text>
+<g data-action="item:81" role="button" aria-label="111 · Spectral Master" tabindex="0"><title>111 · Spectral Master</title><rect x="683" y="293" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="709" y="333" font-size="13" text-anchor="start" font-weight="400" fill="#233244">112 · Shillien Saint</text>
+<g data-action="item:82" role="button" aria-label="112 · Shillien Saint" tabindex="0"><title>112 · Shillien Saint</title><rect x="683" y="317" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="709" y="357" font-size="13" text-anchor="start" font-weight="400" fill="#233244">113 · Titan</text>
+<g data-action="item:83" role="button" aria-label="113 · Titan" tabindex="0"><title>113 · Titan</title><rect x="683" y="341" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="709" y="381" font-size="13" text-anchor="start" font-weight="400" fill="#233244">114 · Grand Khavatari</text>
+<g data-action="item:84" role="button" aria-label="114 · Grand Khavatari" tabindex="0"><title>114 · Grand Khavatari</title><rect x="683" y="365" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="709" y="405" font-size="13" text-anchor="start" font-weight="400" fill="#233244">115 · Dominator</text>
+<g data-action="item:85" role="button" aria-label="115 · Dominator" tabindex="0"><title>115 · Dominator</title><rect x="683" y="389" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="709" y="429" font-size="13" text-anchor="start" font-weight="400" fill="#233244">116 · Doomcryer</text>
+<g data-action="item:86" role="button" aria-label="116 · Doomcryer" tabindex="0"><title>116 · Doomcryer</title><rect x="683" y="413" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="709" y="453" font-size="13" text-anchor="start" font-weight="400" fill="#233244">117 · Fortune Seeker</text>
+<g data-action="item:87" role="button" aria-label="117 · Fortune Seeker" tabindex="0"><title>117 · Fortune Seeker</title><rect x="683" y="437" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<text x="709" y="477" font-size="13" text-anchor="start" font-weight="400" fill="#233244">118 · Maestro</text>
+<g data-action="item:88" role="button" aria-label="118 · Maestro" tabindex="0"><title>118 · Maestro</title><rect x="683" y="461" width="226" height="24" rx="3" fill="transparent" stroke="none"/></g>
+</svg>

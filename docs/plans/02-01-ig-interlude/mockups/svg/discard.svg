@@ -1,0 +1,11 @@
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" width="440" height="157" viewBox="0 0 440 157" font-family="Segoe UI, Arial, sans-serif" role="group" aria-label="Отмена изменений">
+<title>Отмена изменений</title>
+<rect x="1" y="1" width="438" height="155" rx="7" fill="white" stroke="#afb9bf"/>
+<text x="15" y="23" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Eidolon</text>
+<text x="413" y="23" font-size="18" text-anchor="start" font-weight="400" fill="#233244">×</text>
+<g data-action="back" role="button" aria-label="Закрыть" tabindex="0"><title>Закрыть</title><rect x="401" y="2" width="35" height="30" rx="3" fill="transparent" stroke="none"/></g>
+<rect x="2" y="99" width="436" height="56" rx="0" fill="#f5f5f5" stroke="none"/>
+<rect x="230" y="113" width="94" height="30" rx="3" fill="#fdfdfd" stroke="#afb9bf"/><text x="277" y="132" font-size="13" text-anchor="middle" font-weight="400" fill="#233244">Да</text><g data-action="yes" role="button" aria-label="Да" tabindex="0"><title>Да</title><rect x="230" y="113" width="94" height="30" rx="3" fill="transparent" stroke="none"/></g>
+<rect x="332" y="113" width="94" height="30" rx="3" fill="#ccebd5" stroke="#528371"/><text x="379" y="132" font-size="13" text-anchor="middle" font-weight="400" fill="#233244">Нет</text><g data-action="back" role="button" aria-label="Нет" tabindex="0"><title>Нет</title><rect x="332" y="113" width="94" height="30" rx="3" fill="transparent" stroke="none"/></g>
+<text x="22" y="61" font-size="14" text-anchor="start" font-weight="400" fill="#233244">Отменить несохранённые изменения этого профиля?</text>
+</svg>

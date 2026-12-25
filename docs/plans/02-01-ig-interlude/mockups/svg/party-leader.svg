@@ -1,0 +1,122 @@
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" width="992" height="584" viewBox="0 0 992 584" font-family="Segoe UI, Arial, sans-serif" role="group" aria-label="Пати лидер">
+<title>Пати лидер</title>
+<rect x="1" y="1" width="990" height="582" rx="8" fill="#faf4ec" stroke="#afb9bf"/>
+<rect x="2" y="2" width="988" height="31" rx="6" fill="#f1f5f8" stroke="none"/>
+<text x="12" y="23" font-size="14" text-anchor="start" font-weight="400" fill="#233244">Eidolon   /   Настройки группы</text>
+<text x="966" y="23" font-size="18" text-anchor="start" font-weight="400" fill="#233244">×</text>
+<g data-action="back" role="button" aria-label="Закрыть" tabindex="0"><title>Закрыть</title><rect x="950" y="2" width="40" height="30" rx="3" fill="transparent" stroke="none"/></g>
+<svg x="18" y="50" width="100" height="22" viewBox="18 50 100 22" overflow="hidden"><text x="18" y="64" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Персонаж</text></svg>
+<svg x="122" y="50" width="92" height="22" viewBox="122 50 92 22" overflow="hidden"><text x="122" y="64" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Роли</text></svg>
+<svg x="218" y="50" width="90" height="22" viewBox="218 50 90 22" overflow="hidden"><text x="218" y="64" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Лидер</text></svg>
+<svg x="312" y="50" width="108" height="22" viewBox="312 50 108 22" overflow="hidden"><text x="312" y="64" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Следует за</text></svg>
+<rect x="12" y="76" width="414" height="184" rx="0" fill="white" stroke="#afb9bf"/>
+<rect x="13" y="77" width="401" height="24" rx="0" fill="#ccebd5" stroke="none"/><text x="18" y="93" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Aster</text><text x="122" y="93" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Ассист</text><text x="218" y="93" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Да</text><text x="312" y="93" font-size="13" text-anchor="start" font-weight="400" fill="#233244">—</text><g data-action="party:0" role="button" aria-label="Aster" tabindex="0"><title>Aster</title><rect x="13" y="77" width="401" height="24" rx="3" fill="transparent" stroke="none"/></g><text x="18" y="117" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Vega</text><text x="122" y="117" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Лечение</text><text x="218" y="117" font-size="13" text-anchor="start" font-weight="400" fill="#233244">—</text><text x="312" y="117" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Aster, Orion</text><g data-action="party:1" role="button" aria-label="Vega" tabindex="0"><title>Vega</title><rect x="13" y="101" width="401" height="24" rx="3" fill="transparent" stroke="none"/></g><text x="18" y="141" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Orion</text><text x="122" y="141" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Урон</text><text x="218" y="141" font-size="13" text-anchor="start" font-weight="400" fill="#233244">—</text><text x="312" y="141" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Vega</text><g data-action="party:2" role="button" aria-label="Orion" tabindex="0"><title>Orion</title><rect x="13" y="125" width="401" height="24" rx="3" fill="transparent" stroke="none"/></g><text x="18" y="165" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Mira</text><text x="122" y="165" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Бафы</text><text x="218" y="165" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Да</text><text x="312" y="165" font-size="13" text-anchor="start" font-weight="400" fill="#233244">—</text><g data-action="party:3" role="button" aria-label="Mira" tabindex="0"><title>Mira</title><rect x="13" y="149" width="401" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<rect x="12" y="275" width="414" height="77" rx="3" fill="none" stroke="#c6beb4"/>
+<rect x="20" y="266" width="271.8" height="18" rx="0" fill="#faf4ec" stroke="none"/>
+<text x="24" y="279" font-size="13" text-anchor="start" font-weight="600" fill="#233244">Белый список · имена через запятую</text>
+<rect x="22" y="288" width="300" height="28" rx="2" fill="white" stroke="#afb9bf"/>
+<svg x="22" y="288" width="300" height="28" viewBox="22 288 300 28" overflow="hidden"><text x="28" y="306" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Vega, Orion, Mira</text></svg>
+<g data-action="edit:354" role="button" aria-label="Редактировать поле 354" tabindex="0"><title>Редактировать поле 354</title><rect x="22" y="288" width="300" height="28" rx="3" fill="transparent" stroke="none"/></g>
+<rect x="326" y="288" width="90" height="28" rx="3" fill="#fdfdfd" stroke="#afb9bf"/><text x="371" y="306" font-size="13" text-anchor="middle" font-weight="400" fill="#233244">Имена ▾</text><g data-action="control:359" role="button" aria-label="Имена ▾" tabindex="0"><title>Имена ▾</title><rect x="326" y="288" width="90" height="28" rx="3" fill="transparent" stroke="none"/></g>
+<svg x="24" y="322" width="392" height="24" viewBox="24 322 392 24" overflow="hidden"><text x="24" y="336" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Свои по умолчанию · снимите лишние отметки.</text></svg>
+<rect x="12" y="365" width="414" height="159" rx="3" fill="none" stroke="#c6beb4"/>
+<rect x="20" y="356" width="140.9" height="18" rx="0" fill="#faf4ec" stroke="none"/>
+<text x="24" y="369" font-size="13" text-anchor="start" font-weight="600" fill="#233244">Состав и движение</text>
+<rect x="22" y="380" width="394" height="132" rx="2" fill="#fffdf9" stroke="#afb9bf"/>
+<svg x="22" y="380" width="394" height="132" viewBox="22 380 394 132" overflow="hidden"><text x="28" y="398" font-size="13" text-anchor="start" font-weight="400" fill="#233244">В мире</text><text x="28" y="415" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Автоприём · по сохранённому списку</text><text x="28" y="432" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Лидер · Aster / В группе · 3</text><text x="28" y="449" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Добыча · Нашедшему (0) · только просмотр</text><text x="28" y="466" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Без назначения движения</text><text x="28" y="483" font-size="13" text-anchor="start" font-weight="400" fill="#233244">План · Vega</text></svg>
+<rect x="438" y="46" width="1" height="478" rx="0" fill="#afb9bf" stroke="none"/>
+<rect x="452" y="51" width="528" height="131" rx="3" fill="none" stroke="#c6beb4"/>
+<rect x="460" y="42" width="102.4" height="18" rx="0" fill="#faf4ec" stroke="none"/>
+<text x="464" y="55" font-size="13" text-anchor="start" font-weight="600" fill="#233244">Роли · Aster</text>
+<rect x="464" y="72" width="14" height="14" rx="2" fill="#446f88" stroke="#66818a"/>
+<text x="484" y="83" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Основной ассист</text>
+<g data-action="control:310" role="button" aria-label="Основной ассист" tabindex="0"><title>Основной ассист</title><rect x="464" y="66" width="164" height="26" rx="3" fill="transparent" stroke="none"/></g>
+<text x="465" y="84" font-size="14" text-anchor="start" font-weight="400" fill="white">✓</text>
+<rect x="464" y="100" width="14" height="14" rx="2" fill="white" stroke="#66818a"/>
+<text x="484" y="111" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Танк</text>
+<g data-action="control:311" role="button" aria-label="Танк" tabindex="0"><title>Танк</title><rect x="464" y="94" width="164" height="26" rx="3" fill="transparent" stroke="none"/></g>
+<rect x="464" y="128" width="14" height="14" rx="2" fill="white" stroke="#66818a"/>
+<text x="484" y="139" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Урон</text>
+<g data-action="control:312" role="button" aria-label="Урон" tabindex="0"><title>Урон</title><rect x="464" y="122" width="164" height="26" rx="3" fill="transparent" stroke="none"/></g>
+<rect x="464" y="156" width="14" height="14" rx="2" fill="white" stroke="#66818a"/>
+<text x="484" y="167" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Лечение</text>
+<g data-action="control:313" role="button" aria-label="Лечение" tabindex="0"><title>Лечение</title><rect x="464" y="150" width="164" height="26" rx="3" fill="transparent" stroke="none"/></g>
+<rect x="634" y="72" width="14" height="14" rx="2" fill="white" stroke="#66818a"/>
+<text x="654" y="83" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Восстановление MP</text>
+<g data-action="control:314" role="button" aria-label="Восстановление MP" tabindex="0"><title>Восстановление MP</title><rect x="634" y="66" width="194" height="26" rx="3" fill="transparent" stroke="none"/></g>
+<rect x="634" y="100" width="14" height="14" rx="2" fill="white" stroke="#66818a"/>
+<text x="654" y="111" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Бафы</text>
+<g data-action="control:315" role="button" aria-label="Бафы" tabindex="0"><title>Бафы</title><rect x="634" y="94" width="194" height="26" rx="3" fill="transparent" stroke="none"/></g>
+<rect x="634" y="128" width="14" height="14" rx="2" fill="white" stroke="#66818a"/>
+<text x="654" y="139" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Танцы</text>
+<g data-action="control:316" role="button" aria-label="Танцы" tabindex="0"><title>Танцы</title><rect x="634" y="122" width="194" height="26" rx="3" fill="transparent" stroke="none"/></g>
+<rect x="832" y="156" width="14" height="14" rx="2" fill="white" stroke="#66818a"/>
+<text x="852" y="167" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Песни</text>
+<g data-action="control:317" role="button" aria-label="Песни" tabindex="0"><title>Песни</title><rect x="832" y="150" width="140" height="26" rx="3" fill="transparent" stroke="none"/></g>
+<rect x="832" y="72" width="14" height="14" rx="2" fill="white" stroke="#66818a"/>
+<text x="852" y="83" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Спойл</text>
+<g data-action="control:318" role="button" aria-label="Спойл" tabindex="0"><title>Спойл</title><rect x="832" y="66" width="140" height="26" rx="3" fill="transparent" stroke="none"/></g>
+<rect x="832" y="100" width="14" height="14" rx="2" fill="white" stroke="#66818a"/>
+<text x="852" y="111" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Воскрешение</text>
+<g data-action="control:319" role="button" aria-label="Воскрешение" tabindex="0"><title>Воскрешение</title><rect x="832" y="94" width="140" height="26" rx="3" fill="transparent" stroke="none"/></g>
+<rect x="832" y="128" width="14" height="14" rx="2" fill="white" stroke="#66818a"/>
+<text x="852" y="139" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Защита</text>
+<g data-action="control:320" role="button" aria-label="Защита" tabindex="0"><title>Защита</title><rect x="832" y="122" width="140" height="26" rx="3" fill="transparent" stroke="none"/></g>
+<rect x="634" y="156" width="14" height="14" rx="2" fill="white" stroke="#66818a"/>
+<text x="654" y="167" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Резерв поручений</text>
+<g data-action="control:321" role="button" aria-label="Резерв поручений" tabindex="0"><title>Резерв поручений</title><rect x="634" y="150" width="194" height="26" rx="3" fill="transparent" stroke="none"/></g>
+<rect x="452" y="199" width="528" height="77" rx="3" fill="none" stroke="#c6beb4"/>
+<rect x="460" y="190" width="94.7" height="18" rx="0" fill="#faf4ec" stroke="none"/>
+<text x="464" y="203" font-size="13" text-anchor="start" font-weight="600" fill="#233244">Сбор группы</text>
+<rect x="464" y="218" width="14" height="14" rx="2" fill="#446f88" stroke="#66818a"/>
+<text x="484" y="229" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Пати лидер</text>
+<g data-action="control:353" role="button" aria-label="Пати лидер" tabindex="0"><title>Пати лидер</title><rect x="464" y="212" width="126" height="26" rx="3" fill="transparent" stroke="none"/></g>
+<text x="465" y="230" font-size="14" text-anchor="start" font-weight="400" fill="white">✓</text>
+<svg x="592" y="216" width="110" height="22" viewBox="592 216 110 22" overflow="hidden"><text x="592" y="230" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Приглашать</text></svg>
+<rect x="702" y="210" width="174" height="28" rx="2" fill="#fffdf9" stroke="#afb9bf"/>
+<svg x="702" y="210" width="174" height="28" viewBox="702 210 174 28" overflow="hidden"><text x="708" y="228" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Vega</text></svg>
+<rect x="880" y="210" width="88" height="28" rx="3" fill="#fdfdfd" stroke="#afb9bf"/><text x="924" y="228" font-size="13" text-anchor="middle" font-weight="400" fill="#233244">Имена ▾</text><g data-action="control:360" role="button" aria-label="Имена ▾" tabindex="0"><title>Имена ▾</title><rect x="880" y="210" width="88" height="28" rx="3" fill="transparent" stroke="none"/></g>
+<svg x="464" y="246" width="504" height="24" viewBox="464 246 504 24" overflow="hidden"><text x="464" y="260" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Выбрано 1 из 8 · повторный инвайт после выхода.</text></svg>
+<rect x="452" y="293" width="528" height="231" rx="3" fill="none" stroke="#c6beb4"/>
+<rect x="460" y="284" width="87" height="18" rx="0" fill="#faf4ec" stroke="none"/>
+<text x="464" y="297" font-size="13" text-anchor="start" font-weight="600" fill="#233244">Следование</text>
+<rect x="464" y="308" width="256" height="28" rx="3" fill="#fdfdfd" stroke="#afb9bf"/><text x="592" y="326" font-size="13" text-anchor="middle" font-weight="400" fill="#233244">Ведущие ▾</text><g data-action="control:331" role="button" aria-label="Ведущие ▾" tabindex="0"><title>Ведущие ▾</title><rect x="464" y="308" width="256" height="28" rx="3" fill="transparent" stroke="none"/></g>
+<rect x="724" y="308" width="34" height="28" rx="3" fill="#f6f4f0" stroke="#afb9bf"/><text x="741" y="326" font-size="13" text-anchor="middle" font-weight="400" fill="#7c8792">↑</text>
+<rect x="762" y="308" width="34" height="28" rx="3" fill="#f6f4f0" stroke="#afb9bf"/><text x="779" y="326" font-size="13" text-anchor="middle" font-weight="400" fill="#7c8792">↓</text>
+<rect x="800" y="308" width="34" height="28" rx="3" fill="#f6f4f0" stroke="#afb9bf"/><text x="817" y="326" font-size="13" text-anchor="middle" font-weight="400" fill="#7c8792">×</text>
+<rect x="840" y="308" width="128" height="28" rx="3" fill="#f6f4f0" stroke="#afb9bf"/><text x="904" y="326" font-size="13" text-anchor="middle" font-weight="400" fill="#7c8792">Из игры</text>
+<rect x="464" y="342" width="252" height="108" rx="0" fill="white" stroke="#afb9bf"/>
+
+<svg x="724" y="348" width="106" height="22" viewBox="724 348 106 22" overflow="hidden"><text x="724" y="362" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Дистанция</text></svg>
+<rect x="832" y="342" width="136" height="28" rx="2" fill="#f3efeb" stroke="#afb9bf"/>
+<text x="838" y="360" font-size="13" text-anchor="start" font-weight="400" fill="#7c8792">60–180</text>
+<text x="950" y="360" font-size="13" text-anchor="start" font-weight="400" fill="#7c8792">▾</text>
+
+<svg x="724" y="386" width="106" height="22" viewBox="724 386 106 22" overflow="hidden"><text x="724" y="400" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Радиус</text></svg>
+<rect x="832" y="380" width="136" height="28" rx="2" fill="#f3efeb" stroke="#afb9bf"/>
+<text x="838" y="398" font-size="13" text-anchor="start" font-weight="400" fill="#7c8792">180</text>
+<text x="950" y="398" font-size="13" text-anchor="start" font-weight="400" fill="#7c8792">▾</text>
+
+<rect x="724" y="418" width="244" height="28" rx="2" fill="#f3efeb" stroke="#afb9bf"/>
+<text x="730" y="436" font-size="13" text-anchor="start" font-weight="400" fill="#7c8792">По приоритету</text>
+<text x="950" y="436" font-size="13" text-anchor="start" font-weight="400" fill="#7c8792">▾</text>
+
+<svg x="464" y="462" width="96" height="22" viewBox="464 462 96 22" overflow="hidden"><text x="464" y="476" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Ожидание</text></svg>
+<rect x="564" y="456" width="92" height="28" rx="2" fill="#f3efeb" stroke="#afb9bf"/>
+<text x="570" y="474" font-size="13" text-anchor="start" font-weight="400" fill="#7c8792">1 с</text>
+<text x="638" y="474" font-size="13" text-anchor="start" font-weight="400" fill="#7c8792">▾</text>
+
+<svg x="724" y="462" width="102" height="22" viewBox="724 462 102 22" overflow="hidden"><text x="724" y="476" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Возврат</text></svg>
+<rect x="832" y="456" width="136" height="28" rx="2" fill="#f3efeb" stroke="#afb9bf"/>
+<text x="838" y="474" font-size="13" text-anchor="start" font-weight="400" fill="#7c8792">2 с</text>
+<text x="950" y="474" font-size="13" text-anchor="start" font-weight="400" fill="#7c8792">▾</text>
+
+<svg x="464" y="494" width="504" height="22" viewBox="464 494 504 22" overflow="hidden"><text x="464" y="508" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Верхний ведущий — основной, остальные в резерве.</text></svg>
+<rect x="12" y="538" width="128" height="34" rx="3" fill="#fdfdfd" stroke="#afb9bf"/><text x="76" y="559" font-size="13" text-anchor="middle" font-weight="400" fill="#233244">Персонаж ▾</text><g data-action="control:356" role="button" aria-label="Персонаж ▾" tabindex="0"><title>Персонаж ▾</title><rect x="12" y="538" width="128" height="34" rx="3" fill="transparent" stroke="none"/></g>
+<rect x="146" y="538" width="114" height="34" rx="3" fill="#fdfdfd" stroke="#afb9bf"/><text x="203" y="559" font-size="13" text-anchor="middle" font-weight="400" fill="#233244">Группа ▾</text><g data-action="control:357" role="button" aria-label="Группа ▾" tabindex="0"><title>Группа ▾</title><rect x="146" y="538" width="114" height="34" rx="3" fill="transparent" stroke="none"/></g>
+<rect x="266" y="538" width="160" height="34" rx="3" fill="#fdfdfd" stroke="#afb9bf"/><text x="346" y="559" font-size="13" text-anchor="middle" font-weight="400" fill="#233244">Вход по роли ▾</text><g data-action="control:358" role="button" aria-label="Вход по роли ▾" tabindex="0"><title>Вход по роли ▾</title><rect x="266" y="538" width="160" height="34" rx="3" fill="transparent" stroke="none"/></g>
+<rect x="452" y="538" width="120" height="34" rx="3" fill="#fdfdfd" stroke="#afb9bf"/><text x="512" y="559" font-size="13" text-anchor="middle" font-weight="400" fill="#233244">Сохранить</text><g data-action="control:350" role="button" aria-label="Сохранить" tabindex="0"><title>Сохранить</title><rect x="452" y="538" width="120" height="34" rx="3" fill="transparent" stroke="none"/></g>
+<rect x="578" y="538" width="116" height="34" rx="3" fill="#f6f4f0" stroke="#afb9bf"/><text x="636" y="559" font-size="13" text-anchor="middle" font-weight="400" fill="#7c8792">Следовать</text>
+<rect x="700" y="538" width="162" height="34" rx="3" fill="#f6f4f0" stroke="#afb9bf"/><text x="781" y="559" font-size="13" text-anchor="middle" font-weight="400" fill="#7c8792">Снять движение</text>
+<rect x="868" y="538" width="112" height="34" rx="3" fill="#fdfdfd" stroke="#afb9bf"/><text x="924" y="559" font-size="13" text-anchor="middle" font-weight="400" fill="#233244">Закрыть</text><g data-action="control:IDCANCEL" role="button" aria-label="Закрыть" tabindex="0"><title>Закрыть</title><rect x="868" y="538" width="112" height="34" rx="3" fill="transparent" stroke="none"/></g>
+</svg>

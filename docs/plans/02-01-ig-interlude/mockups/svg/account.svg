@@ -1,0 +1,19 @@
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" width="500" height="216" viewBox="0 0 500 216" font-family="Segoe UI, Arial, sans-serif" role="group" aria-label="Учётная запись LS">
+<title>Учётная запись LS</title>
+<rect x="1" y="1" width="498" height="214" rx="8" fill="#faf4ec" stroke="#afb9bf"/>
+<rect x="2" y="2" width="496" height="31" rx="6" fill="#f1f5f8" stroke="none"/>
+<text x="12" y="23" font-size="14" text-anchor="start" font-weight="400" fill="#233244">Eidolon   /   Учётная запись LS</text>
+<text x="474" y="23" font-size="18" text-anchor="start" font-weight="400" fill="#233244">×</text>
+<g data-action="back" role="button" aria-label="Закрыть" tabindex="0"><title>Закрыть</title><rect x="458" y="2" width="40" height="30" rx="3" fill="transparent" stroke="none"/></g>
+<svg x="12" y="48" width="476" height="30" viewBox="12 48 476 30" overflow="hidden"><text x="12" y="62" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Общая запись для сценариев и связанных профилей.</text></svg>
+<svg x="12" y="90" width="88" height="22" viewBox="12 90 88 22" overflow="hidden"><text x="12" y="104" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Логин</text></svg>
+<rect x="104" y="84" width="384" height="28" rx="2" fill="white" stroke="#afb9bf"/>
+<svg x="104" y="84" width="384" height="28" viewBox="104 84 384 28" overflow="hidden"><text x="110" y="102" font-size="13" text-anchor="start" font-weight="400" fill="#233244"></text></svg>
+<g data-action="edit:150" role="button" aria-label="Редактировать поле 150" tabindex="0"><title>Редактировать поле 150</title><rect x="104" y="84" width="384" height="28" rx="3" fill="transparent" stroke="none"/></g>
+<svg x="12" y="126" width="88" height="22" viewBox="12 126 88 22" overflow="hidden"><text x="12" y="140" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Пароль</text></svg>
+<rect x="104" y="120" width="384" height="28" rx="2" fill="white" stroke="#afb9bf"/>
+<svg x="104" y="120" width="384" height="28" viewBox="104 120 384 28" overflow="hidden"><text x="110" y="138" font-size="13" text-anchor="start" font-weight="400" fill="#233244"></text></svg>
+<g data-action="edit:151" role="button" aria-label="Редактировать поле 151" tabindex="0"><title>Редактировать поле 151</title><rect x="104" y="120" width="384" height="28" rx="3" fill="transparent" stroke="none"/></g>
+<rect x="236" y="172" width="122" height="32" rx="3" fill="#ccebd5" stroke="#528371"/><text x="297" y="192" font-size="13" text-anchor="middle" font-weight="400" fill="#233244">Сохранить</text><g data-action="control:IDOK" role="button" aria-label="Сохранить" tabindex="0"><title>Сохранить</title><rect x="236" y="172" width="122" height="32" rx="3" fill="transparent" stroke="none"/></g>
+<rect x="366" y="172" width="122" height="32" rx="3" fill="#fdfdfd" stroke="#afb9bf"/><text x="427" y="192" font-size="13" text-anchor="middle" font-weight="400" fill="#233244">Отмена</text><g data-action="control:IDCANCEL" role="button" aria-label="Отмена" tabindex="0"><title>Отмена</title><rect x="366" y="172" width="122" height="32" rx="3" fill="transparent" stroke="none"/></g>
+</svg>

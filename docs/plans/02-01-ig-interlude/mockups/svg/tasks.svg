@@ -1,0 +1,15 @@
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" width="460" height="213" viewBox="0 0 460 213" font-family="Segoe UI, Arial, sans-serif" role="group" aria-label="По ролям">
+<title>По ролям</title>
+<rect x="1" y="1" width="458" height="211" rx="6" fill="#fdfdfd" stroke="#afb9bf"/>
+<text x="31" y="23.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Цель основного ассиста или резерва · Vega → #120</text>
+<g data-action="item:0" role="button" aria-label="Цель основного ассиста или резерва · Vega → #120" tabindex="0"><title>Цель основного ассиста или резерва · Vega → #120</title><rect x="5" y="5" width="450" height="29" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="52.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Лечение · HP &lt; 30% · Vega → #203</text>
+<g data-action="item:1" role="button" aria-label="Лечение · HP &lt; 30% · Vega → #203" tabindex="0"><title>Лечение · HP &lt; 30% · Vega → #203</title><rect x="5" y="34" width="450" height="29" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="81.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Лечение · HP &lt; 60% · Vega → #203</text>
+<g data-action="item:2" role="button" aria-label="Лечение · HP &lt; 60% · Vega → #203" tabindex="0"><title>Лечение · HP &lt; 60% · Vega → #203</title><rect x="5" y="63" width="450" height="29" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="110.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Лечение · HP &lt; 90% · Vega → #203</text>
+<g data-action="item:3" role="button" aria-label="Лечение · HP &lt; 90% · Vega → #203" tabindex="0"><title>Лечение · HP &lt; 90% · Vega → #203</title><rect x="5" y="92" width="450" height="29" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="139.5" font-size="13" text-anchor="start" font-weight="400" fill="#7c8792">Восстановление · MP &lt; 30% · нет пары</text>
+<text x="31" y="168.5" font-size="13" text-anchor="start" font-weight="400" fill="#7c8792">Восстановление · MP &lt; 60% · нет пары</text>
+<text x="31" y="197.5" font-size="13" text-anchor="start" font-weight="400" fill="#7c8792">Восстановление · MP &lt; 90% · нет пары</text>
+</svg>

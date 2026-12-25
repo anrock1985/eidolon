@@ -257,6 +257,7 @@ pub(super) struct PositionStamp {
 #[derive(Default)]
 pub(super) struct Details {
     pub class_id: Option<u32>,
+    pub nearby: std::sync::Arc<Vec<crate::sessions::team::Nearby>>,
     pub own_position: Option<PositionStamp>,
     pub target_incarnation: Option<u32>,
     pub positions: std::collections::BTreeMap<u32, PositionStamp>,
@@ -332,7 +333,7 @@ pub(super) fn decode_scene(
     let mut excluded = format.summon_kind.then(Vec::new);
     for _ in 0..actor_count {
         let mut fields = ActorFields::default();
-        let (actor, _, summon_kind) = read_actor_data(&mut payload, format, &mut fields)?;
+        let (actor, name, summon_kind) = read_actor_data(&mut payload, format, &mut fields)?;
         // Выбранный NPC не должен попадать в список игроков для групповых поручений.
         if target_id != 0 && actor.id == target_id && actor.id != own.id {
             details.target_incarnation = fields.position.map(|stamp| stamp.incarnation);
@@ -344,6 +345,21 @@ pub(super) fn decode_scene(
             details.positions.insert(actor.id, stamp);
         }
         if summon_kind == 0 {
+            if actor.kind == 1
+                && actor.id != 0
+                && actor.id != own.id
+                && !actor.dead
+                && name.encode_utf16().count() <= 16
+                && crate::profiles::validate(name).is_ok()
+            {
+                let distance =
+                    crate::world::distance_squared(own.position, actor.position).isqrt() as u64;
+                std::sync::Arc::make_mut(&mut details.nearby).push(crate::sessions::team::Nearby {
+                    id: actor.id,
+                    name: name.to_owned(),
+                    distance,
+                });
+            }
             actors.push(actor);
         } else if let Some(entries) = &mut excluded {
             if matches!(summon_kind, 1..=3) && actor.id != 0 && actor.id != own.id {
@@ -602,6 +618,7 @@ mod tests {
         };
         let (world, _, own, details) = snapshot(3, 5, 12, true);
         assert!(world.actors.is_empty());
+        assert!(details.nearby.is_empty());
         assert_eq!(details.target_incarnation, Some(5));
         assert!(!details.positions.contains_key(&world.target_id));
         assert_eq!(own.hp, [90, 100]);
@@ -653,7 +670,11 @@ mod tests {
                 for id in [1u32, 2] {
                     bytes.extend(id.to_le_bytes());
                     bytes.push(1);
-                    bytes.extend([0; 6 + 12 + 4 + 16 + 8 + 1]);
+                    bytes.extend(4u16.to_le_bytes());
+                    bytes.extend(b"Ally");
+                    bytes.extend([0; 4]);
+                    bytes.extend((3 * i32::try_from(id).unwrap()).to_le_bytes());
+                    bytes.extend([0; 8 + 4 + 16 + 8 + 1]);
                     if format.cp_class {
                         let bits = if id == 1 { mask } else { 4 };
                         bytes.push(bits);
@@ -677,6 +698,9 @@ mod tests {
                 bytes.extend(55u32.to_le_bytes());
                 let (world, _, vitals, details) = super::decode_scene(&bytes, 7, format).unwrap();
                 assert_eq!(world.actors[0].id, 2);
+                assert_eq!(details.nearby.len(), 1);
+                assert_eq!(details.nearby[0].name, "Ally");
+                assert_eq!(details.nearby[0].distance, 3);
                 assert_eq!(world.doors_revision, Some(55));
                 assert_eq!(
                     details.class_id,

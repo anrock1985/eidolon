@@ -1,0 +1,28 @@
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" width="212" height="358" viewBox="0 0 212 358" font-family="Segoe UI, Arial, sans-serif" role="group" aria-label="Вход по роли">
+<title>Вход по роли</title>
+<rect x="1" y="1" width="210" height="356" rx="6" fill="#fdfdfd" stroke="#afb9bf"/>
+<text x="31" y="23.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Основной ассист</text>
+<g data-action="item:0" role="button" aria-label="Основной ассист" tabindex="0"><title>Основной ассист</title><rect x="5" y="5" width="202" height="29" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="52.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Танк</text>
+<g data-action="item:1" role="button" aria-label="Танк" tabindex="0"><title>Танк</title><rect x="5" y="34" width="202" height="29" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="81.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Урон</text>
+<g data-action="item:2" role="button" aria-label="Урон" tabindex="0"><title>Урон</title><rect x="5" y="63" width="202" height="29" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="110.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Лечение</text>
+<g data-action="item:3" role="button" aria-label="Лечение" tabindex="0"><title>Лечение</title><rect x="5" y="92" width="202" height="29" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="139.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Восстановление MP</text>
+<g data-action="item:4" role="button" aria-label="Восстановление MP" tabindex="0"><title>Восстановление MP</title><rect x="5" y="121" width="202" height="29" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="168.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Бафы</text>
+<g data-action="item:5" role="button" aria-label="Бафы" tabindex="0"><title>Бафы</title><rect x="5" y="150" width="202" height="29" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="197.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Танцы</text>
+<g data-action="item:6" role="button" aria-label="Танцы" tabindex="0"><title>Танцы</title><rect x="5" y="179" width="202" height="29" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="226.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Песни</text>
+<g data-action="item:7" role="button" aria-label="Песни" tabindex="0"><title>Песни</title><rect x="5" y="208" width="202" height="29" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="255.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Спойл</text>
+<g data-action="item:8" role="button" aria-label="Спойл" tabindex="0"><title>Спойл</title><rect x="5" y="237" width="202" height="29" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="284.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Воскрешение</text>
+<g data-action="item:9" role="button" aria-label="Воскрешение" tabindex="0"><title>Воскрешение</title><rect x="5" y="266" width="202" height="29" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="313.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Защита</text>
+<g data-action="item:10" role="button" aria-label="Защита" tabindex="0"><title>Защита</title><rect x="5" y="295" width="202" height="29" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="342.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Резерв поручений</text>
+<g data-action="item:11" role="button" aria-label="Резерв поручений" tabindex="0"><title>Резерв поручений</title><rect x="5" y="324" width="202" height="29" rx="3" fill="transparent" stroke="none"/></g>
+</svg>

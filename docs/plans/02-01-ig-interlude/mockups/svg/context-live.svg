@@ -1,0 +1,6 @@
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" width="174" height="68" viewBox="0 0 174 68" font-family="Segoe UI, Arial, sans-serif" role="group" aria-label="ПКМ · в мире">
+<title>ПКМ · в мире</title>
+<rect x="1" y="1" width="172" height="66" rx="6" fill="#fdfdfd" stroke="#afb9bf"/>
+<text x="31" y="23.5" font-size="13" text-anchor="start" font-weight="400" fill="#7c8792">✎  Изменить…</text>
+<text x="31" y="52.5" font-size="13" text-anchor="start" font-weight="400" fill="#7c8792">×  Удалить…</text>
+</svg>

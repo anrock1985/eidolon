@@ -1,0 +1,21 @@
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" width="300" height="213" viewBox="0 0 300 213" font-family="Segoe UI, Arial, sans-serif" role="group" aria-label="Разные данные о лидере">
+<title>Разные данные о лидере</title>
+<rect x="1" y="1" width="298" height="211" rx="6" fill="#fdfdfd" stroke="#afb9bf"/>
+<text x="31" y="23.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Сверить состав</text>
+<g data-action="item:0" role="button" aria-label="Сверить состав" tabindex="0"><title>Сверить состав</title><rect x="5" y="5" width="290" height="29" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="52.5" font-size="13" text-anchor="start" font-weight="400" fill="#7c8792">Окна расходятся по лидерству</text>
+<text x="31" y="81.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Роли профиля</text>
+<text x="277" y="83" font-size="20" text-anchor="start" font-weight="400" fill="#233244">›</text>
+<g data-action="item:2" role="button" aria-label="Роли профиля" tabindex="0"><title>Роли профиля</title><rect x="5" y="63" width="290" height="29" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="110.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Выбрать целью</text>
+<text x="277" y="112" font-size="20" text-anchor="start" font-weight="400" fill="#233244">›</text>
+<g data-action="item:3" role="button" aria-label="Выбрать целью" tabindex="0"><title>Выбрать целью</title><rect x="5" y="92" width="290" height="29" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="139.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Ассист · только выбор цели</text>
+<text x="277" y="141" font-size="20" text-anchor="start" font-weight="400" fill="#233244">›</text>
+<g data-action="item:4" role="button" aria-label="Ассист · только выбор цели" tabindex="0"><title>Ассист · только выбор цели</title><rect x="5" y="121" width="290" height="29" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="168.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Движение</text>
+<text x="277" y="170" font-size="20" text-anchor="start" font-weight="400" fill="#233244">›</text>
+<g data-action="item:5" role="button" aria-label="Движение" tabindex="0"><title>Движение</title><rect x="5" y="150" width="290" height="29" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="197.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Выйти из группы</text>
+<g data-action="item:6" role="button" aria-label="Выйти из группы" tabindex="0"><title>Выйти из группы</title><rect x="5" y="179" width="290" height="29" rx="3" fill="transparent" stroke="none"/></g>
+</svg>

@@ -1,0 +1,15 @@
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" width="236" height="155" viewBox="0 0 236 155" font-family="Segoe UI, Arial, sans-serif" role="group" aria-label="Выбрать целью">
+<title>Выбрать целью</title>
+<rect x="1" y="1" width="234" height="153" rx="6" fill="#fdfdfd" stroke="#afb9bf"/>
+<text x="31" y="23.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Ken · 34</text>
+<g data-action="item:0" role="button" aria-label="Ken · 34" tabindex="0"><title>Ken · 34</title><rect x="5" y="5" width="226" height="29" rx="3" fill="transparent" stroke="none"/></g>
+<text x="12" y="53" font-size="14" text-anchor="start" font-weight="400" fill="#233244">✓</text>
+<text x="31" y="52.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Aster · 62</text>
+<g data-action="item:1" role="button" aria-label="Aster · 62" tabindex="0"><title>Aster · 62</title><rect x="5" y="34" width="226" height="29" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="81.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Orion · 147</text>
+<g data-action="item:2" role="button" aria-label="Orion · 147" tabindex="0"><title>Orion · 147</title><rect x="5" y="63" width="226" height="29" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="110.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Минимум HP % · Ken</text>
+<g data-action="item:3" role="button" aria-label="Минимум HP % · Ken" tabindex="0"><title>Минимум HP % · Ken</title><rect x="5" y="92" width="226" height="29" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="139.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Минимум MP % · Aster</text>
+<g data-action="item:4" role="button" aria-label="Минимум MP % · Aster" tabindex="0"><title>Минимум MP % · Aster</title><rect x="5" y="121" width="226" height="29" rx="3" fill="transparent" stroke="none"/></g>
+</svg>

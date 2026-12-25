@@ -778,6 +778,6 @@ shift-клик (`1`), нулевое — обычное взаимодейств
   │ ◄────────────────────────────────────│
 ```
 
-![Последовательность запросов и событий](message-flow.svg)
+![Последовательность запросов и событий](diagrams/message-flow.svg)
 
-Исходник схемы — [`message-flow.dot`](message-flow.dot).
+Исходник схемы — [`diagrams/message-flow.dot`](diagrams/message-flow.dot).

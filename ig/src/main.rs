@@ -18,15 +18,18 @@ mod integrity;
 mod launch;
 #[cfg(all(any(test, windows), not(feature = "standalone")))]
 mod navigation;
-#[cfg(all(any(test, windows), not(feature = "standalone")))]
+#[cfg(not(feature = "standalone"))]
+#[cfg_attr(not(any(test, windows)), allow(dead_code))]
 mod panel;
-#[cfg(all(any(test, windows), not(feature = "standalone")))]
+#[cfg(not(feature = "standalone"))]
+#[cfg_attr(not(any(test, windows)), allow(dead_code))]
 mod profiles;
 #[cfg(not(feature = "standalone"))]
 mod release_login;
 mod release_menu;
 mod run_log;
-#[cfg(all(any(test, windows), not(feature = "standalone")))]
+#[cfg(not(feature = "standalone"))]
+#[cfg_attr(not(any(test, windows)), allow(dead_code))]
 mod sessions;
 mod stage1;
 #[cfg(all(any(test, windows), not(feature = "standalone")))]
@@ -40,14 +43,23 @@ use std::time::Instant;
 
 // Cargo объединяет зависимости двух вариантов одного бинарного файла.
 // В автономном меню модули клиента и подготовки карт отключены.
-#[cfg(all(windows, feature = "standalone"))]
-use windows_sys as _;
 #[cfg(feature = "standalone")]
-use {crc32fast as _, rusqlite as _, zstd as _};
+use {crc32fast as _, eframe as _, rusqlite as _, zstd as _};
+#[cfg(all(windows, feature = "standalone"))]
+use {raw_window_handle as _, windows_sys as _};
 
 fn main() {
     let entry = Instant::now();
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();
+    #[cfg(not(feature = "standalone"))]
+    if (cfg!(target_os = "macos") && arguments.is_empty()) || arguments.as_slice() == ["--preview"]
+    {
+        if let Err(error) = panel::preview() {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if arguments.is_empty() {
         if let Err(error) = release_menu::start(entry) {
             #[cfg(all(windows, not(feature = "standalone")))]

@@ -1,0 +1,31 @@
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" width="696" height="364" viewBox="0 0 696 364" font-family="Segoe UI, Arial, sans-serif" role="group" aria-label="Настройки">
+<title>Настройки</title>
+<rect x="1" y="1" width="694" height="362" rx="8" fill="#faf4ec" stroke="#afb9bf"/>
+<rect x="2" y="2" width="692" height="31" rx="6" fill="#f1f5f8" stroke="none"/>
+<text x="12" y="23" font-size="14" text-anchor="start" font-weight="400" fill="#233244">Eidolon   /   Настройки</text>
+<text x="670" y="23" font-size="18" text-anchor="start" font-weight="400" fill="#233244">×</text>
+<g data-action="back" role="button" aria-label="Закрыть" tabindex="0"><title>Закрыть</title><rect x="654" y="2" width="40" height="30" rx="3" fill="transparent" stroke="none"/></g>
+<svg x="12" y="54" width="98" height="22" viewBox="12 54 98 22" overflow="hidden"><text x="12" y="68" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Папка игры</text></svg>
+<rect x="114" y="48" width="460" height="28" rx="2" fill="white" stroke="#afb9bf"/>
+<svg x="114" y="48" width="460" height="28" viewBox="114 48 460 28" overflow="hidden"><text x="120" y="66" font-size="13" text-anchor="start" font-weight="400" fill="#233244">C:\L2CAT</text></svg>
+<g data-action="edit:171" role="button" aria-label="Редактировать поле 171" tabindex="0"><title>Редактировать поле 171</title><rect x="114" y="48" width="460" height="28" rx="3" fill="transparent" stroke="none"/></g>
+<rect x="582" y="46" width="102" height="30" rx="3" fill="#fdfdfd" stroke="#afb9bf"/><text x="633" y="65" font-size="13" text-anchor="middle" font-weight="400" fill="#233244">Обзор…</text><g data-action="control:172" role="button" aria-label="Обзор…" tabindex="0"><title>Обзор…</title><rect x="582" y="46" width="102" height="30" rx="3" fill="transparent" stroke="none"/></g>
+<svg x="12" y="84" width="672" height="22" viewBox="12 84 672 22" overflow="hidden"><text x="12" y="98" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Выберите папку с system, Maps, Textures и StaticMeshes.</text></svg>
+<rect x="12" y="114" width="116" height="30" rx="3" fill="#ccebd5" stroke="#528371"/><text x="70" y="133" font-size="13" text-anchor="middle" font-weight="400" fill="#233244">Сохранить</text><g data-action="control:173" role="button" aria-label="Сохранить" tabindex="0"><title>Сохранить</title><rect x="12" y="114" width="116" height="30" rx="3" fill="transparent" stroke="none"/></g>
+<rect x="136" y="114" width="116" height="30" rx="3" fill="#fdfdfd" stroke="#afb9bf"/><text x="194" y="133" font-size="13" text-anchor="middle" font-weight="400" fill="#233244">Геодата</text><g data-action="control:144" role="button" aria-label="Геодата" tabindex="0"><title>Геодата</title><rect x="136" y="114" width="116" height="30" rx="3" fill="transparent" stroke="none"/></g>
+<rect x="260" y="114" width="98" height="30" rx="3" fill="#fdfdfd" stroke="#afb9bf"/><text x="309" y="133" font-size="13" text-anchor="middle" font-weight="400" fill="#233244">Импорт</text><g data-action="control:175" role="button" aria-label="Импорт" tabindex="0"><title>Импорт</title><rect x="260" y="114" width="98" height="30" rx="3" fill="transparent" stroke="none"/></g>
+<rect x="366" y="114" width="108" height="30" rx="3" fill="#fdfdfd" stroke="#afb9bf"/><text x="420" y="133" font-size="13" text-anchor="middle" font-weight="400" fill="#233244">Текстуры</text><g data-action="control:176" role="button" aria-label="Текстуры" tabindex="0"><title>Текстуры</title><rect x="366" y="114" width="108" height="30" rx="3" fill="transparent" stroke="none"/></g>
+<rect x="484" y="122" width="14" height="14" rx="2" fill="white" stroke="#66818a"/>
+<text x="504" y="133" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Пересоздать базу</text>
+<g data-action="control:174" role="button" aria-label="Пересоздать базу" tabindex="0"><title>Пересоздать базу</title><rect x="484" y="116" width="200" height="26" rx="3" fill="transparent" stroke="none"/></g>
+<svg x="12" y="152" width="672" height="24" viewBox="12 152 672 24" overflow="hidden"><text x="12" y="166" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Импорт читает значки и элементы интерфейса из SysTextures.</text></svg>
+<rect x="12" y="180" width="672" height="132" rx="2" fill="#fffdf9" stroke="#afb9bf"/>
+<svg x="12" y="180" width="672" height="132" viewBox="12 180 672 132" overflow="hidden"><text x="18" y="198" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Общая база: C:\Bot\data\interlude.geodata.db</text></svg>
+<rect x="12" y="322" width="128" height="30" rx="3" fill="#fdfdfd" stroke="#afb9bf"/><text x="76" y="341" font-size="13" text-anchor="middle" font-weight="400" fill="#233244">Логи</text><g data-action="control:147" role="button" aria-label="Логи" tabindex="0"><title>Логи</title><rect x="12" y="322" width="128" height="30" rx="3" fill="transparent" stroke="none"/></g>
+<svg x="162" y="328" width="110" height="22" viewBox="162 328 110 22" overflow="hidden"><text x="162" y="342" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Пауза / стоп</text></svg>
+<rect x="274" y="322" width="266" height="28" rx="2" fill="white" stroke="#afb9bf"/>
+<text x="280" y="340" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Без сочетаний</text>
+<text x="522" y="340" font-size="13" text-anchor="start" font-weight="400" fill="#233244">▾</text>
+<g data-action="control:161" role="button" aria-label="Без сочетаний" tabindex="0"><title>Без сочетаний</title><rect x="274" y="322" width="266" height="28" rx="3" fill="transparent" stroke="none"/></g>
+<rect x="556" y="322" width="128" height="30" rx="3" fill="#fdfdfd" stroke="#afb9bf"/><text x="620" y="341" font-size="13" text-anchor="middle" font-weight="400" fill="#233244">Закрыть</text><g data-action="control:IDCANCEL" role="button" aria-label="Закрыть" tabindex="0"><title>Закрыть</title><rect x="556" y="322" width="128" height="30" rx="3" fill="transparent" stroke="none"/></g>
+</svg>

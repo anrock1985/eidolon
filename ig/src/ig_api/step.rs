@@ -979,6 +979,8 @@ mod tests {
         let dest = point(&mut &fields[12..]).unwrap();
         assert!(dest[0] > w.own.position[0]);
         assert!(distance_squared(w.own.position, dest) <= 241 * 241);
+        // Пока ведомый идёт, координаты видимого ведущего перестают обновляться.
+        follow.observe_team(&follower, &w, &details, 3500, true);
         assert!(follow
             .team_tick(&follower, &w, &session, &mut |_| Ok(()))
             .unwrap()
@@ -997,6 +999,28 @@ mod tests {
             .is_none());
         assert_eq!(*follower.action.lock().unwrap(), formation::ARRIVED);
         assert!(!follower.step_busy.load(Ordering::Acquire));
+        assert!(!follower.paused.load(Ordering::Acquire));
+        assert!(follow
+            .team_tick(&follower, &w, &session, &mut |_| Ok(()))
+            .unwrap()
+            .is_none());
+        w.actors[0].position[0] += 300;
+        w.revision += 1;
+        details.positions.insert(
+            20,
+            PositionStamp {
+                revision: 2,
+                tick_ms: 4100,
+                ..stamp
+            },
+        );
+        follow.observe_team(&follower, &w, &details, 4101, true);
+        let (kind, fields) = follow
+            .team_tick(&follower, &w, &session, &mut |_| Ok(()))
+            .unwrap()
+            .expect("После новой позиции следование продолжается без ручного снятия паузы");
+        assert_eq!(kind, 24);
+        assert_eq!(point(&mut fields.as_slice()).unwrap(), dest);
         std::fs::remove_dir_all(root).unwrap();
     }
 }

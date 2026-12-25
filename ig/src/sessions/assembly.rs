@@ -12,6 +12,8 @@ pub(crate) struct Assembly(BTreeMap<(i64, i64), Rule>);
 struct Rule {
     absent: Option<(Heartbeat, Heartbeat)>,
     attempted: Arc<AtomicBool>,
+    leader_run: Weak<Watch>,
+    member_run: Weak<Watch>,
 }
 
 /// Не удерживает сессию или удалённое правило в живых до исполнения.
@@ -127,6 +129,17 @@ impl Assembly {
                 rule.absent = None;
                 continue;
             };
+            // Повторный запуск может получить те же числовые ID. Временная потеря
+            // снимков в прежней попытке, напротив, не разрешает повторную отправку.
+            if !std::ptr::eq(rule.leader_run.as_ptr(), Arc::as_ptr(&a.watch))
+                || !std::ptr::eq(rule.member_run.as_ptr(), Arc::as_ptr(&b.watch))
+            {
+                *rule = Rule {
+                    leader_run: Arc::downgrade(&a.watch),
+                    member_run: Arc::downgrade(&b.watch),
+                    ..Rule::default()
+                };
+            }
             let Some((source, target)) = a.snapshot(now).1.zip(b.snapshot(now).1) else {
                 rule.absent = None;
                 continue;
@@ -397,6 +410,41 @@ mod tests {
             ),
             1
         );
+    }
+
+    #[test]
+    fn restarting_either_bot_requires_two_new_samples_and_rearms_one_invitation() {
+        for id in [1, 2] {
+            let (mut registry, mut assembly) = setup();
+            prepare(&registry, &mut assembly);
+            let start = Instant::now();
+            let invite = Some(GameAction::Invite(2, "P2".into()));
+            let leader = &registry.0[&1].watch;
+            assert_eq!(
+                leader.context_tick(&sample(1, start, Party::Solo), start),
+                invite
+            );
+            leader.finish_context("Нет ответа");
+            let profile = registry.0.remove(&id).unwrap().profile;
+            assembly.tick(&registry, start, |_, _| panic!("Нет второй сессии"));
+            registry.reserve(&profile, Default::default()).unwrap();
+
+            for (ms, count) in [(0, 0), (999, 0), (1000, 1), (2000, 0)] {
+                let at = start + Duration::from_millis(ms);
+                assert_eq!(
+                    tick(&registry, &mut assembly, at, Party::Solo, Party::Solo),
+                    count
+                );
+                if count == 1 {
+                    assert_eq!(
+                        registry.0[&1]
+                            .watch
+                            .context_tick(&sample(1, at, Party::Solo), at),
+                        invite
+                    );
+                }
+            }
+        }
     }
 
     #[test]

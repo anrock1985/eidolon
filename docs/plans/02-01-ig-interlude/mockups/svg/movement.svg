@@ -1,0 +1,30 @@
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" width="276" height="300" viewBox="0 0 276 300" font-family="Segoe UI, Arial, sans-serif" role="group" aria-label="Движение">
+<title>Движение</title>
+<rect x="1" y="1" width="274" height="298" rx="6" fill="#fdfdfd" stroke="#afb9bf"/>
+<text x="31" y="23.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Шаблон следования</text>
+<text x="253" y="25" font-size="20" text-anchor="start" font-weight="400" fill="#233244">›</text>
+<g data-action="item:0" role="button" aria-label="Шаблон следования" tabindex="0"><title>Шаблон следования</title><rect x="5" y="5" width="266" height="29" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="52.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Снять назначение движения</text>
+<g data-action="item:1" role="button" aria-label="Снять назначение движения" tabindex="0"><title>Снять назначение движения</title><rect x="5" y="34" width="266" height="29" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="81.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Совместно</text>
+<g data-action="item:2" role="button" aria-label="Совместно" tabindex="0"><title>Совместно</title><rect x="5" y="63" width="266" height="29" rx="3" fill="transparent" stroke="none"/></g>
+<text x="12" y="111" font-size="14" text-anchor="start" font-weight="400" fill="#233244">✓</text>
+<text x="31" y="110.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">По приоритету добавления</text>
+<g data-action="item:3" role="button" aria-label="По приоритету добавления" tabindex="0"><title>По приоритету добавления</title><rect x="5" y="92" width="266" height="29" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="139.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Ожидать ведущего</text>
+<text x="253" y="141" font-size="20" text-anchor="start" font-weight="400" fill="#233244">›</text>
+<g data-action="item:4" role="button" aria-label="Ожидать ведущего" tabindex="0"><title>Ожидать ведущего</title><rect x="5" y="121" width="266" height="29" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="168.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Возврат к приоритетному</text>
+<text x="253" y="170" font-size="20" text-anchor="start" font-weight="400" fill="#233244">›</text>
+<g data-action="item:5" role="button" aria-label="Возврат к приоритетному" tabindex="0"><title>Возврат к приоритетному</title><rect x="5" y="150" width="266" height="29" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="197.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Радиус</text>
+<text x="253" y="199" font-size="20" text-anchor="start" font-weight="400" fill="#233244">›</text>
+<g data-action="item:6" role="button" aria-label="Радиус" tabindex="0"><title>Радиус</title><rect x="5" y="179" width="266" height="29" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="226.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Aster · 62</text>
+<text x="253" y="228" font-size="20" text-anchor="start" font-weight="400" fill="#233244">›</text>
+<g data-action="item:7" role="button" aria-label="Aster · 62" tabindex="0"><title>Aster · 62</title><rect x="5" y="208" width="266" height="29" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="255.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Следовать · Ken · 34</text>
+<g data-action="item:8" role="button" aria-label="Следовать · Ken · 34" tabindex="0"><title>Следовать · Ken · 34</title><rect x="5" y="237" width="266" height="29" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="284.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Следовать · Orion · 147</text>
+<g data-action="item:9" role="button" aria-label="Следовать · Orion · 147" tabindex="0"><title>Следовать · Orion · 147</title><rect x="5" y="266" width="266" height="29" rx="3" fill="transparent" stroke="none"/></g>
+</svg>

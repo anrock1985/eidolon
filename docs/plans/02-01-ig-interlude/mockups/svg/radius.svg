@@ -1,0 +1,17 @@
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" width="174" height="184" viewBox="0 0 174 184" font-family="Segoe UI, Arial, sans-serif" role="group" aria-label="Радиус">
+<title>Радиус</title>
+<rect x="1" y="1" width="172" height="182" rx="6" fill="#fdfdfd" stroke="#afb9bf"/>
+<text x="31" y="23.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">80</text>
+<g data-action="item:0" role="button" aria-label="80" tabindex="0"><title>80</title><rect x="5" y="5" width="164" height="29" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="52.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">120</text>
+<g data-action="item:1" role="button" aria-label="120" tabindex="0"><title>120</title><rect x="5" y="34" width="164" height="29" rx="3" fill="transparent" stroke="none"/></g>
+<rect x="5" y="63" width="164" height="29" rx="3" fill="#ccebd5" stroke="none"/>
+<text x="31" y="81.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">180</text>
+<g data-action="item:2" role="button" aria-label="180" tabindex="0"><title>180</title><rect x="5" y="63" width="164" height="29" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="110.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">250</text>
+<g data-action="item:3" role="button" aria-label="250" tabindex="0"><title>250</title><rect x="5" y="92" width="164" height="29" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="139.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">400</text>
+<g data-action="item:4" role="button" aria-label="400" tabindex="0"><title>400</title><rect x="5" y="121" width="164" height="29" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="168.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">600</text>
+<g data-action="item:5" role="button" aria-label="600" tabindex="0"><title>600</title><rect x="5" y="150" width="164" height="29" rx="3" fill="transparent" stroke="none"/></g>
+</svg>

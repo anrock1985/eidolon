@@ -1,0 +1,27 @@
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" width="300" height="271" viewBox="0 0 300 271" font-family="Segoe UI, Arial, sans-serif" role="group" aria-label="Группа в движении">
+<title>Группа в движении</title>
+<rect x="1" y="1" width="298" height="269" rx="6" fill="#fdfdfd" stroke="#afb9bf"/>
+<text x="31" y="23.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Собраться у…</text>
+<text x="277" y="25" font-size="20" text-anchor="start" font-weight="400" fill="#233244">›</text>
+<g data-action="item:0" role="button" aria-label="Собраться у…" tabindex="0"><title>Собраться у…</title><rect x="5" y="5" width="290" height="29" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="52.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Следовать группой за…</text>
+<text x="277" y="54" font-size="20" text-anchor="start" font-weight="400" fill="#233244">›</text>
+<g data-action="item:1" role="button" aria-label="Следовать группой за…" tabindex="0"><title>Следовать группой за…</title><rect x="5" y="34" width="290" height="29" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="81.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Кольцо вокруг…</text>
+<text x="277" y="83" font-size="20" text-anchor="start" font-weight="400" fill="#233244">›</text>
+<g data-action="item:2" role="button" aria-label="Кольцо вокруг…" tabindex="0"><title>Кольцо вокруг…</title><rect x="5" y="63" width="290" height="29" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="110.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Линия вдоль оси X у…</text>
+<text x="277" y="112" font-size="20" text-anchor="start" font-weight="400" fill="#233244">›</text>
+<g data-action="item:3" role="button" aria-label="Линия вдоль оси X у…" tabindex="0"><title>Линия вдоль оси X у…</title><rect x="5" y="92" width="290" height="29" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="139.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Готовность участников</text>
+<g data-action="item:4" role="button" aria-label="Готовность участников" tabindex="0"><title>Готовность участников</title><rect x="5" y="121" width="290" height="29" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="168.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Снять назначения движения…</text>
+<g data-action="item:5" role="button" aria-label="Снять назначения движения…" tabindex="0"><title>Снять назначения движения…</title><rect x="5" y="150" width="290" height="29" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="197.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">По ролям · только выбор цели</text>
+<text x="277" y="199" font-size="20" text-anchor="start" font-weight="400" fill="#233244">›</text>
+<g data-action="item:6" role="button" aria-label="По ролям · только выбор цели" tabindex="0"><title>По ролям · только выбор цели</title><rect x="5" y="179" width="290" height="29" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="226.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Пауза всех ботов группы</text>
+<g data-action="item:7" role="button" aria-label="Пауза всех ботов группы" tabindex="0"><title>Пауза всех ботов группы</title><rect x="5" y="208" width="290" height="29" rx="3" fill="transparent" stroke="none"/></g>
+<text x="31" y="255.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Продолжить всех ботов группы</text>
+<g data-action="item:8" role="button" aria-label="Продолжить всех ботов группы" tabindex="0"><title>Продолжить всех ботов группы</title><rect x="5" y="237" width="290" height="29" rx="3" fill="transparent" stroke="none"/></g>
+</svg>

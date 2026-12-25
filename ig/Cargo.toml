@@ -7,12 +7,14 @@ edition = "2021"
 standalone = []
 
 [dependencies]
+eframe = { version = "0.31.1", default-features = false, features = ["accesskit", "default_fonts", "glow", "x11"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "tga"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
 zstd = { version = "0.13", default-features = false }
 crc32fast = "1"
 
 [target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"
 windows-sys = { version = "0.61", features = [
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Controls",

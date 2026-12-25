@@ -4,9 +4,15 @@ use crate::sessions::{Heartbeat, Party, Registry, State, Vitals};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
+#[cfg(any(test, windows))]
 mod artwork;
+mod desktop;
+mod desktop_party;
+mod sandbox;
+pub use sandbox::preview;
 mod following;
 mod party_setup;
+mod people;
 mod profession;
 mod role_launch;
 mod scenarios;

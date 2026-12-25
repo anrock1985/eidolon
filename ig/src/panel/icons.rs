@@ -103,8 +103,8 @@ unsafe fn draw_bars(dc: HDC, rect: &mut RECT, values: [u8; 3]) {
     rect.right = left;
 }
 
-// Полоса из девяти RGBA-значков 16 × 16, подготовленных из markers.svg.
-const MARKERS: &[u8; 9 * 16 * 16 * 4] = include_bytes!("markers.rgba");
+// Полоса из девяти RGBA-значков 16 × 16, подготовленных из assets/markers.svg.
+const MARKERS: &[u8; 9 * 16 * 16 * 4] = include_bytes!("assets/markers.rgba");
 
 #[derive(Clone, Copy)]
 enum Sprite {

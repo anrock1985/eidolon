@@ -1,0 +1,6 @@
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" width="174" height="39" viewBox="0 0 174 39" font-family="Segoe UI, Arial, sans-serif" role="group" aria-label="Шаблон · в строю">
+<title>Шаблон · в строю</title>
+<rect x="1" y="1" width="172" height="37" rx="6" fill="#fdfdfd" stroke="#afb9bf"/>
+<text x="31" y="23.5" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Удалить…</text>
+<g data-action="item:0" role="button" aria-label="Удалить…" tabindex="0"><title>Удалить…</title><rect x="5" y="5" width="164" height="29" rx="3" fill="transparent" stroke="none"/></g>
+</svg>

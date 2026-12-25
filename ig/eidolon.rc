@@ -8,7 +8,6 @@ BEGIN
     POPUP "&Бот"
     BEGIN
         MENUITEM "Создать и войти…", 127
-        MENUITEM "Шаг и цель", 128, GRAYED
         MENUITEM SEPARATOR
         MENUITEM "В&ыход", IDCANCEL
     END
@@ -43,11 +42,12 @@ FONT 9, "Segoe UI"
 BEGIN
     LTEXT "Персонаж", -1, 9, 7, 50, 11
     LTEXT "Роли", -1, 61, 7, 46, 11
-    LTEXT "Собирает", -1, 109, 7, 45, 11
+    LTEXT "Лидер", -1, 109, 7, 45, 11
     LTEXT "Следует за", -1, 156, 7, 54, 11
     LISTBOX 300, 6, 20, 207, 92, LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_TABSTOP
     GROUPBOX "Белый список · имена через запятую", -1, 6, 115, 207, 43
-    EDITTEXT 354, 11, 126, 197, 14, ES_AUTOHSCROLL
+    EDITTEXT 354, 11, 126, 150, 14, ES_AUTOHSCROLL
+    PUSHBUTTON "Имена ▾", 359, 163, 126, 45, 14
     LTEXT "", 355, 12, 143, 196, 12, SS_NOPREFIX
     GROUPBOX "Состав и движение", -1, 6, 160, 207, 84
     EDITTEXT 301, 11, 172, 197, 66, ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL
@@ -66,12 +66,13 @@ BEGIN
     AUTOCHECKBOX "", 320, 416, 43, 70, 13
     AUTOCHECKBOX "", 321, 317, 57, 97, 13
     GROUPBOX "Сбор группы", -1, 226, 77, 264, 43
-    LTEXT "Организатор", -1, 232, 91, 61, 11
-    COMBOBOX 330, 295, 88, 189, 104, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    AUTOCHECKBOX "Приглашать автоматически, в том числе после выхода", 353, 232, 104, 253, 13
+    AUTOCHECKBOX "Пати лидер", 353, 232, 88, 63, 13
+    LTEXT "Приглашать", -1, 296, 90, 55, 11
+    EDITTEXT 330, 351, 87, 87, 14, ES_AUTOHSCROLL | ES_READONLY
+    PUSHBUTTON "Имена ▾", 360, 440, 87, 44, 14
+    LTEXT "", 361, 232, 105, 252, 12, SS_NOPREFIX
     GROUPBOX "Следование", -1, 226, 124, 264, 120
-    COMBOBOX 331, 232, 136, 109, 108, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    PUSHBUTTON "+", 332, 343, 136, 17, 14
+    PUSHBUTTON "Ведущие ▾", 331, 232, 136, 128, 14
     PUSHBUTTON "↑", 333, 362, 136, 17, 14
     PUSHBUTTON "↓", 334, 381, 136, 17, 14
     PUSHBUTTON "×", 335, 400, 136, 17, 14
@@ -87,11 +88,13 @@ BEGIN
     LTEXT "Возврат", -1, 362, 213, 51, 11
     COMBOBOX 342, 416, 210, 68, 88, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     LTEXT "", 343, 232, 229, 252, 11, SS_NOPREFIX
-    LTEXT "", 344, 6, 254, 144, 14, SS_NOPREFIX
-    PUSHBUTTON "Сохранить", 350, 152, 251, 66, 17
-    PUSHBUTTON "Следовать", 351, 226, 251, 72, 17
-    PUSHBUTTON "Снять движение", 352, 301, 251, 91, 17
-    PUSHBUTTON "Закрыть", IDCANCEL, 424, 251, 66, 17
+    PUSHBUTTON "Персонаж ▾", 356, 6, 251, 64, 17
+    PUSHBUTTON "Группа ▾", 357, 73, 251, 57, 17
+    PUSHBUTTON "Вход по роли ▾", 358, 133, 251, 80, 17
+    PUSHBUTTON "Сохранить", 350, 226, 251, 60, 17
+    PUSHBUTTON "Следовать", 351, 289, 251, 58, 17
+    PUSHBUTTON "Снять движение", 352, 350, 251, 81, 17
+    PUSHBUTTON "Закрыть", IDCANCEL, 434, 251, 56, 17
 END
 
 102 DIALOGEX 0, 0, 242, 120

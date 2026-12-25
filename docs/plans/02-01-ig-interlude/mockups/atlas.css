@@ -1,0 +1,231 @@
+* {
+    box-sizing: border-box;
+}
+:root {
+    font:
+        14px -apple-system,
+        BlinkMacSystemFont,
+        "Segoe UI",
+        sans-serif;
+    color: #203746;
+    background: #f7f9fa;
+}
+body {
+    margin: 0;
+    display: grid;
+    grid-template-columns: 252px 1fr;
+    height: 100dvh;
+}
+aside,
+main {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+}
+aside {
+    background: #152c38;
+    color: #ecf6f7;
+    padding: 18px 12px 0;
+}
+header {
+    display: flex;
+    align-items: center;
+    font-size: 21px;
+    letter-spacing: -0.4px;
+    font-weight: 650;
+    gap: 10px;
+    padding: 0 10px 20px;
+}
+.logo {
+    color: #8ce6d0;
+    font-size: 28px;
+}
+small,
+.overline,
+h2 {
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 1.55px;
+    font-weight: 650;
+}
+small {
+    margin-left: auto;
+    color: #93c6c7;
+}
+#search {
+    background: #223d49;
+    color: white;
+    border: 1px solid #385464;
+    border-radius: 7px;
+    padding: 10px 12px;
+    margin: 0 4px 10px;
+    font: inherit;
+    width: calc(100% - 8px);
+}
+#search::placeholder {
+    color: #b0c5d0;
+}
+nav {
+    overflow: auto;
+    scrollbar-width: thin;
+    padding-bottom: 24px;
+}
+h2 {
+    color: #8db7bd;
+    margin: 21px 12px 7px;
+}
+button,
+a {
+    border: 1px solid #d5dfe2;
+    background: white;
+    color: #254251;
+    cursor: pointer;
+    font: inherit;
+    border-radius: 7px;
+    text-decoration: none;
+    padding: 7px 11px;
+}
+nav button {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    width: 100%;
+    text-align: left;
+    background: none;
+    border: 0;
+    color: #e3edf2;
+    padding: 8px 10px;
+    font-size: 13px;
+}
+nav button span {
+    font-variant-numeric: tabular-nums;
+    color: #85a6b0;
+    font-size: 11px;
+}
+nav button:hover {
+    background: #254653;
+}
+nav button[aria-current="true"] {
+    background: #b4eddf;
+    color: #163f40;
+    font-weight: 600;
+}
+nav button[aria-current="true"] span {
+    color: #30625c;
+}
+button:hover,
+a:hover {
+    background: #dfefed;
+}
+.bar,
+footer {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 14px 24px;
+}
+.bar {
+    border-bottom: 1px solid #dce5e9;
+    background: white;
+}
+.space {
+    flex: 1;
+}
+#scale {
+    font-variant-numeric: tabular-nums;
+    min-width: 65px;
+}
+#raw {
+    margin-left: 10px;
+    background: #215b5d;
+    color: white;
+}
+section {
+    padding: 21px 26px 18px;
+}
+.overline {
+    color: #357370;
+}
+h1 {
+    font-size: 24px;
+    letter-spacing: -0.6px;
+    margin: 0.35em 0 0.2em;
+}
+p {
+    margin: 0;
+    color: #5a7281;
+}
+#stage {
+    min-height: 260px;
+    flex: 1;
+    overflow: auto;
+    display: flex;
+    background-color: #eaf0f3;
+    background-image: radial-gradient(#cfdcdf 0.8px, transparent 1px);
+    background-size: 17px 17px;
+    border-block: 1px solid #d6e0e5;
+    padding: 20px;
+    position: relative;
+}
+#canvas {
+    position: relative;
+    flex: none;
+    margin: auto;
+    box-shadow:
+        0 10px 26px #162c3e1a,
+        0 1px 5px #182f3f12;
+    border-radius: 8px;
+}
+#canvas > svg {
+    display: block;
+    width: 100%;
+    height: auto;
+    user-select: none;
+}
+#canvas input {
+    position: absolute;
+    font: 13px Arial;
+    padding: 2px 6px;
+    border: 1px solid #007974;
+    background: white;
+    border-radius: 2px;
+}
+[data-action] {
+    cursor: pointer;
+}
+[data-action]:hover rect,
+[data-action]:focus-visible rect {
+    fill: #389b941a;
+    stroke: #237771;
+}
+[data-action="control:194"] {
+    cursor: col-resize;
+}
+[data-action^="edit:"] {
+    cursor: text;
+}
+[data-action^="bars:"] {
+    cursor: help;
+}
+#note {
+    line-height: 1.5;
+    color: #45616d;
+    font-size: 13px;
+}
+footer {
+    justify-content: space-between;
+}
+@media (max-width: 850px) {
+    body {
+        grid-template-columns: 190px 1fr;
+    }
+    .bar,
+    footer,
+    section {
+        padding: 10px;
+    }
+    .bar {
+        flex-wrap: wrap;
+    }
+}

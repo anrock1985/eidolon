@@ -1,0 +1,139 @@
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" width="660" height="424" viewBox="0 0 660 424" font-family="Segoe UI, Arial, sans-serif" role="group" aria-label="До запуска">
+<title>До запуска</title>
+<rect x="1" y="1" width="658" height="422" rx="8" fill="#faf4ec" stroke="#afb9bf"/>
+<rect x="2" y="2" width="656" height="31" rx="6" fill="#f1f5f8" stroke="none"/>
+<text x="12" y="23" font-size="14" text-anchor="start" font-weight="400" fill="#233244">Eidolon</text>
+<text x="634" y="23" font-size="18" text-anchor="start" font-weight="400" fill="#233244">×</text>
+<g data-action="back" role="button" aria-label="Закрыть" tabindex="0"><title>Закрыть</title><rect x="618" y="2" width="40" height="30" rx="3" fill="transparent" stroke="none"/></g>
+<text x="545" y="22" font-size="14" text-anchor="start" font-weight="400" fill="#233244">—      □</text>
+<rect x="2" y="34" width="656" height="24" rx="0" fill="white" stroke="none"/>
+<text x="11" y="51" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Бот</text>
+<g data-action="bot" role="button" aria-label="Бот" tabindex="0"><title>Бот</title><rect x="2" y="34" width="48" height="24" rx="3" fill="transparent" stroke="none"/></g>
+<path transform="translate(14 71)" d="M4 12H20M12 4V20" stroke="#233244" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<g data-action="control:120" role="button" aria-label="Добавить персонажа" tabindex="0"><title>Добавить персонажа</title><rect x="8" y="66" width="36" height="34" rx="3" fill="transparent" stroke="none"/></g>
+<rect x="50" y="68" width="158" height="28" rx="2" fill="white" stroke="#afb9bf"/>
+<text x="56" y="86" font-size="13" text-anchor="start" font-weight="400" fill="#233244">По имени</text>
+<text x="190" y="86" font-size="13" text-anchor="start" font-weight="400" fill="#233244">▾</text>
+<g data-action="control:111" role="button" aria-label="По имени" tabindex="0"><title>По имени</title><rect x="50" y="68" width="158" height="28" rx="3" fill="transparent" stroke="none"/></g>
+<rect x="8" y="106" width="200" height="310" rx="0" fill="white" stroke="#afb9bf"/>
+<defs><g id="markers">
+  <title>Индикаторы сессии, игрок, смерть, разрыв связи и лидер</title>
+  <defs>
+    <radialGradient id="online" cx=".34" cy=".23" r=".8">
+      <stop stop-color="#a5ffad"/><stop offset=".52" stop-color="#16dc64"/><stop offset="1" stop-color="#008336"/>
+    </radialGradient>
+    <radialGradient id="pause" cx=".34" cy=".23" r=".8">
+      <stop stop-color="#c5f6ff"/><stop offset=".52" stop-color="#39baff"/><stop offset="1" stop-color="#0061cf"/>
+    </radialGradient>
+    <radialGradient id="error" cx=".34" cy=".23" r=".8">
+      <stop stop-color="#ffb4a1"/><stop offset=".52" stop-color="#ff453f"/><stop offset="1" stop-color="#b70d29"/>
+    </radialGradient>
+    <radialGradient id="idle" cx=".34" cy=".23" r=".8">
+      <stop stop-color="#e8eff5"/><stop offset=".52" stop-color="#a7b3bd"/><stop offset="1" stop-color="#647481"/>
+    </radialGradient>
+    <radialGradient id="pending" cx=".34" cy=".23" r=".8">
+      <stop stop-color="#fff8ae"/><stop offset=".52" stop-color="#ffc231"/><stop offset="1" stop-color="#d05b00"/>
+    </radialGradient>
+    <linearGradient id="silver" x2=".28" y2="1">
+      <stop stop-color="#fbfdff"/><stop offset=".48" stop-color="#c1cad4"/><stop offset="1" stop-color="#798595"/>
+    </linearGradient>
+    <linearGradient id="jacket" x2=".22" y2="1">
+      <stop stop-color="#99c6eb"/><stop offset="1" stop-color="#355889"/>
+    </linearGradient>
+    <linearGradient id="gold" x2=".15" y2="1">
+      <stop stop-color="#fff5a2"/><stop offset=".55" stop-color="#ffc62b"/><stop offset="1" stop-color="#ca6600"/>
+    </linearGradient>
+    <path id="chain" d="M11 14l-6 6a5 5 0 0 0 7 7l6-6M14 11l6-6a5 5 0 0 1 7 7l-6 6"/>
+  </defs>
+  <g transform="translate(0 0)">
+    <ellipse cx="16" cy="24" rx="11" ry="5" fill="#17283c" opacity=".23"/>
+    <circle cx="16" cy="15" r="11.5" stroke="#005329" stroke-width="2" fill="url(#online)"/>
+    <path d="M9 13Q13 5 20 9" stroke="#fff" stroke-opacity=".73" stroke-width="2.4" stroke-linecap="round" fill="none"/>
+  </g>
+  <g transform="translate(32 0)">
+    <ellipse cx="16" cy="24" rx="11" ry="5" fill="#17283c" opacity=".23"/>
+    <circle cx="16" cy="15" r="11.5" stroke="#003976" stroke-width="2" fill="url(#pause)"/>
+    <path d="M9 13Q13 5 20 9" stroke="#fff" stroke-opacity=".73" stroke-width="2.4" stroke-linecap="round" fill="none"/>
+  </g>
+  <g transform="translate(64 0)">
+    <ellipse cx="16" cy="24" rx="11" ry="5" fill="#17283c" opacity=".23"/>
+    <circle cx="16" cy="15" r="11.5" stroke="#861021" stroke-width="2" fill="url(#error)"/>
+    <path d="M9 13Q13 5 20 9" stroke="#fff" stroke-opacity=".73" stroke-width="2.4" stroke-linecap="round" fill="none"/>
+  </g>
+  <g transform="translate(96 0)">
+    <ellipse cx="16" cy="24" rx="11" ry="5" fill="#17283c" opacity=".23"/>
+    <circle cx="16" cy="15" r="11.5" stroke="#425460" stroke-width="2" fill="url(#idle)"/>
+    <path d="M9 13Q13 5 20 9" stroke="#fff" stroke-opacity=".73" stroke-width="2.4" stroke-linecap="round" fill="none"/>
+  </g>
+  <g transform="translate(128 0)">
+    <ellipse cx="16" cy="24" rx="11" ry="5" fill="#17283c" opacity=".23"/>
+    <circle cx="16" cy="15" r="11.5" stroke="#873c04" stroke-width="2" fill="url(#pending)"/>
+    <path d="M9 13Q13 5 20 9" stroke="#fff" stroke-opacity=".73" stroke-width="2.4" stroke-linecap="round" fill="none"/>
+  </g>
+  <g transform="translate(160 0)" stroke="#364963" stroke-width="2">
+    <path d="M3 27q1-11 13-11t13 11q-13 5-26 0Z" fill="url(#jacket)"/>
+    <circle cx="16" cy="10" r="7.5" fill="url(#silver)"/>
+    <path d="M11 19l5 6 5-6" fill="#f3f8ff" stroke-width="1.5"/>
+  </g>
+  <g transform="translate(192 0)">
+    <path d="M9 23Q3 22 3 14C3-2 29-2 29 14Q29 22 23 23L22 29H10Z" fill="url(#silver)" stroke="#4e5969" stroke-width="2"/>
+    <path d="M7 11Q10 4 19 6" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"/>
+    <g fill="#45505f">
+      <ellipse cx="10.5" cy="15" rx="4" ry="3.8"/><ellipse cx="21.5" cy="15" rx="4" ry="3.8"/>
+      <path d="M16 17l-2.5 5h5ZM12.5 24h2v5h-2ZM17.5 24h2v5h-2Z"/>
+    </g>
+  </g>
+  <g transform="translate(224 0)" fill="none" stroke-linecap="round">
+    <use xlink:href="#chain" stroke="#85152a" stroke-width="6"/>
+    <use xlink:href="#chain" stroke="#ff453c" stroke-width="3.5"/>
+    <use xlink:href="#chain" transform="translate(-.6 -.8)" stroke="#ffb5a2" stroke-width="1.2"/>
+    <path d="M4 4l4 4m16 16 4 4M3 11h2m22 10h2M11 3v2m10 22v2" stroke="#dc1725" stroke-width="2.6"/>
+  </g>
+  <g transform="translate(256 0)" stroke="#874900" stroke-width="2" stroke-linejoin="round">
+    <path d="M3 9l7 6 6-11 6 11 7-6-4 17H7Z" fill="url(#gold)"/>
+    <rect x="6" y="23" width="20" height="5" rx="1.5" fill="url(#gold)"/>
+    <g fill="#ffe677" stroke-width="1.5"><circle cx="3" cy="9" r="2"/><circle cx="29" cy="9" r="2"/><circle cx="16" cy="4" r="2"/></g>
+    <path d="M16 12l3 5-3 4-3-4Z" fill="#c62632" stroke-width="1"/>
+    <path d="M8 24h16" stroke="#fff6ae" stroke-width="1.4"/>
+  </g>
+</g></defs>
+<defs>
+<g id="class-Aster">
+    <title>Silver Ranger</title>
+    <rect width="16" height="16" fill="#141820"/><rect x="1" y="1" width="14" height="14" fill="#242c3a"/>
+    <path d="M11 3h1v1h-1ZM12 3h1v1h-1ZM13 3h1v1h-1ZM10 4h1v1h-1ZM11 4h1v1h-1ZM12 4h1v1h-1ZM13 4h1v1h-1ZM11 5h1v1h-1ZM12 5h1v1h-1ZM13 5h1v1h-1ZM12 6h1v1h-1ZM13 6h1v1h-1ZM12 7h1v1h-1ZM13 7h1v1h-1ZM13 8h1v1h-1ZM5 9h1v1h-1ZM13 9h1v1h-1ZM4 10h1v1h-1ZM12 10h1v1h-1ZM13 10h1v1h-1ZM3 11h1v1h-1ZM12 11h1v1h-1ZM13 11h1v1h-1ZM2 12h1v1h-1ZM3 12h1v1h-1ZM10 12h1v1h-1ZM11 12h1v1h-1ZM2 13h1v1h-1ZM3 13h1v1h-1ZM4 13h1v1h-1ZM5 13h1v1h-1ZM6 13h1v1h-1ZM7 13h1v1h-1ZM8 13h1v1h-1ZM9 13h1v1h-1Z" fill="#71adff"/>
+    <path d="M6 2h1v1h-1ZM7 2h1v1h-1ZM11 2h1v1h-1ZM12 2h1v1h-1ZM13 2h1v1h-1ZM8 3h1v1h-1ZM9 3h1v1h-1ZM10 3h1v1h-1ZM9 5h1v1h-1ZM8 6h1v1h-1ZM10 6h1v1h-1ZM7 7h1v1h-1ZM6 8h1v1h-1Z" fill="#fff9e0"/>
+  </g>
+<g id="class-Ken">
+    <title>Paladin</title>
+    <rect width="16" height="16" fill="#141820"/><rect x="1" y="1" width="14" height="14" fill="#242c3a"/>
+    <path d="M7 3h1v1h-1ZM8 3h1v1h-1ZM5 4h1v1h-1ZM6 4h1v1h-1ZM7 4h1v1h-1ZM8 4h1v1h-1ZM9 4h1v1h-1ZM10 4h1v1h-1ZM3 5h1v1h-1ZM4 5h1v1h-1ZM8 5h1v1h-1ZM12 5h1v1h-1ZM3 6h1v1h-1ZM4 6h1v1h-1ZM8 6h1v1h-1ZM12 6h1v1h-1ZM3 7h1v1h-1ZM4 7h1v1h-1ZM8 7h1v1h-1ZM12 7h1v1h-1ZM3 8h1v1h-1ZM4 8h1v1h-1ZM8 8h1v1h-1ZM12 8h1v1h-1ZM4 9h1v1h-1ZM5 9h1v1h-1ZM8 9h1v1h-1ZM11 9h1v1h-1ZM4 10h1v1h-1ZM5 10h1v1h-1ZM8 10h1v1h-1ZM11 10h1v1h-1ZM5 11h1v1h-1ZM6 11h1v1h-1ZM8 11h1v1h-1ZM10 11h1v1h-1ZM6 12h1v1h-1ZM7 12h1v1h-1ZM8 12h1v1h-1ZM9 12h1v1h-1ZM7 13h1v1h-1ZM8 13h1v1h-1Z" fill="#ffca55"/>
+    <path d="M7 2h1v1h-1ZM8 2h1v1h-1ZM5 3h1v1h-1ZM6 3h1v1h-1ZM9 3h1v1h-1ZM10 3h1v1h-1ZM3 4h1v1h-1ZM4 4h1v1h-1ZM11 4h1v1h-1ZM12 4h1v1h-1Z" fill="#fff9e0"/>
+  </g>
+<g id="class-Vega">
+    <title>Bishop</title>
+    <rect width="16" height="16" fill="#141820"/><rect x="1" y="1" width="14" height="14" fill="#242c3a"/>
+    <path d="M7 4h1v1h-1ZM8 4h1v1h-1ZM7 5h1v1h-1ZM8 5h1v1h-1ZM7 6h1v1h-1ZM8 6h1v1h-1ZM3 7h1v1h-1ZM4 7h1v1h-1ZM5 7h1v1h-1ZM6 7h1v1h-1ZM7 7h1v1h-1ZM8 7h1v1h-1ZM9 7h1v1h-1ZM10 7h1v1h-1ZM11 7h1v1h-1ZM12 7h1v1h-1ZM3 8h1v1h-1ZM4 8h1v1h-1ZM5 8h1v1h-1ZM6 8h1v1h-1ZM7 8h1v1h-1ZM8 8h1v1h-1ZM9 8h1v1h-1ZM10 8h1v1h-1ZM11 8h1v1h-1ZM12 8h1v1h-1ZM7 9h1v1h-1ZM8 9h1v1h-1ZM7 10h1v1h-1ZM8 10h1v1h-1ZM7 11h1v1h-1ZM8 11h1v1h-1ZM7 12h1v1h-1ZM8 12h1v1h-1Z" fill="#ffca55"/>
+    <path d="M7 3h1v1h-1ZM8 3h1v1h-1ZM3 6h1v1h-1ZM4 6h1v1h-1ZM5 6h1v1h-1ZM6 6h1v1h-1ZM9 6h1v1h-1ZM10 6h1v1h-1ZM11 6h1v1h-1ZM12 6h1v1h-1Z" fill="#fff9e0"/>
+  </g>
+</defs><text x="14" y="123" font-size="13" text-anchor="start" font-weight="600" fill="#233244">−  Не запущены</text><g data-action="fold:Не запущены" role="button" aria-label="Не запущены" tabindex="0"><title>Не запущены</title><rect x="8" y="106" width="200" height="23" rx="3" fill="transparent" stroke="none"/></g><rect x="9" y="129" width="198" height="23" rx="0" fill="white" stroke="none"/><svg x="11" y="133" width="16" height="16" viewBox="96 0 32 32" opacity="0.5" overflow="hidden"><use xlink:href="#markers"/></svg><svg x="30" y="133" width="16" height="16" viewBox="224 0 32 32" opacity="0.5" overflow="hidden"><use xlink:href="#markers"/></svg><text x="72" y="146" font-size="13" text-anchor="start" font-weight="400" fill="#b3b8bd">Aster</text><g data-action="person:Aster" role="button" aria-label="Aster" tabindex="0"><title>Aster</title><rect x="8" y="129" width="200" height="23" rx="3" fill="transparent" stroke="none"/></g><rect x="9" y="152" width="198" height="23" rx="0" fill="white" stroke="none"/><svg x="11" y="156" width="16" height="16" viewBox="96 0 32 32" opacity="0.5" overflow="hidden"><use xlink:href="#markers"/></svg><svg x="30" y="156" width="16" height="16" viewBox="224 0 32 32" opacity="0.5" overflow="hidden"><use xlink:href="#markers"/></svg><text x="72" y="169" font-size="13" text-anchor="start" font-weight="400" fill="#b3b8bd">Vega</text><g data-action="person:Vega" role="button" aria-label="Vega" tabindex="0"><title>Vega</title><rect x="8" y="152" width="200" height="23" rx="3" fill="transparent" stroke="none"/></g><rect x="9" y="175" width="198" height="23" rx="0" fill="white" stroke="none"/><svg x="11" y="179" width="16" height="16" viewBox="96 0 32 32" opacity="0.5" overflow="hidden"><use xlink:href="#markers"/></svg><svg x="30" y="179" width="16" height="16" viewBox="224 0 32 32" opacity="0.5" overflow="hidden"><use xlink:href="#markers"/></svg><text x="72" y="192" font-size="13" text-anchor="start" font-weight="400" fill="#b3b8bd">Orion</text><g data-action="person:Orion" role="button" aria-label="Orion" tabindex="0"><title>Orion</title><rect x="8" y="175" width="200" height="23" rx="3" fill="transparent" stroke="none"/></g><rect x="9" y="198" width="198" height="23" rx="0" fill="#ccebd5" stroke="none"/><svg x="11" y="202" width="16" height="16" viewBox="96 0 32 32" opacity="0.5" overflow="hidden"><use xlink:href="#markers"/></svg><svg x="30" y="202" width="16" height="16" viewBox="224 0 32 32" opacity="0.5" overflow="hidden"><use xlink:href="#markers"/></svg><text x="72" y="215" font-size="13" text-anchor="start" font-weight="400" fill="#b3b8bd">Mira</text><g data-action="person:Mira" role="button" aria-label="Mira" tabindex="0"><title>Mira</title><rect x="8" y="198" width="200" height="23" rx="3" fill="transparent" stroke="none"/></g>
+<rect x="210" y="66" width="1" height="350" rx="0" fill="#afb9bf" stroke="none"/>
+<g data-action="control:194" role="button" aria-label="Ширина списка персонажей" tabindex="0"><title>Ширина списка персонажей</title><rect x="208" y="66" width="6" height="350" rx="3" fill="transparent" stroke="none"/></g>
+<path transform="translate(220 71)" d="M6 4L19 12 6 20Z" stroke="#233244" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<g data-action="control:123" role="button" aria-label="Войти в мир" tabindex="0"><title>Войти в мир</title><rect x="214" y="66" width="36" height="34" rx="3" fill="transparent" stroke="none"/></g>
+<path transform="translate(260 71)" d="M8 5V19M16 5V19" stroke="#7c8792" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+
+<path transform="translate(300 71)" d="M5 5H19V19H5Z" stroke="#7c8792" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+
+<path transform="translate(578 71)" d="M3 5H5M9 5H21M3 12H5M9 12H21M3 19H5M9 19H21" stroke="#233244" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<g data-action="control:126" role="button" aria-label="Сценарии" tabindex="0"><title>Сценарии</title><rect x="572" y="66" width="36" height="34" rx="3" fill="transparent" stroke="none"/></g>
+<path transform="translate(620 71)" d="M12 2V5M12 19V22M2 12H5M19 12H22M5 5L7 7M17 17L19 19M5 19L7 17M17 7L19 5M5 12A7 7 0 1 1 19 12A7 7 0 1 1 5 12M9 12A3 3 0 1 0 15 12A3 3 0 1 0 9 12" stroke="#233244" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<g data-action="control:170" role="button" aria-label="Настройки" tabindex="0"><title>Настройки</title><rect x="614" y="66" width="36" height="34" rx="3" fill="transparent" stroke="none"/></g>
+<rect x="214" y="106" width="90" height="28" rx="3" fill="#ccebd5" stroke="#528371"/><text x="259" y="124" font-size="13" text-anchor="middle" font-weight="400" fill="#233244">Сводка</text><g data-action="control:190" role="button" aria-label="Сводка" tabindex="0"><title>Сводка</title><rect x="214" y="106" width="90" height="28" rx="3" fill="transparent" stroke="none"/></g>
+<rect x="304" y="106" width="130" height="28" rx="3" fill="#fdfdfd" stroke="#afb9bf"/><text x="369" y="124" font-size="13" text-anchor="middle" font-weight="400" fill="#233244">Диагностика</text><g data-action="control:192" role="button" aria-label="Диагностика" tabindex="0"><title>Диагностика</title><rect x="304" y="106" width="130" height="28" rx="3" fill="transparent" stroke="none"/></g>
+<rect x="440" y="106" width="106" height="28" rx="3" fill="#fdfdfd" stroke="#afb9bf"/><text x="493" y="124" font-size="13" text-anchor="middle" font-weight="400" fill="#233244">Группа…</text><g data-action="control:191" role="button" aria-label="Группа…" tabindex="0"><title>Группа…</title><rect x="440" y="106" width="106" height="28" rx="3" fill="transparent" stroke="none"/></g>
+<path transform="translate(620 107)" d="M2 5H9L12 8H22V19H2ZM3 10H21" stroke="#233244" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<g data-action="control:125" role="button" aria-label="Открыть папку журналов" tabindex="0"><title>Открыть папку журналов</title><rect x="614" y="102" width="36" height="34" rx="3" fill="transparent" stroke="none"/></g>
+<rect x="214" y="140" width="436" height="276" rx="2" fill="#fffdf9" stroke="#afb9bf"/>
+<svg x="214" y="140" width="436" height="276" viewBox="214 140 436 276" overflow="hidden"><text x="220" y="158" font-size="13" text-anchor="start" font-weight="400" fill="#233244">Mira · Остановлен · Отключён</text></svg>
+</svg>

@@ -131,6 +131,7 @@ impl Watch {
         *self.phase.lock().unwrap() = Some((Instant::now(), state));
     }
 
+    #[cfg(test)]
     pub fn request_step(&self) -> bool {
         let context = self.context.lock().unwrap();
         if context.is_some()

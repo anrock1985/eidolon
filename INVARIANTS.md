@@ -16,10 +16,10 @@
 |---|---|
 | Схемы приложения | [`docs/architecture/diagrams`](docs/architecture/diagrams/INVARIANTS.md) |
 | Синхронизация справочника | [`docs/protocol`](docs/protocol/INVARIANTS.md) |
-| Схемы интерфейсов | [`docs/protocol/client-reference`](docs/protocol/client-reference/INVARIANTS.md) |
-| Публичный интерфейс IG | [`docs/protocol/ig-api`](docs/protocol/ig-api/INVARIANTS.md) |
+| Схемы интерфейсов | [`docs/protocol/client-reference/diagrams`](docs/protocol/client-reference/diagrams/INVARIANTS.md) |
+| Публичный интерфейс IG | [`docs/protocol/ig-api/diagrams`](docs/protocol/ig-api/diagrams/INVARIANTS.md) |
 | Требования и обмен | [`docs/requirements`](docs/requirements/INVARIANTS.md) |
-| Схемы исследований Eidolon | [`docs/research`](docs/research/INVARIANTS.md) |
+| Схемы исследований Eidolon | [`docs/research/diagrams`](docs/research/diagrams/INVARIANTS.md) |
 | Источники | [`docs/sources`](docs/sources/INVARIANTS.md) |
 | Сценарии OOG | [`oog`](oog/INVARIANTS.md) |
 | Проверки профиля Interlude | [`oog/fixtures`](oog/fixtures/INVARIANTS.md) |
@@ -39,6 +39,7 @@
 | Обход города | [`ig/src/ig_api/live_actions/city`](ig/src/ig_api/live_actions/city/INVARIANTS.md) |
 | Генерация и хранение геодаты | [`ig/src/geodata`](ig/src/geodata/INVARIANTS.md) |
 | Потребитель агента | [`ig/src/ig_api`](ig/src/ig_api/INVARIANTS.md) |
-| Схемы компонентов | [`docs/plans/component-interaction`](docs/plans/01-03-component-interaction/INVARIANTS.md) |
-| Схемы пакетного IG | [`docs/plans/ig-interlude`](docs/plans/02-01-ig-interlude/INVARIANTS.md) |
-| Схемы приёмки | [`docs/plans/done/01-01-ig-packet-interface`](docs/plans/done/01-01-ig-packet-interface/INVARIANTS.md) |
+| Схемы компонентов | [`docs/plans/01-03-component-interaction/diagrams`](docs/plans/01-03-component-interaction/diagrams/INVARIANTS.md) |
+| Схемы пакетного IG | [`docs/plans/02-01-ig-interlude/diagrams`](docs/plans/02-01-ig-interlude/diagrams/INVARIANTS.md) |
+| Макеты GUI и локальный просмотр | [`docs/plans/02-01-ig-interlude/mockups`](docs/plans/02-01-ig-interlude/mockups/INVARIANTS.md) |
+| Схемы приёмки | [`docs/plans/done/01-01-ig-packet-interface/diagrams`](docs/plans/done/01-01-ig-packet-interface/diagrams/INVARIANTS.md) |

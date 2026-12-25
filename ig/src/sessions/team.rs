@@ -133,11 +133,20 @@ pub fn same_roster(before: &Heartbeat, current: &Heartbeat) -> bool {
     }
 }
 
+/// Имя для выбора в интерфейсе. Одна дистанция относится только к текущему снимку.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Nearby {
+    pub id: u32,
+    pub name: String,
+    pub distance: u64,
+}
+
 #[derive(Default)]
 pub struct Team {
     pub position: Option<Position>,
     pub roles: BTreeSet<&'static str>,
     pub formation: Formation,
+    pub nearby: std::sync::Arc<Vec<Nearby>>,
     pub visible: BTreeMap<u32, Actor>,
     pub target: u32,
     pub pending: Option<Selection>,
