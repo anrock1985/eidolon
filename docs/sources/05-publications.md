@@ -1,8 +1,8 @@
 # 05. Статьи, справочники и инструменты
 
-<!-- sources: 0cc461aa9d05317f074dc101323cd9da6a450c2441f85450fd4441642a051301 -->
+<!-- sources: 5e7b1cb22d7d384d35869014612c8bf49f85ec6878cfb5d34e757c03275a487b -->
 
-[Каталог источников](README.md) · Уникальных адресов — 195.
+[Каталог источников](README.md) · Уникальных адресов — 230.
 
 Указатель создаёт `sync.py`. Исправляйте ссылки в указанных материалах. Префикс `Каталог/` обозначает этот раздел, `Протокол/` — [справочник](../protocol/README.md). Остальные пути начинаются с названия проекта.
 
@@ -20,17 +20,29 @@
 | [hunter-setup-instructions](https://adrenalinebot.com/en/pages/manuals/hunter-setup-instructions/) | `Eidolon/docs/research/02-adrenaline-features.md` |
 | [настройка зон](https://adrenalinebot.com/en/pages/manuals/setting-up-the-combat-zone-in-adrenaline-bot/) | `Eidolon/docs/requirements/project/README.md`, `Каталог/02-resources.md` |
 | [официальной странице готовых сценариев](https://adrenalinebot.com/en/ready-scripts/) | `Eidolon/docs/research/02-adrenaline-features.md` |
-| [Панель Adrenaline](https://adrenalinebot.com/pages/manuals/adrenaline-bot-interface-overview/) | `Eidolon/docs/plans/02-01-ig-interlude/design.md`, `Eidolon/docs/requirements/project/README.md`, `Eidolon/docs/research/02-adrenaline-features.md`, `Eidolon/docs/research/adrenaline-gui/01-workspace.md`, `Каталог/02-resources.md` |
-| [Настройки группы Adrenaline](https://adrenalinebot.com/pages/manuals/party-settings-in-adrenaline-bot/) | `Eidolon/docs/research/02-adrenaline-features.md`, `Eidolon/docs/research/adrenaline-gui/04-party.md`, `Каталог/02-resources.md` |
-| [Руководство по событиям](https://adrenalinebot.com/pages/manuals/setting-reaction-events-adrenaline-bot/) | `Eidolon/docs/research/adrenaline-gui/05-events.md` |
-| [Руководство по атаке](https://adrenalinebot.com/pages/manuals/setting-up-attack-in-adrenaline-bot/) | `Eidolon/docs/research/adrenaline-gui/03-actions.md` |
-| [Руководство по базе данных](https://adrenalinebot.com/pages/manuals/setting-up-database-of-adrenaline-bot/) | `Eidolon/docs/research/adrenaline-gui/01-workspace.md` |
-| [Статья о подборе](https://adrenalinebot.com/pages/manuals/setting-up-drops-pick-up-in-adrenaline-bot/) | `Eidolon/docs/research/adrenaline-gui/02-selection.md` |
-| [Руководство по поддержке группы](https://adrenalinebot.com/pages/manuals/setting-up-party-buff-and-heal-in-adrenaline-bot/) | `Eidolon/docs/research/adrenaline-gui/04-party.md` |
-| [Руководство по бафам](https://adrenalinebot.com/pages/manuals/setting-up-self-buff-in-adrenaline-bot/) | `Eidolon/docs/research/adrenaline-gui/03-actions.md` |
-| [Руководство по восстановлению](https://adrenalinebot.com/pages/manuals/setting-up-self-heal-in-adrenaline-bot/) | `Eidolon/docs/research/adrenaline-gui/03-actions.md` |
-| [Статья о поиске](https://adrenalinebot.com/pages/manuals/setting-up-target-search-in-adrenaline-bot/) | `Eidolon/docs/research/adrenaline-gui/02-selection.md` |
-| [Статья о зоне](https://adrenalinebot.com/pages/manuals/setting-up-the-combat-zone-in-adrenaline-bot/) | `Eidolon/docs/research/adrenaline-gui/02-selection.md` |
+| [Adrenaline Bot](https://adrenalinebot.com/pages/manuals/) | `Eidolon/docs/research/adrenaline-gui/screenshots/README.md` |
+| [Панель Adrenaline](https://adrenalinebot.com/pages/manuals/adrenaline-bot-interface-overview/) | `Eidolon/docs/plans/02-01-ig-interlude/design.md`, `Eidolon/docs/requirements/project/README.md`, `Eidolon/docs/research/02-adrenaline-features.md`, `Eidolon/docs/research/adrenaline-gui/01-workspace.md`, `Eidolon/docs/research/adrenaline-gui/screenshots/README.md`, `Каталог/02-resources.md` |
+| [Руководство](https://adrenalinebot.com/pages/manuals/adrenaline-bot-interface-overview/)*) | `Eidolon/docs/research/adrenaline-gui/01-workspace.md` |
+| [Настройки группы Adrenaline](https://adrenalinebot.com/pages/manuals/party-settings-in-adrenaline-bot/) | `Eidolon/docs/research/02-adrenaline-features.md`, `Eidolon/docs/research/adrenaline-gui/04-party.md`, `Eidolon/docs/research/adrenaline-gui/screenshots/README.md`, `Каталог/02-resources.md` |
+| [Руководство](https://adrenalinebot.com/pages/manuals/party-settings-in-adrenaline-bot/)*) | `Eidolon/docs/research/adrenaline-gui/04-party.md` |
+| [Руководство по событиям](https://adrenalinebot.com/pages/manuals/setting-reaction-events-adrenaline-bot/) | `Eidolon/docs/research/adrenaline-gui/05-events.md`, `Eidolon/docs/research/adrenaline-gui/screenshots/README.md` |
+| [Руководство](https://adrenalinebot.com/pages/manuals/setting-reaction-events-adrenaline-bot/)*) | `Eidolon/docs/research/adrenaline-gui/05-events.md` |
+| [Руководство по атаке](https://adrenalinebot.com/pages/manuals/setting-up-attack-in-adrenaline-bot/) | `Eidolon/docs/research/adrenaline-gui/03-actions.md`, `Eidolon/docs/research/adrenaline-gui/screenshots/README.md` |
+| [Руководство](https://adrenalinebot.com/pages/manuals/setting-up-attack-in-adrenaline-bot/)*) | `Eidolon/docs/research/adrenaline-gui/03-actions.md` |
+| [Руководство по базе данных](https://adrenalinebot.com/pages/manuals/setting-up-database-of-adrenaline-bot/) | `Eidolon/docs/research/adrenaline-gui/01-workspace.md`, `Eidolon/docs/research/adrenaline-gui/screenshots/README.md` |
+| [Руководство](https://adrenalinebot.com/pages/manuals/setting-up-database-of-adrenaline-bot/)*) | `Eidolon/docs/research/adrenaline-gui/01-workspace.md` |
+| [Статья о подборе](https://adrenalinebot.com/pages/manuals/setting-up-drops-pick-up-in-adrenaline-bot/) | `Eidolon/docs/research/adrenaline-gui/02-selection.md`, `Eidolon/docs/research/adrenaline-gui/screenshots/README.md` |
+| [Руководство](https://adrenalinebot.com/pages/manuals/setting-up-drops-pick-up-in-adrenaline-bot/)*) | `Eidolon/docs/research/adrenaline-gui/02-selection.md` |
+| [Руководство по поддержке группы](https://adrenalinebot.com/pages/manuals/setting-up-party-buff-and-heal-in-adrenaline-bot/) | `Eidolon/docs/research/adrenaline-gui/04-party.md`, `Eidolon/docs/research/adrenaline-gui/screenshots/README.md` |
+| [Руководство](https://adrenalinebot.com/pages/manuals/setting-up-party-buff-and-heal-in-adrenaline-bot/)*) | `Eidolon/docs/research/adrenaline-gui/04-party.md` |
+| [Руководство по бафам](https://adrenalinebot.com/pages/manuals/setting-up-self-buff-in-adrenaline-bot/) | `Eidolon/docs/research/adrenaline-gui/03-actions.md`, `Eidolon/docs/research/adrenaline-gui/screenshots/README.md` |
+| [Руководство](https://adrenalinebot.com/pages/manuals/setting-up-self-buff-in-adrenaline-bot/)*) | `Eidolon/docs/research/adrenaline-gui/03-actions.md` |
+| [Руководство по восстановлению](https://adrenalinebot.com/pages/manuals/setting-up-self-heal-in-adrenaline-bot/) | `Eidolon/docs/research/adrenaline-gui/03-actions.md`, `Eidolon/docs/research/adrenaline-gui/screenshots/README.md` |
+| [Руководство](https://adrenalinebot.com/pages/manuals/setting-up-self-heal-in-adrenaline-bot/)*) | `Eidolon/docs/research/adrenaline-gui/03-actions.md` |
+| [Статья о поиске](https://adrenalinebot.com/pages/manuals/setting-up-target-search-in-adrenaline-bot/) | `Eidolon/docs/research/adrenaline-gui/02-selection.md`, `Eidolon/docs/research/adrenaline-gui/screenshots/README.md` |
+| [Руководство](https://adrenalinebot.com/pages/manuals/setting-up-target-search-in-adrenaline-bot/)*) | `Eidolon/docs/research/adrenaline-gui/02-selection.md` |
+| [Статья о зоне](https://adrenalinebot.com/pages/manuals/setting-up-the-combat-zone-in-adrenaline-bot/) | `Eidolon/docs/research/adrenaline-gui/02-selection.md`, `Eidolon/docs/research/adrenaline-gui/screenshots/README.md` |
+| [Руководство](https://adrenalinebot.com/pages/manuals/setting-up-the-combat-zone-in-adrenaline-bot/)*) | `Eidolon/docs/research/adrenaline-gui/02-selection.md` |
 | [снимок карты с метками и границами зон](https://adrenalinebot.com/static/landing_new/images/general/sliders/about_bot/slide_1_580_ru.jpg) | `Eidolon/docs/requirements/project/README.md`, `Каталог/02-resources.md` |
 
 ## ai.stanford.edu
@@ -154,9 +166,29 @@
 
 | Источник | Где упоминается |
 |---|---|
-| [пакет данных](https://i.imgur.com/XCTVEbI.png) | `Eidolon/docs/research/adrenaline-gui/01-workspace.md` |
-| [редактор записей](https://i.imgur.com/i5QLDaW.png) | `Eidolon/docs/research/adrenaline-gui/01-workspace.md` |
-| [параметры получения названий](https://i.imgur.com/pafbZ38.png) | `Eidolon/docs/research/adrenaline-gui/01-workspace.md` |
+| [PNG](https://i.imgur.com/4EJls3n.png) | `Eidolon/docs/research/adrenaline-gui/screenshots/README.md` |
+| [PNG](https://i.imgur.com/7wvjfJX.png) | `Eidolon/docs/research/adrenaline-gui/screenshots/README.md` |
+| [PNG](https://i.imgur.com/8oMQfpK.png) | `Eidolon/docs/research/adrenaline-gui/screenshots/README.md` |
+| [PNG](https://i.imgur.com/9081b21.png) | `Eidolon/docs/research/adrenaline-gui/screenshots/README.md` |
+| [PNG](https://i.imgur.com/9H4dv1e.png) | `Eidolon/docs/research/adrenaline-gui/screenshots/README.md` |
+| [PNG](https://i.imgur.com/B02RVWM.png) | `Eidolon/docs/research/adrenaline-gui/screenshots/README.md` |
+| [PNG](https://i.imgur.com/HL1I32f.png) | `Eidolon/docs/research/adrenaline-gui/screenshots/README.md` |
+| [PNG](https://i.imgur.com/KOlSNtq.png) | `Eidolon/docs/research/adrenaline-gui/screenshots/README.md` |
+| [PNG](https://i.imgur.com/PVlLOAj.png) | `Eidolon/docs/research/adrenaline-gui/screenshots/README.md` |
+| [PNG](https://i.imgur.com/T3ybaLt.png) | `Eidolon/docs/research/adrenaline-gui/screenshots/README.md` |
+| [PNG](https://i.imgur.com/TXeOi6w.png) | `Eidolon/docs/research/adrenaline-gui/screenshots/README.md` |
+| [PNG](https://i.imgur.com/UKt9gat.png) | `Eidolon/docs/research/adrenaline-gui/screenshots/README.md` |
+| [пакет данных](https://i.imgur.com/XCTVEbI.png) | `Eidolon/docs/research/adrenaline-gui/01-workspace.md`, `Eidolon/docs/research/adrenaline-gui/screenshots/README.md` |
+| [PNG](https://i.imgur.com/ZIY8tZf.png) | `Eidolon/docs/research/adrenaline-gui/screenshots/README.md` |
+| [PNG](https://i.imgur.com/fIXLkoD.png) | `Eidolon/docs/research/adrenaline-gui/screenshots/README.md` |
+| [редактор записей](https://i.imgur.com/i5QLDaW.png) | `Eidolon/docs/research/adrenaline-gui/01-workspace.md`, `Eidolon/docs/research/adrenaline-gui/screenshots/README.md` |
+| [PNG](https://i.imgur.com/iKHLcpR.png) | `Eidolon/docs/research/adrenaline-gui/screenshots/README.md` |
+| [PNG](https://i.imgur.com/nePKBX6.png) | `Eidolon/docs/research/adrenaline-gui/screenshots/README.md` |
+| [PNG](https://i.imgur.com/p0aJ0Hd.png) | `Eidolon/docs/research/adrenaline-gui/screenshots/README.md` |
+| [PNG](https://i.imgur.com/pE5ZWg7.png) | `Eidolon/docs/research/adrenaline-gui/screenshots/README.md` |
+| [параметры получения названий](https://i.imgur.com/pafbZ38.png) | `Eidolon/docs/research/adrenaline-gui/01-workspace.md`, `Eidolon/docs/research/adrenaline-gui/screenshots/README.md` |
+| [PNG](https://i.imgur.com/seDBxQG.png) | `Eidolon/docs/research/adrenaline-gui/screenshots/README.md` |
+| [PNG](https://i.imgur.com/uYA3JVO.png) | `Eidolon/docs/research/adrenaline-gui/screenshots/README.md` |
 
 ## isocpp.github.io
 
@@ -190,6 +222,12 @@
 | Источник | Где упоминается |
 |---|---|
 | [Mobius](https://l2jmobius.org/) | `Eidolon/docs/attributions/09-attributions.md`, `Каталог/02-resources.md`, `Протокол/client-reference/21-l2j-server.md` |
+
+## l2jpremium.com
+
+| Источник | Где упоминается |
+|---|---|
+| [справочнику L2Party](https://l2jpremium.com/premium_docs/classcom_1_1premium_1_1game_1_1model_1_1L2Party.html) | `Eidolon/docs/panel.md` |
 
 ## l2top-clan.ru
 
@@ -228,6 +266,8 @@
 | [Активное окно](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getforegroundwindow) | `Протокол/client-reference/11-client-interface.md` |
 | [Владелец окна](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getwindowthreadprocessid) | `Eidolon/docs/plans/02-01-ig-interlude/prototype.md`, `Протокол/client-reference/11-client-interface.md` |
 | [Признак свёрнутого окна](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-isiconic) | `Протокол/client-reference/11-client-interface.md` |
+| [группировку элементов](https://learn.microsoft.com/en-us/windows/win32/uxguide/ctrl-group-boxes) | `Eidolon/docs/plans/02-01-ig-interlude/mockups/README.md`, `Каталог/02-resources.md` |
+| [компоновку](https://learn.microsoft.com/en-us/windows/win32/uxguide/vis-layout) | `Eidolon/docs/plans/02-01-ig-interlude/mockups/README.md`, `Каталог/02-resources.md` |
 
 ## legacy-lineage2.com
 
@@ -488,10 +528,10 @@
 | [06:15 — смерть](https://www.youtube.com/watch?v=1LPZS6YBtlo&t=375s) | `Eidolon/docs/research/adrenaline-gui/03-actions.md` |
 | [07:17 — отдых](https://www.youtube.com/watch?v=1LPZS6YBtlo&t=437s) | `Eidolon/docs/research/adrenaline-gui/03-actions.md` |
 | [01:02 — выбор источника](https://www.youtube.com/watch?v=1LPZS6YBtlo&t=62s) | `Eidolon/docs/research/adrenaline-gui/03-actions.md` |
-| [02:15 — точки маршрута](https://www.youtube.com/watch?v=9GatvSxjH4Y&t=135s) | `Eidolon/docs/research/adrenaline-gui/02-selection.md` |
-| [04:30 — выбор карты](https://www.youtube.com/watch?v=9GatvSxjH4Y&t=270s) | `Eidolon/docs/research/adrenaline-gui/02-selection.md` |
-| [01:30 — вершины многоугольника](https://www.youtube.com/watch?v=9GatvSxjH4Y&t=90s) | `Eidolon/docs/research/adrenaline-gui/02-selection.md` |
-| [04:04 — снятие эффекта](https://www.youtube.com/watch?v=BXjgA9yFYuY&t=244s) | `Eidolon/docs/research/adrenaline-gui/03-actions.md` |
+| [02:15](https://www.youtube.com/watch?v=9GatvSxjH4Y&t=135s) | `Eidolon/docs/research/adrenaline-gui/02-selection.md` |
+| [04:30](https://www.youtube.com/watch?v=9GatvSxjH4Y&t=270s) | `Eidolon/docs/research/adrenaline-gui/02-selection.md` |
+| [01:30](https://www.youtube.com/watch?v=9GatvSxjH4Y&t=90s) | `Eidolon/docs/research/adrenaline-gui/02-selection.md` |
+| [04:04](https://www.youtube.com/watch?v=BXjgA9yFYuY&t=244s) | `Eidolon/docs/research/adrenaline-gui/03-actions.md` |
 | [09:28 — два правила одного умения](https://www.youtube.com/watch?v=BXjgA9yFYuY&t=568s) | `Eidolon/docs/research/adrenaline-gui/03-actions.md` |
 | [01:21 — список и сводки](https://www.youtube.com/watch?v=BXjgA9yFYuY&t=81s) | `Eidolon/docs/research/adrenaline-gui/03-actions.md` |
 | [03:43 — окружение](https://www.youtube.com/watch?v=Np-uUelo2DI&t=223s) | `Eidolon/docs/research/adrenaline-gui/01-workspace.md` |
@@ -499,14 +539,14 @@
 | [08:41 — редактор сценариев](https://www.youtube.com/watch?v=Np-uUelo2DI&t=521s) | `Eidolon/docs/research/adrenaline-gui/01-workspace.md` |
 | [01:14 — основное окно](https://www.youtube.com/watch?v=Np-uUelo2DI&t=74s) | `Eidolon/docs/research/adrenaline-gui/01-workspace.md` |
 | [03:45 — следование](https://www.youtube.com/watch?v=Og6VKv3EAYU&t=225s) | `Eidolon/docs/research/adrenaline-gui/04-party.md` |
-| [04:41 — выбор имён](https://www.youtube.com/watch?v=Og6VKv3EAYU&t=281s) | `Eidolon/docs/research/adrenaline-gui/04-party.md` |
+| [демонстрации выбора](https://www.youtube.com/watch?v=Og6VKv3EAYU&t=281s) | `Eidolon/docs/research/adrenaline-gui/04-party.md` |
 | [07:30 — область подтверждений](https://www.youtube.com/watch?v=Og6VKv3EAYU&t=450s) | `Eidolon/docs/research/adrenaline-gui/04-party.md` |
 | [00:56 — две стороны приглашения](https://www.youtube.com/watch?v=Og6VKv3EAYU&t=56s) | `Eidolon/docs/research/adrenaline-gui/04-party.md` |
 | [02:36 — задержка исполнения и адресат](https://www.youtube.com/watch?v=SKBxDFTJ38w&t=156s) | `Eidolon/docs/research/adrenaline-gui/04-party.md` |
 | [06:31 — проверка состояний](https://www.youtube.com/watch?v=SKBxDFTJ38w&t=391s) | `Eidolon/docs/research/adrenaline-gui/04-party.md` |
 | [10:26 — пример с несколькими окнами](https://www.youtube.com/watch?v=SKBxDFTJ38w&t=626s) | `Eidolon/docs/research/adrenaline-gui/04-party.md` |
 | [02:17 — список и уведомления](https://www.youtube.com/watch?v=VoCTE5Bcd-8&t=137s) | `Eidolon/docs/research/adrenaline-gui/05-events.md` |
-| [11:26 — условия предмета и дополнительные действия](https://www.youtube.com/watch?v=VoCTE5Bcd-8&t=686s) | `Eidolon/docs/research/adrenaline-gui/05-events.md` |
+| [кадре 11:26](https://www.youtube.com/watch?v=VoCTE5Bcd-8&t=686s) | `Eidolon/docs/research/adrenaline-gui/05-events.md` |
 | [16:01 — выбор из списка](https://www.youtube.com/watch?v=VoCTE5Bcd-8&t=961s) | `Eidolon/docs/research/adrenaline-gui/05-events.md` |
 | [03:15 — таблица правил](https://www.youtube.com/watch?v=bOSipLDz41I&t=195s) | `Eidolon/docs/research/adrenaline-gui/02-selection.md` |
 | [04:04 — множественный выбор](https://www.youtube.com/watch?v=bOSipLDz41I&t=244s) | `Eidolon/docs/research/adrenaline-gui/02-selection.md` |

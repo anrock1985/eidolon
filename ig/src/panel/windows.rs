@@ -11,7 +11,6 @@ use std::fs::OpenOptions;
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::atomic::Ordering;
-use std::thread::JoinHandle;
 use std::time::Instant;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::*;
@@ -33,8 +32,8 @@ mod icons;
 mod layout;
 #[path = "orders.rs"]
 mod orders;
-#[path = "party_window.rs"]
-mod party_window;
+#[path = "party_menu.rs"]
+mod party_menu;
 #[path = "tools.rs"]
 mod tools;
 #[path = "tooltip.rs"]
@@ -55,7 +54,6 @@ const CREATE: i32 = 127;
 const PAUSE: i32 = 129;
 const SETTINGS: i32 = 170;
 const OVERVIEW: i32 = 190;
-const PARTY_SETTINGS: i32 = 191;
 const DIAGNOSTICS: i32 = 192;
 const GAME_FIRST: i32 = 1000;
 const ROLE_FIRST: i32 = 1;
@@ -91,7 +89,7 @@ struct Panel<'a> {
     profiles: Vec<Profile>,
     view: View,
     registry: Registry,
-    jobs: HashMap<i64, JoinHandle<Result<(), String>>>,
+    jobs: super::workers::Jobs,
     closing: bool,
     rendered: Vec<(String, u64)>,
     tooltip: Option<tooltip::ListTooltip>,
@@ -282,21 +280,6 @@ unsafe extern "system" fn procedure(window: HWND, msg: u32, w: WPARAM, l: LPARAM
     if ptr.is_null() {
         return 0;
     }
-    // У родителя остаются таймер сессий и горячие клавиши, пока открыт редактор.
-    if msg == WM_COMMAND && w == PARTY_SETTINGS as usize {
-        let panel = &*ptr;
-        if panel.try_borrow().is_ok_and(|p| !p.closing) {
-            if let Err(error) = party_window::open(window, panel) {
-                if let Ok(p) = panel.try_borrow() {
-                    let _ = p
-                        .log
-                        .record(format_args!("event=party_screen_error error={error:?}"));
-                }
-                message(window, &error, MB_ICONERROR);
-            }
-        }
-        return 1;
-    }
     // Системные уведомления и модальные окна могут повторно войти в процедуру.
     let Ok(mut panel) = (*ptr).try_borrow_mut() else {
         return 0;
@@ -449,28 +432,9 @@ unsafe fn append_game_actions(menu: HMENU, choices: &[GameAction], distances: &D
 
 impl Panel<'_> {
     fn tick(&mut self) -> Result<(), String> {
-        let finished = self
-            .jobs
-            .iter()
-            .filter(|(_, job)| job.is_finished())
-            .map(|(&id, _)| id)
-            .collect::<Vec<_>>();
-        for id in finished {
-            let entry = self.registry.0.get_mut(&id).unwrap();
-            let result = self.jobs.remove(&id).unwrap().join().unwrap_or_else(|_| {
-                entry.watch.uncertain.store(true, Ordering::Release);
-                Err("ERR-IG-023: прерван поток сессии. Проверьте клиент.".into())
-            });
-            entry.result = Some(result);
-            if !entry.watch.uncertain.load(Ordering::Acquire) {
-                self.store.set_pending(id, None)?;
-            }
-            self.log.record(format_args!(
-                "event=panel_finished profile_id={id} success={}",
-                entry.result.as_ref().is_some_and(Result::is_ok)
-            ))?;
-        }
+        super::workers::collect(&mut self.jobs, &mut self.registry, &self.store, self.log)?;
         if !self.closing {
+            self.registry.link_party_observers(Instant::now());
             self.assembly
                 .tick(&self.registry, Instant::now(), |leader, member| {
                     let _ = self.log.record(format_args!(
@@ -780,6 +744,12 @@ impl Panel<'_> {
             ) == IDYES
         {
             self.closing = true;
+            if let Err(error) = self.log.record(format_args!(
+                "event=panel_shutdown_started pending={}",
+                self.jobs.len()
+            )) {
+                self.init_error = Some(error);
+            }
             for a in self.registry.0.values() {
                 a.watch.stop();
             }
@@ -806,7 +776,7 @@ impl Panel<'_> {
         let roles = profile_roles(&settings.roles);
         self.store.set_pending(id, Some(attempt))?;
         let watch = self.registry.reserve(profile, directory.clone())?;
-        watch.invite_policy.lock().unwrap().allowed = settings.allowed;
+        *watch.invite_policy.lock().unwrap() = settings;
         watch.team.lock().unwrap().roles = roles;
         self.seen.remove(&id);
         watch.create.store(create, Ordering::Release);
@@ -1001,11 +971,6 @@ impl Panel<'_> {
             !self.closing && selected.is_some_and(|p| self.jobs.contains_key(&p.id)),
         );
         enable(window, ADD, !self.closing);
-        enable(
-            window,
-            PARTY_SETTINGS,
-            !self.closing && !self.profiles.is_empty(),
-        );
         let mut changed = false;
         for (i, row) in self.view.rows.iter().enumerate() {
             let data = row.drawing_data();

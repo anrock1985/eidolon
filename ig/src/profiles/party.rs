@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 pub struct Settings {
     pub roles: String,
     pub leader: bool,
+    pub distribution: u32,
     pub invitees: Vec<i64>,
     pub allowed: Vec<String>,
     pub route: Option<Route>,
@@ -52,6 +53,14 @@ pub(super) fn initialize(connection: &Connection) -> Result<(), String> {
         CREATE TABLE IF NOT EXISTS party_invites(
             member INTEGER PRIMARY KEY REFERENCES party_plan(member) ON DELETE CASCADE
         );
+        CREATE TABLE IF NOT EXISTS party_distribution(
+            profile INTEGER PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE,
+            mode INTEGER NOT NULL CHECK(mode BETWEEN 0 AND 4)
+        );
+        CREATE TRIGGER IF NOT EXISTS clear_party_distribution_on_rebind
+        AFTER UPDATE OF world,account,name_key ON profiles
+        WHEN OLD.world <> NEW.world OR OLD.account <> NEW.account OR OLD.name_key <> NEW.name_key
+        BEGIN DELETE FROM party_distribution WHERE profile=OLD.id; END;
         CREATE TABLE IF NOT EXISTS party_permissions(
             profile INTEGER PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE,
             names TEXT NOT NULL
@@ -142,8 +151,19 @@ impl Store {
             .map_err(db)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(db)?;
+        let distribution = self
+            .0
+            .query_row(
+                "SELECT mode FROM party_distribution WHERE profile=?1",
+                [profile.id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db)?
+            .unwrap_or_default();
         Ok(Settings {
             leader,
+            distribution,
             invitees,
             allowed: self.allowed_senders(profile)?,
             roles: self.roles(profile)?,
@@ -257,6 +277,15 @@ impl Store {
 
     pub fn save_party(&self, profile: &Profile, settings: &Settings) -> Result<(), String> {
         let tx = self.0.unchecked_transaction().map_err(db)?;
+        if settings.distribution > 4 {
+            return Err("ERR-IG-024: неизвестный режим добычи.".into());
+        }
+        tx.execute(
+            "INSERT INTO party_distribution(profile,mode) VALUES(?1,?2)
+             ON CONFLICT(profile) DO UPDATE SET mode=excluded.mode",
+            params![profile.id, settings.distribution],
+        )
+        .map_err(db)?;
         self.save_roles(profile, &settings.roles)?;
         Self::write_route(&tx, profile, settings.route.as_ref())?;
         self.write_invitees(profile, settings)?;
@@ -287,6 +316,25 @@ mod tests {
             invitees: members.iter().map(|p| p.id).collect(),
             ..store.party_settings(leader).unwrap()
         }
+    }
+
+    #[test]
+    fn loot_is_scoped_to_creator_and_rejects_unknown_modes() {
+        let (store, profiles) = profiles(2);
+        let mut settings = store.party_settings(&profiles[0]).unwrap();
+        assert_eq!(settings.distribution, 0);
+        for mode in 1..=4 {
+            settings.distribution = mode;
+            store.save_party(&profiles[0], &settings).unwrap();
+            assert_eq!(
+                store.party_settings(&profiles[0]).unwrap().distribution,
+                mode
+            );
+        }
+        settings.distribution = 5;
+        assert!(store.save_party(&profiles[0], &settings).is_err());
+        assert_eq!(store.party_settings(&profiles[0]).unwrap().distribution, 4);
+        assert_eq!(store.party_settings(&profiles[1]).unwrap().distribution, 0);
     }
 
     #[test]

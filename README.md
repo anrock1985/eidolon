@@ -4,8 +4,6 @@
 
 [Первый запуск](docs/release-operator.md) · [Панель персонажей](docs/panel.md) · [Функции](docs/features.md) · [Архитектура](docs/architecture/README.md) · [Документация](docs/README.md)
 
-**На Mac** откройте [локальную панель](docs/panel.md#запуск-на-mac) для проверки интерфейса и настроек группы без игрового клиента. Для первой сборки запустите [preview-macos.command](ig/preview-macos.command).
-
 ## Что доступно
 
 | Задача | Возможности |

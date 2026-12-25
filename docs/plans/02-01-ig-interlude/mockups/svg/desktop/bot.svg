@@ -7,10 +7,9 @@
 <text x="9" y="18" font-size="13" fill="#106760" font-weight="600">EIDOLON</text>
 <rect x="79" y="2" width="38" height="23" rx="3" fill="#e5ece9" opacity="1"/>
 <text x="87" y="18" font-size="13" fill="#23363e">Бот</text>
-<text x="124" y="18" font-size="11" fill="#106760">Симуляция</text>
-<rect x="657" y="2" width="92" height="23" rx="3" fill="#e5ece9" opacity="1"/>
-<text x="665" y="18" font-size="13" fill="#23363e">Сценарии…</text>
-<text x="756" y="20" font-size="17" fill="#23363e">⚙</text>
+<rect x="657" y="2" width="92" height="23" rx="3" fill="#f0f2f1" opacity="1"/>
+<text x="665" y="18" font-size="13" fill="#8d999a">Сценарии…</text>
+<text x="756" y="20" font-size="17" fill="#8d999a">⚙</text>
 <text x="6" y="51" font-size="22" fill="#106760">+</text>
 <text x="27" y="48" font-size="13" fill="#23363e" font-weight="600">Персонажи</text>
 <rect x="137" y="32" width="99" height="23" rx="3" fill="#e5ece9" opacity="1"/>
@@ -124,7 +123,7 @@
 <rect x="280" y="215" width="306" height="11" rx="6" fill="#2c86cf" opacity="1"/>
 <rect x="0" y="462" width="780" height="1" rx="3" fill="#bdc9c4" opacity="1"/>
 <text x="8" y="480" font-size="11" fill="#23363e">Персонажей  10      В работе  5</text>
-<text x="603" y="480" font-size="11" fill="#106760">Локальные данные · без игры</text>
+<text x="603" y="480" font-size="11" fill="#106760">Interlude   /   LS ×10</text>
 <rect x="78" y="26" width="162" height="58" rx="5" fill="#a4b7b2" opacity="1"/>
 <rect x="79" y="27" width="160" height="56" rx="3" fill="#fffefa" opacity="1"/>
 <text x="89" y="47" font-size="13" fill="#23363e">Создать и войти…</text>

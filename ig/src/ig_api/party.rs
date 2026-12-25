@@ -19,9 +19,35 @@ pub(super) const FLAG: u32 = 8;
 pub(super) const EVENT: u16 = 0x005B;
 const QUERY: u16 = 0x0059;
 
-// API IG принимает полный игровой кадр Interlude для отсутствующих в нём команд группы.
-// Для приглашения проверен профиль активной сессии, для остальных имён — текущий состав.
-fn context_command(action: &GameAction) -> (u16, Vec<u8>) {
+struct Creation {
+    generation: u32,
+    invited: u32,
+    name: String,
+    requested: u32,
+    sent: Instant,
+}
+
+impl Creation {
+    fn observed(&self, party: &Party, own: u32) -> Option<u32> {
+        match party {
+            Party::Active {
+                leader,
+                members,
+                distribution,
+            } if *leader == own
+                && members
+                    .iter()
+                    .any(|m| m.id == self.invited && m.name.eq_ignore_ascii_case(&self.name)) =>
+            {
+                Some(*distribution)
+            }
+            _ => None,
+        }
+    }
+}
+
+// Перед передачей приглашения сверяется профиль участника, для остальных имён — текущий состав.
+fn context_command(action: &GameAction, distribution: u32) -> (u16, Vec<u8>) {
     let mut body = match action {
         GameAction::Town => return (11, 0u32.to_le_bytes().to_vec()),
         GameAction::Invite(..) => vec![0x29],
@@ -38,8 +64,7 @@ fn context_command(action: &GameAction) -> (u16, Vec<u8>) {
         }
     }
     if matches!(action, GameAction::Invite(..)) {
-        // Для создания группы на Interlude LS подтверждён только исходный режим добычи 0.
-        body.extend(0u32.to_le_bytes());
+        body.extend(distribution.to_le_bytes());
     }
     let size = (body.len() + 2) as u16;
     let mut fields = vec![2];
@@ -465,6 +490,7 @@ pub(super) fn monitor<S: Read + Write>(
     let mut last_positions = std::collections::BTreeMap::new();
     let mut last_companions = std::collections::BTreeMap::new();
     let mut last_target = None;
+    let mut creation: Option<Creation> = None;
     let mut was_paused = false;
     watch.begin_monitoring();
     let mut first = true;
@@ -661,12 +687,51 @@ pub(super) fn monitor<S: Read + Write>(
             watch,
             &world,
             &details,
+            started,
             tick_ms,
             can_stop && outcome.agent.capabilities & 0x0200 != 0,
         );
         last_positions = details.positions;
         last_companions = details.companions;
         let context = watch.context_tick(&heartbeat, Instant::now());
+        if let Some(pending) = &creation {
+            if pending.generation != generation || pending.sent.elapsed() >= Duration::from_secs(15)
+            {
+                record("event=party_distribution_unconfirmed")?;
+                creation = None;
+            } else if let Some(actual) = pending.observed(&heartbeat.party, own) {
+                let requested = pending.requested;
+                record(&format!(
+                    "event=party_distribution_result requested={requested} actual={actual} matched={}",
+                    actual == requested
+                ))?;
+                watch.team.lock().unwrap().creation_result = Some((requested, actual));
+                creation = None;
+            }
+        }
+        if !matches!(heartbeat.party, Party::Active { .. }) {
+            watch.team.lock().unwrap().creation_result = None;
+        }
+        let existing_distribution = match &heartbeat.party {
+            Party::Active { distribution, .. } => Some(*distribution),
+            _ => None,
+        };
+        let mut request = None;
+        let mut mode = 0;
+        if let Some(GameAction::Invite(invited, name)) = &context {
+            if let Some(current) = existing_distribution {
+                mode = current;
+            } else {
+                mode = watch.invite_policy.lock().unwrap().distribution;
+                request = Some(Creation {
+                    generation,
+                    invited: *invited,
+                    name: name.clone(),
+                    requested: mode,
+                    sent: Instant::now(),
+                });
+            }
+        }
         invitations.reconcile(watch, &heartbeat, &mut record)?;
         watch.report(heartbeat);
         if watch.recovering.load(Ordering::Acquire) {
@@ -692,7 +757,7 @@ pub(super) fn monitor<S: Read + Write>(
         let next_seq = seq.wrapping_add(1).max(1000);
         let outgoing = if let Some(action) = &context {
             record(&format!("event=context_action action={}", action.kind()))?;
-            Some(context_command(action))
+            Some(context_command(action, mode))
         } else if let Some(answer) =
             invitations.prepare(watch, next_seq, invites::clock_ms(), &mut record)?
         {
@@ -742,6 +807,12 @@ pub(super) fn monitor<S: Read + Write>(
                 if kind == 24 && can_stop {
                     trial.track_move(seq);
                 }
+                if let Some(pending) = request {
+                    record(&format!(
+                        "event=party_distribution_requested requested={mode}"
+                    ))?;
+                    creation = Some(pending);
+                }
                 let ack = live_state::request_with_events(
                     stream,
                     0x30,
@@ -777,6 +848,9 @@ pub(super) fn monitor<S: Read + Write>(
                         command_hint(kind, format.targeted_actions, code)
                     );
                     if context.is_some() {
+                        if matches!(context, Some(GameAction::Invite(..))) {
+                            creation = None;
+                        }
                         watch.finish_context(&error);
                     } else {
                         watch.team.lock().unwrap().formation.clear_targets();
@@ -865,24 +939,24 @@ mod tests {
 
     #[test]
     fn context_actions_use_the_expected_ig_envelope() {
-        assert_eq!(context_command(&GameAction::Town), (11, vec![0; 4]));
+        assert_eq!(context_command(&GameAction::Town, 0), (11, vec![0; 4]));
         assert_eq!(
-            context_command(&GameAction::Invite(9, "A".into())),
+            context_command(&GameAction::Invite(9, "A".into()), 0),
             (
                 15,
                 vec![2, 11, 0, 0, 0, 11, 0, 0x29, 65, 0, 0, 0, 0, 0, 0, 0]
             )
         );
         assert_eq!(
-            context_command(&GameAction::Leave),
+            context_command(&GameAction::Leave, 0),
             (15, vec![2, 3, 0, 0, 0, 3, 0, 0x2b])
         );
         assert_eq!(
-            context_command(&GameAction::Expel(9, "Я".into())),
+            context_command(&GameAction::Expel(9, "Я".into()), 0),
             (15, vec![2, 7, 0, 0, 0, 7, 0, 0x2c, 47, 4, 0, 0])
         );
         assert_eq!(
-            context_command(&GameAction::Transfer(9, "A".into())),
+            context_command(&GameAction::Transfer(9, "A".into()), 0),
             (15, vec![2, 9, 0, 0, 0, 9, 0, 0xd0, 4, 0, 65, 0, 0, 0])
         );
     }
@@ -1074,6 +1148,44 @@ mod tests {
                 assert_eq!(bytes.len(), before);
             }
         }
+    }
+
+    #[test]
+    fn creation_checks_actual_loot_only_for_the_requested_group() {
+        let (_, fields) = context_command(&GameAction::Invite(4, "A".into()), 3);
+        assert!(fields.ends_with(&3u32.to_le_bytes()));
+        let mut party = decode(&frame(false, 2, 1), false, 7, 9, false)
+            .unwrap()
+            .unwrap()
+            .party;
+        let pending = Creation {
+            generation: 1,
+            invited: 4,
+            name: "Имя".into(),
+            requested: 3,
+            sent: Instant::now(),
+        };
+        assert_eq!(pending.observed(&Party::Solo, 9), None);
+        let Party::Active {
+            leader,
+            distribution,
+            ..
+        } = &mut party
+        else {
+            panic!()
+        };
+        *leader = 9;
+        *distribution = 0;
+        assert_eq!(pending.observed(&party, 9), Some(0));
+        assert_eq!(pending.observed(&party, 4), None);
+        assert_eq!(
+            Creation {
+                invited: 99,
+                ..pending
+            }
+            .observed(&party, 9),
+            None
+        );
     }
 
     #[test]

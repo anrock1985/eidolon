@@ -9,8 +9,8 @@ use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWi
 pub(super) const CHANGE: u32 = WM_APP + 2;
 const WIDTH: i32 = 330;
 const HEIGHT: i32 = 182;
-// Справа от «Группа…» (x=273) до кнопки журналов (x=307) оставляем ещё 4 единицы.
-const MIN_RIGHT_EDGE: i32 = WIDTH - (307 - 273 - 4);
+// Справа от «Диагностика» (x=217) до кнопки журналов (x=307) оставляем ещё 4 единицы.
+const MIN_RIGHT_EDGE: i32 = WIDTH - (307 - 217 - 4);
 
 pub(super) unsafe fn install(window: HWND) -> bool {
     SetWindowSubclass(
@@ -169,7 +169,6 @@ pub(super) unsafe fn update(window: HWND, width: &mut Splitter, event: u32, l: L
         (STOP, 147, 3, 18, 17),
         (OVERVIEW, 107, 23, 45, 14),
         (DIAGNOSTICS, 152, 23, 65, 14),
-        (PARTY_SETTINGS, 220, 23, 53, 14),
         (TOOLS, 286, 3, 18, 17),
         (SETTINGS, 307, 3, 18, 17),
         (LOGS, 307, 21, 18, 17),
@@ -248,7 +247,7 @@ fn expanded_list_keeps_all_main_controls_apart() {
             (DIVIDER, DETAILS),
             (DIVIDER, START),
             (STOP, TOOLS),
-            (PARTY_SETTINGS, LOGS),
+            (DIAGNOSTICS, LOGS),
         ] {
             assert!(rect(left).right <= rect(right).left, "{left} / {right}");
         }

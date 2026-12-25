@@ -1,5 +1,7 @@
-//! Связь общей панели с владельцем сессий Windows. Вложенные диалоги сохраняют цикл событий Win32.
+//! Связь главного окна с владельцем сессий Windows. Вложенные диалоги сохраняют цикл событий Win32.
 use super::super::desktop::{self, Command, Workspace};
+use super::super::party_controls::Action;
+use super::orders::{Order, Orders};
 use super::*;
 use eframe::egui::ViewportCommand;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -120,20 +122,27 @@ pub(super) fn run(state: &RefCell<Panel<'_>>) -> Result<bool, String> {
                 }
             }
             let mut panel = state.borrow_mut();
-            if let Some(error) = panel.init_error.take() {
-                desktop.notice = error;
-            }
             if panel.closing {
+                // На выходе egui может рисовать кадры без очередного WM_TIMER.
+                // Сначала подбираем завершённые потоки, потом решаем, можно ли закрываться.
+                if let Err(error) = panel.tick() {
+                    panel.init_error = Some(error);
+                }
                 if panel.jobs.is_empty() {
                     ctx.send_viewport_cmd(ViewportCommand::Close);
                 } else {
-                    ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                    if ctx.input(|input| input.viewport().close_requested()) {
+                        ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                    }
                     eframe::egui::CentralPanel::default().show(ctx, |ui| {
-                        ui.label("Остановка сессий…");
+                        ui.label(format!("Остановка сессий… Осталось: {}", panel.jobs.len()));
                     });
                     ctx.request_repaint_after(std::time::Duration::from_millis(100));
                 }
                 return Ok(());
+            }
+            if let Some(error) = panel.init_error.take() {
+                desktop.notice = error;
             }
             panel.refresh_rows();
             if let Err(error) = panel.record_updates() {
@@ -145,10 +154,10 @@ pub(super) fn run(state: &RefCell<Panel<'_>>) -> Result<bool, String> {
                 Workspace {
                     profiles: &model.profiles,
                     view: &mut model.view,
+                    assembly: &model.assembly,
                     registry: &model.registry,
                     store: &model.store,
                     splitter: &mut model.splitter,
-                    simulation: false,
                 },
             );
             let Some(command) = action else {
@@ -156,14 +165,35 @@ pub(super) fn run(state: &RefCell<Panel<'_>>) -> Result<bool, String> {
             };
             let result = match command {
                 Command::Close => {
-                    if !panel.jobs.is_empty() {
-                        ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-                    }
                     panel.close(window);
                     if panel.closing && panel.jobs.is_empty() {
                         ctx.send_viewport_cmd(ViewportCommand::Close);
+                    } else {
+                        if ctx.input(|input| input.viewport().close_requested()) {
+                            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                        }
+                        ctx.request_repaint();
                     }
                     Ok(())
+                }
+                Command::Group(action) => {
+                    let id = panel
+                        .view
+                        .selected
+                        .ok_or("ERR-IG-022: не выбран персонаж.")?;
+                    match *action {
+                        Action::Follow(before) => {
+                            Orders::execute_one(window, &panel, id, before, Order::RestoreRoute)
+                        }
+                        Action::Stop(before, plan) => Orders::execute_one(
+                            window,
+                            &panel,
+                            id,
+                            before.clone(),
+                            Order::StopFollowing(vec![(id, before, plan)]),
+                        ),
+                        Action::Transfer(before, action) => panel.dispatch_game(id, before, action),
+                    }
                 }
                 Command::PartySaved => {
                     let profile = panel
@@ -178,17 +208,24 @@ pub(super) fn run(state: &RefCell<Panel<'_>>) -> Result<bool, String> {
                     }
                     panel.refresh_assembly()?;
                     panel.log.record(format_args!(
-                        "event=party_settings_saved profile_id={} leaders={} party_leader={} invitees={} allow_count={}",
+                        "event=party_settings_saved profile_id={} leaders={} party_leader={} invitees={} allow_count={} distribution={}",
                         id,
                         settings.route.as_ref().map_or(0, |route| route.links.len()),
                         settings.leader,
                         settings.invitees.len(),
-                        settings.allowed.len()
+                        settings.allowed.len(), settings.distribution
                     ))
                 }
-                Command::Actions => {
-                    drop(panel);
-                    return party_window::open(window, state);
+                Command::SaveRejected(reason) => panel.log.record(format_args!(
+                    "event=party_settings_rejected profile_id={:?} reason={reason}",
+                    panel.view.selected
+                )),
+                Command::Actions(menu) => {
+                    let id = panel
+                        .view
+                        .selected
+                        .ok_or("ERR-IG-022: не выбран персонаж.")?;
+                    panel.party_commands(window, menu, id)
                 }
                 Command::Revive => {
                     let id = panel

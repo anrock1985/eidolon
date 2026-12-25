@@ -3,10 +3,8 @@ function atlas(data) {
     const { windows, roles, classes, scenarios, hotkeys, ranges, delays, radii, bot } = data;
     const pages = [];
     const people = ["Aster", "Vega", "Orion", "Mira"];
-    const groups = ["Aster", "Vega"];
     const panel = "Панель",
         settings = "Настройки",
-        party = "Группа",
         commands = "Команды",
         tools = "Сценарии",
         prompts = "Сообщения";
@@ -32,16 +30,6 @@ function atlas(data) {
     page("scenario-list", "Начало списка", tools, "Сценарии → прокрутка к началу", 103, "state");
     page("account", "Учётная запись LS", tools, "Сценарии → 4 → Пуск", 104);
     page("map", "Подготовка карты", tools, "Сценарии → 11 → Пуск", 105);
-    page("party-settings", "Настройки группы", party, "Панель → Группа… → профиль ведомого", 108);
-    page("party-leader", "Пати лидер", party, "Группа → профиль лидера → Приглашать", 108, "state");
-    page(
-        "joint",
-        "Совместное следование",
-        party,
-        "Следование → Совместно · задержки недоступны",
-        108,
-        "state",
-    );
     function popup(key, title, section, route, items, extra = {}) {
         page(key, title, section, route, null, "menu", { items, ...extra });
     }
@@ -78,77 +66,11 @@ function atlas(data) {
     choice("logins", "Логин", panel, "profile", 130, ["demo01", "demo02", "demo03", "demo04"]);
     choice("hotkeys", "Пауза / стоп", settings, "settings", 161, hotkeys);
     choice("classes", "Профессия", settings, "textures", 204, classes);
-    function nameItems(state, key) {
-        const trust = key === "whitelist";
-        const selected = trust
-            ? state.fields[354]
-                  .split(/[,;]+/)
-                  .map((n) => n.trim())
-                  .filter(Boolean)
-            : key === "invitees"
-              ? state.invited
-              : state.links;
-        const distances = state.party === "Mira" ? {} : { Ken: 34, Aster: 62, Vega: 62, Orion: 147 };
-        const candidates = [...people];
-        if (trust) {
-            for (const name of [...Object.keys(distances), ...selected]) {
-                if (!candidates.some((n) => n.toLowerCase() === name.toLowerCase())) {
-                    candidates.push(name);
-                }
-            }
-        }
-        const rows = [];
-        let last;
-        candidates.sort(
-            (a, b) => (distances[a] ?? Infinity) - (distances[b] ?? Infinity) || a.localeCompare(b),
-        );
-        for (const name of candidates) {
-            if (name === state.party) {
-                continue;
-            }
-            const distance = distances[name];
-            const title = distance === undefined ? "Сохранённые имена" : "Рядом · расстояние";
-            if (title !== last) {
-                rows.push(item(title, null, false));
-                last = title;
-            }
-            const owner = Object.keys(state.plans).find((n) => n === name || state.plans[n].includes(name));
-            const busy = key === "invitees" && owner && owner !== state.party;
-            const label = [name, distance, busy ? "лидер " + owner : null]
-                .filter((v) => v != null)
-                .join("  ·  ");
-            rows.push({
-                ...item(label, null, !busy),
-                person: name,
-                checked: selected.some((n) => n.toLowerCase() === name.toLowerCase()),
-            });
-        }
-        return rows;
-    }
-    for (const [key, title, owner] of [
-        ["whitelist", "Белый список", "party-settings"],
-        ["invitees", "Приглашать", "party-leader"],
-        ["anchors", "Ведущие", "party-settings"],
-    ]) {
-        popup(
-            key,
-            title,
-            party,
-            "Настройки группы → " + title,
-            nameItems(defaults({ id: 108, key: owner }), key),
-            { owner },
-        );
-    }
-    choice("distance", "Дистанция", party, "party-settings", 338, ranges, 2);
-    choice("radius", "Радиус", party, "party-settings", 339, radii, 2);
-    choice("mode", "Режим", party, "party-settings", 340, ["Совместно", "По приоритету"], 1);
-    choice("loss", "Ожидание", party, "party-settings", 341, delays, 1);
-    choice("return", "Возврат", party, "party-settings", 342, delays, 2);
     const branch = (name, to) => ({ ...item(name, to), branch: true });
     const mark = (name) => ({ name, checked: true });
-    const actor = "Группа… → Персонаж";
+    const actor = "Группа → Персонаж";
     const movement = actor + " → Движение";
-    const group = "Группа… → Группа";
+    const group = "Группа → Группа";
     const basic = [
         "Сверить состав",
         branch("Роли профиля", "roles"),
@@ -296,7 +218,7 @@ function atlas(data) {
         ...[30, 60, 90].map((n) => "Лечение · HP < " + n + "% · Vega → #203"),
         ...[30, 60, 90].map((n) => item("Восстановление · MP < " + n + "% · нет пары", null, false)),
     ]);
-    popup("launch", "Вход по роли", commands, "Группа… → Вход по роли", roles);
+    popup("launch", "Вход по роли", commands, "Группа → Вход по роли", roles);
     const notices = [
         [
             "delete",
@@ -352,12 +274,6 @@ function atlas(data) {
             "Значок класса",
             "Текстуры → Значок класса",
             "Назначить «skill0001» профессии Human Fighter?",
-        ],
-        [
-            "discard",
-            "Отмена изменений",
-            "Группа… → сменить профиль или закрыть",
-            "Отменить несохранённые изменения этого профиля?",
         ],
         [
             "exit",
@@ -680,16 +596,12 @@ ${body.join("\n")}
     function defaults(p) {
         const s = {
             name: "Aster",
-            party: "Vega",
             scenario: 302,
             tab: 190,
-            links: ["Aster", "Orion"],
-            link: 0,
             texture: 0,
             offset: 0,
             fields: {},
             checks: {},
-            changed: false,
         };
         if (p.id === 101) {
             s.idle = p.key === "idle" || p.key === "empty";
@@ -725,23 +637,6 @@ ${body.join("\n")}
         }
         if (p.id === 107) {
             s.fields = { 204: classes[0] };
-        }
-        if (p.id === 108) {
-            s.plans = { Aster: ["Vega"], Mira: [] };
-            if (p.key === "party-leader") {
-                s.party = "Aster";
-                s.links = [];
-            }
-            s.invited = [...(s.plans[s.party] ?? [])];
-            s.fields = {
-                354: people.filter((n) => n !== s.party).join(", "),
-                338: ranges[2],
-                339: "180",
-                340: p.key === "joint" ? "Совместно" : "По приоритету",
-                341: "1 с",
-                342: "2 с",
-            };
-            s.checks = { [s.party === "Aster" ? 310 : 313]: true, 353: Boolean(s.plans[s.party]) };
         }
         return s;
     }
@@ -808,40 +703,6 @@ ${body.join("\n")}
                 ? s.offset + 1 + " – " + Math.min(s.offset + 16, names.length)
                 : "Нет совпадений";
         }
-        if (p.id === 108) {
-            v[302] = "Роли · " + s.party;
-            roles.forEach((role, i) => (v[i + 310] = role));
-            const assigned = Object.keys(s.plans).find((n) => s.plans[n].includes(s.party));
-            v[330] = s.checks[353] ? s.invited.join(", ") : "";
-            v[361] = assigned
-                ? "Занят в списке " + assigned + ". Сначала снимите назначение."
-                : s.checks[353]
-                  ? "Выбрано " + s.invited.length + " из 8 · повторный инвайт после выхода."
-                  : "Лидер собирает свою группу по списку.";
-            v[355] = !v[354].trim()
-                ? "Список пуст. Приём вручную."
-                : assigned &&
-                    !v[354]
-                        .toLowerCase()
-                        .split(/[,;]+/)
-                        .some((n) => n.trim() === assigned.toLowerCase())
-                  ? "Лидер исключён. Приём вручную."
-                  : "Свои по умолчанию · снимите лишние отметки.";
-            v[343] =
-                v[340] === "Совместно"
-                    ? "Совместно · держать дистанцию до всех ведущих."
-                    : "Верхний ведущий — основной, остальные в резерве.";
-            v[301] =
-                s.party === "Mira"
-                    ? "Остановлен"
-                    : s.party === "Orion"
-                      ? "В мире\nВне группы"
-                      : "В мире\n" +
-                        (s.changed ? "Есть изменения · сохраните настройки\n" : "") +
-                        "Автоприём · по сохранённому списку\nЛидер · Aster  /  В группе · 3\nДобыча · Нашедшему (0) · только просмотр\n" +
-                        (s.moving ? "Ведущие · Aster" : "Без назначения движения") +
-                        (s.plans[s.party]?.length ? "\nПлан · " + s.plans[s.party].join(", ") : "");
-        }
         return v;
     }
 
@@ -855,17 +716,7 @@ ${body.join("\n")}
             action = "row",
             offset = 0,
             step = 22;
-        if (key === 300) {
-            rows = [
-                ["Aster", "Ассист", s.plans.Aster ? "Да" : "—", "—"],
-                ["Vega", "Лечение", s.plans.Vega ? "Да" : "—", "Aster, Orion"],
-                ["Orion", "Урон", s.plans.Orion ? "Да" : "—", "Vega"],
-                ["Mira", "Бафы", s.plans.Mira ? "Да" : "—", "—"],
-            ];
-            active = people.indexOf(s.party);
-            action = "party";
-            step = 24;
-        } else if (key === 140) {
+        if (key === 140) {
             rows = scenarios;
             action = "scenario";
             active = rows.findIndex((r) => parseInt(r) === s.scenario);
@@ -877,12 +728,6 @@ ${body.join("\n")}
             active = s.texture;
             step = 21;
             action = "texture";
-        } else if (key === 337) {
-            rows = s.links.map(
-                (n, i) => n + " · " + (s.distances?.[n] ?? (n === "Aster" ? "60–180" : "Общий")),
-            );
-            active = s.link;
-            action = "link";
         }
         const visible = Math.floor((h - 2) / step);
         const parts = [];
@@ -892,12 +737,8 @@ ${body.join("\n")}
             if (active === pos) {
                 parts.push(rect(x + 1, top, w - 13, step, selected));
             }
-            if (Array.isArray(row)) {
-                row.forEach((v, k) => parts.push(text(x + [6, 110, 206, 300][k], top + 16, v)));
-            } else {
-                parts.push(text(x + 6, top + 15, row));
-            }
-            parts.push(hit(x + 1, top, w - 13, step, action + ":" + pos, Array.isArray(row) ? row[0] : row));
+            parts.push(text(x + 6, top + 15, row));
+            parts.push(hit(x + 1, top, w - 13, step, action + ":" + pos, row));
         });
         if (rows.length > visible) {
             const track = h - 35;
@@ -933,9 +774,6 @@ ${body.join("\n")}
             if ([126, 170].includes(k)) {
                 return !s.idle;
             }
-            if (k === 191) {
-                return s.empty;
-            }
             if (k === 123) {
                 return s.empty || !off;
             }
@@ -964,37 +802,6 @@ ${body.join("\n")}
             }
             if (k === 205 || k === 206) {
                 return !textureNames(s).length;
-            }
-        }
-        if (id === 108) {
-            if (k === 353) {
-                return Object.values(s.plans).some((names) => names.includes(s.party));
-            }
-            if (k === 330 || k === 360) {
-                return !s.checks[353];
-            }
-            if (k === 333) {
-                return s.link <= 0;
-            }
-            if (k === 334) {
-                return s.link >= s.links.length - 1;
-            }
-            if ([335, 338, 339, 340].includes(k)) {
-                return !s.links.length;
-            }
-            if ([341, 342].includes(k)) {
-                return !s.links.length || s.fields[340] === "Совместно";
-            }
-            if ([356, 357, 358].includes(k)) {
-                return (
-                    s.changed || (k === 357 && !groups.includes(s.party)) || (k === 356 && s.party === "Mira")
-                );
-            }
-            if (k === 351) {
-                return s.changed || !s.links.length || !groups.includes(s.party);
-            }
-            if (k === 352 || k === 336) {
-                return !s.moving;
             }
         }
         return false;
@@ -1175,7 +982,7 @@ ${body.join("\n")}
     }
     const sections = [...new Set(pages.map((page) => page.section))];
     pages.sort((a, b) => sections.indexOf(a.section) - sections.indexOf(b.section));
-    return { pages, index, draw, defaults, people, textureNames, nameItems };
+    return { pages, index, draw, defaults, textureNames };
 }
 if (typeof module !== "undefined") {
     module.exports = atlas;

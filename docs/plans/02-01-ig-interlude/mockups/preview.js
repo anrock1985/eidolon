@@ -1,5 +1,5 @@
 // Изолированная демонстрация. Все изменения живут в текущей вкладке.
-const { pages, index, draw, defaults, people, textureNames, nameItems } = atlas(model);
+const { pages, index, draw, defaults, textureNames } = atlas(model);
 const $ = (q) => document.querySelector(q);
 const canvas = $("#canvas");
 const stack = [];
@@ -162,16 +162,11 @@ function back() {
         show();
     } else if (p.owner) {
         openPage(p.owner, true);
-    } else if (p.section === "Команды") {
-        openPage("party-settings", true);
     } else {
         openPage("account-list", true);
     }
 }
 function closeWindow() {
-    if (p.id === 108 && s.changed) {
-        return openPage("discard");
-    }
     if (p.id === 101 && !s.idle) {
         return openPage("exit");
     }
@@ -188,51 +183,14 @@ function selectItem(i) {
     if (row.to) {
         return openPage(row.to);
     }
-    if (row.person) {
-        const key = p.key;
-        back();
-        const name = row.person;
-        if (key === "anchors") {
-            if (!s.links.includes(name)) {
-                s.links.push(name);
-                s.changed = true;
-            }
-            s.link = s.links.indexOf(name);
-            refreshLeaders();
-        } else {
-            const values =
-                key === "whitelist"
-                    ? s.fields[354]
-                          .split(/[,;]+/)
-                          .map((n) => n.trim())
-                          .filter(Boolean)
-                    : s.invited;
-            const updated = row.checked
-                ? values.filter((n) => n.toLowerCase() !== name.toLowerCase())
-                : [...values, name];
-            if (key === "whitelist") {
-                s.fields[354] = updated.join(", ");
-            } else {
-                s.invited = updated;
-            }
-            s.changed = true;
-        }
-        render();
-        return;
-    }
     if (p.field) {
         const field = p.field;
         const value = row.name || row;
         back();
         s.fields[field] = value;
-        if (field === 338) {
-            s.distances ??= {};
-            s.distances[s.links[s.link]] = value;
-        }
         if (field === 130) {
             s.checks[135] = false;
         }
-        s.changed = p.id === 108;
         render();
         return;
     }
@@ -275,9 +233,6 @@ function edit(group, key) {
             if (key === 200) {
                 s.texture = s.offset = 0;
             }
-            if (key === 354) {
-                s.changed = true;
-            }
             if (key === 130) {
                 s.checks[135] = false;
             }
@@ -288,83 +243,8 @@ function edit(group, key) {
 }
 function toggleCheck(k) {
     s.checks[k] = !s.checks[k];
-    if (p.id === 108) {
-        s.changed = true;
-    }
     if (k === 135) {
         delete s.fields[133];
-    }
-    render();
-}
-function partyRow(i) {
-    const name = people[i];
-    if (s.party === name) {
-        return;
-    }
-    if (s.changed) {
-        return openPage("discard", false, { next: i });
-    }
-    const plans = s.plans;
-    const saved = s.saved || {};
-    s = saved[name] ? structuredClone(saved[name]) : defaults({ id: 108, key: "party-settings" });
-    s.plans = plans;
-    s.saved = saved;
-    if (name !== "Vega" && !saved[name]) {
-        s.party = name;
-        s.links = name === "Orion" ? ["Vega"] : [];
-        s.fields[354] = people.filter((n) => n !== name).join(", ");
-        s.checks = { [{ Aster: 310, Orion: 312, Mira: 315 }[name]]: true };
-    }
-    s.checks[353] = Boolean(plans[name]);
-    s.invited = [...(plans[name] ?? [])];
-    refreshLeaders();
-    render();
-}
-function refreshLeaders() {
-    s.link = Math.max(0, Math.min(s.link, s.links.length - 1));
-    const name = s.links[s.link];
-    s.fields[338] = s.distances?.[name] ?? (name === "Aster" ? "60–180" : "Общий");
-}
-function partyAction(k) {
-    const picker = { 359: "whitelist", 360: "invitees", 331: "anchors" }[k];
-    if (picker) {
-        return openPage(picker, false, { options: nameItems(s, picker) });
-    }
-    if (k === 356) {
-        return openPage({ Vega: "member", Aster: "actor", Orion: "solo" }[s.party]);
-    }
-    if (k === 357) {
-        return openPage(s.moving ? "group-moving" : "group");
-    }
-    if (k === 358) {
-        return openPage("launch");
-    }
-    if (k === 350) {
-        if (s.checks[353]) {
-            s.plans[s.party] = s.invited.slice();
-        } else {
-            delete s.plans[s.party];
-            s.invited = [];
-        }
-        s.changed = false;
-        s.saved ??= {};
-        const { saved, ...current } = s;
-        saved[s.party] = structuredClone(current);
-        note("Изменения сохранены в этом окне макета до выхода из него.");
-    } else if ([351, 352].includes(k)) {
-        s.moving = k === 351;
-    } else if ([333, 334, 335, 336].includes(k)) {
-        if (k === 335) {
-            s.links.splice(s.link, 1);
-        } else if (k === 336) {
-            s.links = ["Aster"];
-        } else {
-            const next = s.link + (k === 333 ? -1 : 1);
-            [s.links[s.link], s.links[next]] = [s.links[next], s.links[s.link]];
-            s.link = next;
-        }
-        s.changed = true;
-        refreshLeaders();
     }
     render();
 }
@@ -413,14 +293,10 @@ function control(key) {
         const items = menu.items;
         return openPage(menu.key, false, { choice: items.indexOf(s.fields[k]), options: items });
     }
-    if (p.id === 108) {
-        return partyAction(k);
-    }
     const dest = {
         120: "profile",
         126: "scenario-list",
         170: "settings",
-        191: "party-settings",
         176: "textures",
         136: "forget",
         205: "assign",
@@ -484,12 +360,7 @@ function activate(group) {
     }
     if (action === "yes") {
         const { key } = p;
-        const next = s.next;
         back();
-        if (key === "discard" && p.id === 108) {
-            s.changed = false;
-            return next === undefined ? back() : partyRow(next);
-        }
         if (key === "exit") {
             return openPage("idle", true);
         }
@@ -501,13 +372,6 @@ function activate(group) {
     }
     if (action === "bot") {
         return openPage(s.idle || s.name === "Mira" ? "bot" : "bot-live");
-    }
-    if (action === "party") {
-        return partyRow(i);
-    }
-    if (action === "link") {
-        s.link = i;
-        refreshLeaders();
     }
     if (action === "texture") {
         s.texture = i;

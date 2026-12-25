@@ -141,8 +141,19 @@ pub struct Nearby {
     pub distance: u64,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct Observation {
+    pub incarnation: u32,
+    pub revision: u32,
+    pub position: Position,
+    pub at: Instant,
+}
+
 #[derive(Default)]
 pub struct Team {
+    pub(crate) observed: BTreeMap<u32, Observation>,
+    peers: Vec<(Weak<Watch>, u32)>,
+    pub creation_result: Option<(u32, u32)>,
     pub position: Option<Position>,
     pub roles: BTreeSet<&'static str>,
     pub formation: Formation,
@@ -167,7 +178,81 @@ impl Team {
     }
 }
 
+fn matching_party(a: &Heartbeat, b: &Heartbeat) -> bool {
+    let (
+        Party::Active {
+            members: left,
+            leader,
+            ..
+        },
+        Party::Active {
+            members: right,
+            leader: other,
+            ..
+        },
+    ) = (&a.party, &b.party)
+    else {
+        return false;
+    };
+    a.own != b.own
+        && !a.dead
+        && !b.dead
+        && leader == other
+        && left.iter().any(|m| m.id == a.own)
+        && left.iter().any(|m| m.id == b.own)
+        && left
+            .iter()
+            .map(|m| (m.id, &m.name))
+            .eq(right.iter().map(|m| (m.id, &m.name)))
+}
+
 impl Watch {
+    // Читаем только прямые наблюдения. Никогда не удерживаем два замка Team одновременно.
+    pub(crate) fn witnessed_position(
+        &self,
+        own: u32,
+        generation: u32,
+        after: Instant,
+        now: Instant,
+    ) -> Option<Position> {
+        let current = self.latest()?;
+        if current.own != own || current.generation != generation {
+            return None;
+        }
+        let peers = self.team.lock().unwrap().peers.clone();
+        let mut result = None;
+        for (weak, expected) in peers {
+            let Some(peer) = weak.upgrade() else { continue };
+            let Some(h) = peer.latest() else { continue };
+            if h.generation != expected
+                || !matching_party(&current, &h)
+                || now.saturating_duration_since(h.at) >= Duration::from_secs(3)
+                || peer.cancel.load(Ordering::Acquire)
+                || peer.recovering.load(Ordering::Acquire)
+                || peer.disconnected.load(Ordering::Acquire)
+                || peer.paused.load(Ordering::Acquire)
+            {
+                continue;
+            }
+            let team = peer.team.lock().unwrap();
+            let Some(report) = team.observed.get(&own) else {
+                continue;
+            };
+            if team.generation != Some(expected)
+                || report.at <= after
+                || report.at > now
+                || now.duration_since(report.at) >= Duration::from_secs(3)
+            {
+                continue;
+            }
+            if result.is_some_and(|point| point != report.position) {
+                return None;
+            }
+            result = Some(report.position);
+        }
+        result
+    }
+
     pub fn change_formation(&self, generation: u32, shown: &Formation, next: Formation) -> bool {
         let context = self.context.lock().unwrap();
         let mut team = self.team.lock().unwrap();
@@ -216,6 +301,36 @@ impl Watch {
 }
 
 impl Registry {
+    pub fn link_party_observers(&self, now: Instant) {
+        let live = self
+            .0
+            .values()
+            .filter_map(|entry| {
+                let h = entry.snapshot(now).1?;
+                let Party::Active { members, .. } = &h.party else {
+                    return None;
+                };
+                members
+                    .iter()
+                    .any(|m| m.id == h.own && m.name.eq_ignore_ascii_case(&entry.profile.character))
+                    .then_some((entry, h))
+            })
+            .collect::<Vec<_>>();
+        for (entry, current) in &live {
+            let mut team = entry.watch.team.lock().unwrap();
+            team.peers.clear();
+            if team.generation != Some(current.generation) || !team.formation.assigned() {
+                continue;
+            }
+            for (peer, other) in &live {
+                if entry.profile.world == peer.profile.world && matching_party(current, other) {
+                    team.peers
+                        .push((std::sync::Arc::downgrade(&peer.watch), other.generation));
+                }
+            }
+        }
+    }
+
     pub fn regroup(
         &self,
         anchor_id: i64,
@@ -476,6 +591,38 @@ mod tests {
             team.movement = true;
             team.visible.insert(1, actor(1));
         }
+        let follower = &registry.0[&2].watch;
+        follower
+            .team
+            .lock()
+            .unwrap()
+            .formation
+            .leaders
+            .push(actor(1));
+        let leader = &registry.0[&1].watch;
+        let now = Instant::now();
+        let start = now - Duration::from_secs(1);
+        leader.team.lock().unwrap().observed.insert(
+            2,
+            Observation {
+                incarnation: 1,
+                revision: 1,
+                position: [50; 3],
+                at: now,
+            },
+        );
+        registry.link_party_observers(now);
+        assert_eq!(follower.witnessed_position(2, 1, start, now), Some([50; 3]));
+        assert_eq!(follower.witnessed_position(2, 1, now, now), None);
+        assert_eq!(
+            follower.witnessed_position(2, 1, start, now + Duration::from_secs(3)),
+            None
+        );
+        assert_eq!(follower.witnessed_position(3, 1, start, now), None);
+        leader.report(sample(1));
+        assert_eq!(follower.witnessed_position(2, 1, start, now), None);
+        leader.report(snapshots[0].clone());
+        follower.team.lock().unwrap().formation = Formation::default();
         let members = [
             (2, snapshots[1].clone(), actor(1)),
             (3, snapshots[2].clone(), actor(1)),

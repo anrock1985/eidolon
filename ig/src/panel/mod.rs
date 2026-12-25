@@ -6,11 +6,13 @@ use std::time::Instant;
 
 #[cfg(any(test, windows))]
 mod artwork;
+#[cfg(windows)]
 mod desktop;
+#[cfg(any(test, windows))]
 mod desktop_party;
-mod sandbox;
-pub use sandbox::preview;
 mod following;
+#[cfg(windows)]
+mod party_controls;
 mod party_setup;
 mod people;
 mod profession;
@@ -20,6 +22,8 @@ mod splitter;
 mod startup;
 #[cfg(windows)]
 mod windows;
+#[cfg(any(test, windows))]
+mod workers;
 #[cfg(windows)]
 pub use windows::{open, startup_error};
 
@@ -586,6 +590,10 @@ mod tests {
             .collect()
     }
     fn heartbeat(own: u32) -> Heartbeat {
+        party_heartbeat(own, 3)
+    }
+
+    fn party_heartbeat(own: u32, size: u32) -> Heartbeat {
         Heartbeat {
             at: Instant::now(),
             session: own,
@@ -598,7 +606,7 @@ mod tests {
             party: Party::Active {
                 leader: 3,
                 distribution: 1,
-                members: (1..=3)
+                members: (1..=size)
                     .map(|id| Member {
                         id,
                         name: format!("Player{id}"),
@@ -615,6 +623,54 @@ mod tests {
             },
         }
     }
+
+    #[test]
+    fn nine_members_keep_selection_when_leader_disconnects() {
+        let template = profiles().remove(0);
+        let mut registry = Registry::default();
+        let mut profiles = Vec::new();
+        for own in 1..=9 {
+            let profile = Profile {
+                id: i64::from(own),
+                account: i64::from(own),
+                character: format!("Player{own}"),
+                ..template.clone()
+            };
+            registry
+                .reserve(&profile, Default::default())
+                .unwrap()
+                .report(party_heartbeat(own, 9));
+            profiles.push(profile);
+        }
+
+        let mut view = View::default();
+        view.refresh(&profiles, &registry, Instant::now());
+        let leader = view.rows.iter().find(|row| row.leader).unwrap();
+        assert_eq!(leader.id, Some(3));
+        view.selected = leader.id;
+        assert_eq!(
+            view.rows
+                .iter()
+                .filter(|row| row.marker == Marker::Connected)
+                .count(),
+            9
+        );
+
+        registry.0[&3]
+            .watch
+            .disconnected
+            .store(true, std::sync::atomic::Ordering::Release);
+        view.refresh(&profiles, &registry, Instant::now());
+        assert_eq!(view.selected, Some(3));
+        let mut rows = view.rows.iter().filter(|row| row.text == "Player3");
+        let selected = rows.next().unwrap();
+        assert_eq!(selected.id, view.selected);
+        assert_eq!(selected.badge, Badge::BrokenLink);
+        assert_eq!(selected.marker, Marker::Failed);
+        assert!(!selected.leader);
+        assert!(rows.next().is_none());
+    }
+
     #[test]
     fn stale_group_menu_and_unconfirmed_leave_cannot_send_again() {
         use crate::sessions::GameAction;

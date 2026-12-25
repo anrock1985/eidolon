@@ -1,4 +1,4 @@
-//! Общая панель. Виджеты читают снимок, а владельцу сессии возвращают одно намерение.
+//! Панель Windows. Виджеты читают снимок, а владельцу сессии возвращают одно намерение.
 use super::desktop_party::Draft;
 use super::splitter::Splitter;
 use super::{
@@ -20,6 +20,13 @@ const FEEDS: [Color32; 3] = [
     Color32::from_rgb(47, 134, 211),
 ];
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PartyMenu {
+    Actor,
+    Group,
+    Launch,
+}
+
 pub(super) enum Command {
     New,
     Edit,
@@ -32,17 +39,19 @@ pub(super) enum Command {
     Scenarios,
     Settings,
     PartySaved,
-    Actions,
+    Group(Box<super::party_controls::Action>),
+    Actions(PartyMenu),
+    SaveRejected(&'static str),
     Close,
 }
 
 pub(super) struct Workspace<'a> {
     pub view: &'a mut View,
     pub profiles: &'a [Profile],
+    pub assembly: &'a crate::sessions::assembly::Assembly,
     pub registry: &'a Registry,
     pub store: &'a Store,
     pub splitter: &'a mut Splitter,
-    pub simulation: bool,
 }
 
 #[derive(Default, PartialEq)]
@@ -172,7 +181,6 @@ pub(super) fn run(title: &str, draw: Box<Draw<'_>>) -> Result<(), String> {
 }
 
 impl Desktop {
-    #[cfg(windows)]
     pub(super) fn reset_icons(&mut self) {
         self.classes.clear();
     }
@@ -276,10 +284,7 @@ impl Desktop {
             .and_then(|id| profession::find(id.into()).map(|class| (id, class)))
         {
             let icon = self.classes.entry(id).or_insert_with(|| {
-                #[cfg(windows)]
                 let pixels = super::artwork::pixels(id, 0xfafeff).unwrap_or(class.pixels);
-                #[cfg(not(windows))]
-                let pixels = class.pixels;
                 let image = ColorImage {
                     size: [16, 16],
                     pixels: pixels
@@ -357,7 +362,7 @@ impl Desktop {
             .values()
             .filter(|a| a.result.is_none())
             .count();
-        let tools = data.simulation || running == 0;
+        let tools = running == 0;
         let locked = self.draft.as_ref().is_some_and(Draft::dirty);
         TopBottomPanel::top("toolbar").show(ctx, |ui| {
             ui.horizontal(|ui| {
@@ -380,9 +385,6 @@ impl Desktop {
                         ui.close_menu();
                     }
                 });
-                if data.simulation {
-                    ui.label(RichText::new("Симуляция").color(TEAL).small());
-                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let settings = ui.add_enabled(tools, Button::new("⚙").frame(false));
                     settings.widget_info(|| {
@@ -403,7 +405,12 @@ impl Desktop {
                     if ui.small_button("×").clicked() {
                         self.notice.clear();
                     }
-                    ui.colored_label(Color32::from_rgb(165, 69, 45), &self.notice);
+                    let color = if self.notice == "Настройки сохранены" {
+                        TEAL
+                    } else {
+                        Color32::from_rgb(165, 69, 45)
+                    };
+                    ui.colored_label(color, &self.notice);
                 });
             }
             ui.horizontal(|ui| {
@@ -412,11 +419,7 @@ impl Desktop {
                     data.profiles.len()
                 ));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.small(if data.simulation {
-                        "Локальные данные · без игры"
-                    } else {
-                        "Interlude   /   LS ×10"
-                    });
+                    ui.small("Interlude   /   LS ×10");
                 });
             });
         });
@@ -675,11 +678,33 @@ impl Desktop {
                             match draft.show(ui, &data, profile) {
                                 Ok(Some(action)) => {
                                     command = Some(action);
-                                    self.draft = None;
-                                    self.notice.clear();
+                                    if !matches!(command, Some(Command::Group(_))) {
+                                        self.draft = None;
+                                    }
+                                    self.notice = if matches!(command, Some(Command::PartySaved)) {
+                                        "Настройки сохранены".into()
+                                    } else {
+                                        String::new()
+                                    };
                                 }
-                                Ok(None) => {}
-                                Err(error) => self.notice = error,
+                                Ok(None) => {
+                                    if (draft.dirty() && self.notice == "Настройки сохранены")
+                                        || (locked && !draft.dirty())
+                                    {
+                                        self.notice.clear();
+                                    }
+                                }
+                                Err(error) => {
+                                    let reason = if error.contains("цикл") {
+                                        "cycle"
+                                    } else if error.starts_with("ERR-IG-022") {
+                                        "conflict"
+                                    } else {
+                                        "validation_or_storage"
+                                    };
+                                    self.notice = error;
+                                    command = Some(Command::SaveRejected(reason));
+                                }
                             }
                         }
                     }
@@ -688,7 +713,7 @@ impl Desktop {
         });
         if matches!(
             command,
-            Some(Command::New | Command::Remove | Command::Edit | Command::Actions)
+            Some(Command::New | Command::Remove | Command::Edit | Command::Actions(_))
         ) {
             self.draft = None;
         }

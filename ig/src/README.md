@@ -8,7 +8,7 @@
 | Проверки подтверждения движения и выбора цели | [Исполнитель](ig_api/step.rs) |
 | Реестр персонажей LS | [Профили](profiles/README.md) |
 | Резервирование аккаунтов и состояние попыток | [Сессии](sessions/README.md) |
-| Запуск панели | [Windows](release_menu/README.md) · [Локальная симуляция](panel/sandbox.rs) · [Общий экран](panel/desktop.rs) |
+| Запуск панели Windows | [Проверка комплекта](release_menu/README.md) · [Главное окно](panel/desktop.rs) · [Обработка команд](panel/desktop_windows.rs) |
 | Вход в игру | [release_login](release_login/README.md) |
 | Вывод и дочерние процессы | [console](console/README.md) |
 | Проверка состава поставки | [integrity](integrity/README.md) |

@@ -53,6 +53,30 @@ pub(super) struct Picker<'a> {
 }
 
 impl Picker<'_> {
+    // Смена игрового лидера не отменяет сохранённые связи следования.
+    fn follows_actor(&self, candidate: i64) -> bool {
+        let mut pending = vec![candidate];
+        let mut seen = std::collections::BTreeSet::new();
+        while let Some(id) = pending.pop() {
+            if id == self.actor.id {
+                return true;
+            }
+            if !seen.insert(id) {
+                continue;
+            }
+            if let Some(route) = self
+                .profiles
+                .iter()
+                .zip(self.saved)
+                .find(|(profile, _)| profile.id == id)
+                .and_then(|(_, settings)| settings.route.as_ref())
+            {
+                pending.extend(route.links.iter().map(|link| link.leader));
+            }
+        }
+        false
+    }
+
     pub fn choices(&self, purpose: Purpose, visible: &[Nearby]) -> Vec<Choice> {
         let mut rows = BTreeMap::new();
         for p in self
@@ -71,6 +95,8 @@ impl Picker<'_> {
             if purpose != Purpose::Trust && !selected {
                 if p.account == self.actor.account {
                     blocked = Some("тот же аккаунт".into());
+                } else if purpose == Purpose::Follow && self.follows_actor(p.id) {
+                    blocked = Some(format!("цикл · уже следует за {}", self.actor.character));
                 } else if purpose == Purpose::Invite {
                     if let Some(leader) =
                         owner(self.profiles, self.saved, p.id).filter(|o| o.id != self.actor.id)
@@ -156,6 +182,14 @@ mod tests {
         let mut saved = vec![Settings::default(); 5];
         saved[1].leader = true;
         saved[1].invitees = vec![3];
+        for (index, leader) in [(1, 1), (4, 2)] {
+            let mut route = crate::panel::party_setup::blank_route();
+            route.links.push(crate::profiles::routes::Link {
+                leader,
+                range: None,
+            });
+            saved[index].route = Some(route);
+        }
         let visible = [
             ("Guest", 10),
             ("P4", 30),
@@ -191,5 +225,8 @@ mod tests {
         let leaders = picker.choices(Purpose::Follow, &visible);
         assert_eq!(leaders.len(), 4);
         assert!(leaders[0].blocked.is_none());
+        for row in &leaders[2..] {
+            assert!(row.label().contains("цикл"));
+        }
     }
 }

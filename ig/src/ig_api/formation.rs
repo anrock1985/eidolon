@@ -16,7 +16,7 @@ pub(super) struct Planner {
     nav: Option<Navigator>,
     tracking: Tracking,
     last: Option<(Formation, Vec<Position>)>,
-    waiting_for_position: bool,
+    wait_reason: Option<&'static str>,
     pub(super) selection: Option<Actor>,
 }
 
@@ -57,6 +57,7 @@ impl Planner {
         &mut self,
         world: &WorldSnapshot,
         session: &Session,
+        from: Position,
         goals: &[Position],
         bands: &[(u32, u32)],
         record: &mut impl FnMut(&str) -> Result<(), String>,
@@ -67,7 +68,6 @@ impl Planner {
         let nav = self.nav.as_mut().unwrap();
         nav.poll_doors(record)?;
         nav.update_actors(crate::ig_api::live_actions::obstacles(world, 0));
-        let from = world.own.position;
         for mut goal in candidates(from, goals, bands).into_iter().take(6) {
             let Some(z) = nav.nearest_height(goal)? else {
                 continue;
@@ -120,6 +120,7 @@ impl Trial {
         watch: &Watch,
         world: &WorldSnapshot,
         details: &Details,
+        sampled: Instant,
         tick_ms: u64,
         movement: bool,
     ) {
@@ -143,6 +144,7 @@ impl Trial {
         team.position = team.movement.then_some(world.own.position);
         team.nearby.clone_from(&details.nearby);
         team.visible.clear();
+        let previous = std::mem::take(&mut team.observed);
         self.formation.tracking.positions.clear();
         for actor in &world.actors {
             if actor.id == world.own.id || actor.dead || !matches!(actor.kind, 1 | 2) {
@@ -167,8 +169,27 @@ impl Trial {
                 && tick_ms
                     .checked_sub(stamp.tick_ms)
                     .is_some_and(|age| age < 3000)
-                && team.formation.leaders.contains(&key)
             {
+                let age = Duration::from_millis(tick_ms - stamp.tick_ms);
+                // Повторный снимок той же ревизии не продлевает срок подтверждения.
+                if let Some(old) = previous.get(&actor.id).filter(|old| {
+                    old.incarnation == stamp.incarnation && old.revision == stamp.revision
+                }) {
+                    team.observed.insert(actor.id, *old);
+                } else if let Some(at) = sampled.checked_sub(age) {
+                    team.observed.insert(
+                        actor.id,
+                        crate::sessions::team::Observation {
+                            incarnation: stamp.incarnation,
+                            revision: stamp.revision,
+                            position: actor.position,
+                            at,
+                        },
+                    );
+                }
+                if !team.formation.leaders.contains(&key) {
+                    continue;
+                }
                 self.formation
                     .tracking
                     .positions
@@ -246,11 +267,23 @@ impl Trial {
         // Координаты могут устареть, пока мы заканчиваем уже проверенный отрезок.
         // До новой позиции не строим следующий, но и не включаем операторскую паузу.
         let waiting = plan.assigned() && goals.is_none();
-        if self.formation.waiting_for_position != waiting {
-            self.formation.waiting_for_position = waiting;
+        let fresh = self.formation.tracking.positions.len();
+        let reason = if !waiting {
+            None
+        } else if !enabled {
+            Some("movement_unavailable")
+        } else if plan.leaders.iter().any(|&actor| !visible(actor)) {
+            Some("leader_not_visible")
+        } else if plan.reserve && fresh > 0 {
+            Some("reserve_delay")
+        } else {
+            Some("position_stale")
+        };
+        if self.formation.wait_reason != reason {
+            self.formation.wait_reason = reason;
             record(&format!(
-                "event=team_position waiting={waiting} movement={enabled} leaders={} fresh={} moving={}",
-                plan.leaders.len(), self.formation.tracking.positions.len(), self.following
+                "event=team_position waiting={waiting} movement={enabled} leaders={} fresh={fresh} moving={} reason={} regroup={}",
+                plan.leaders.len(), self.following, reason.unwrap_or("none"), plan.regroup
             ))?;
         }
         if self.following
@@ -296,10 +329,20 @@ impl Trial {
             return Ok(None);
         }
         let Some(goals) = goals else {
-            *watch.action.lock().unwrap() = "Следование · ожидание свежей позиции ведущего.".into();
+            let message = match reason {
+                Some("movement_unavailable") => {
+                    "Нет подтверждённой позиции персонажа или поддержки движения."
+                }
+                Some("leader_not_visible") => {
+                    "Ведущий не виден. Проверьте расстояние и выбор ведущего."
+                }
+                Some("reserve_delay") => "Ожидание переключения на резервного ведущего.",
+                _ => "Нет свежих координат. Переместите ведущего в поле зрения ведомого.",
+            };
+            *watch.action.lock().unwrap() = message.into();
             return Ok(None);
         };
-        let from = world.own.position;
+        let from = self.follow_origin(world);
         if plan.outside_station(from) {
             let mut team = watch.team.lock().unwrap();
             if team.formation == plan {
@@ -334,7 +377,7 @@ impl Trial {
         }
         let point = self
             .formation
-            .segment(world, session, &goals, &bands, record)
+            .segment(world, session, from, &goals, &bands, record)
             .and_then(|to| {
                 if h.at.elapsed() >= Duration::from_secs(3) {
                     return Err(
@@ -360,6 +403,7 @@ impl Trial {
         if !watch.reserve_segment(&plan) {
             return Ok(None);
         }
+        *watch.action.lock().unwrap() = "Движение · ожидаем подтверждение отрезка.".into();
         self.formation.last = Some((plan, goals));
         self.following = true;
         self.started = Some(Instant::now());
@@ -547,7 +591,7 @@ mod tests {
             to: [240, 0, 0],
             before: 9,
         };
-        trial.observe_team(&watch, &world, &details, 3500, true);
+        trial.observe_team(&watch, &world, &details, Instant::now(), 3500, true);
         let mut events = Vec::new();
         for _ in 0..2 {
             assert!(trial
@@ -562,7 +606,7 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert!(events[0].contains("waiting=true"));
         world.actors.clear();
-        trial.observe_team(&watch, &world, &details, 3600, true);
+        trial.observe_team(&watch, &world, &details, Instant::now(), 3600, true);
         let stop = trial
             .team_tick(&watch, &world, &session, &mut |_| Ok(()))
             .unwrap();
@@ -606,10 +650,10 @@ mod tests {
             },
         );
         watch.team.lock().unwrap().formation.leaders.push(leader(2));
-        trial.observe_team(&watch, &world, &details, 500, true);
+        trial.observe_team(&watch, &world, &details, Instant::now(), 500, true);
         assert_eq!(trial.formation.tracking.positions[&2], [400, 0, 0]);
         world.revision += 1;
-        trial.observe_team(&watch, &world, &details, 3500, true);
+        trial.observe_team(&watch, &world, &details, Instant::now(), 3500, true);
         assert!(trial.formation.tracking.positions.is_empty());
         let mut before = Heartbeat {
             at: Instant::now(),
@@ -632,7 +676,7 @@ mod tests {
                 requested: Instant::now()
             }));
             details.positions.get_mut(&2).unwrap().incarnation = incarnation;
-            trial.observe_team(&watch, &world, &details, 3501, true);
+            trial.observe_team(&watch, &world, &details, Instant::now(), 3501, true);
             before.at = Instant::now();
             watch.report(before.clone());
             let sent = trial
@@ -641,7 +685,7 @@ mod tests {
             if incarnation == 8 {
                 assert!(sent.is_none());
                 details.positions.get_mut(&2).unwrap().incarnation = 7;
-                trial.observe_team(&watch, &world, &details, 3502, true);
+                trial.observe_team(&watch, &world, &details, Instant::now(), 3502, true);
             } else {
                 assert_eq!(sent, Some((6, 2u32.to_le_bytes().to_vec())));
                 world.target_id = 2;

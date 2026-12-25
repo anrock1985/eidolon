@@ -611,6 +611,11 @@ impl Orders {
             for (profile, sample, plan) in followers {
                 let accepted = panel.registry.stop_following(*profile, sample, plan, now);
                 skipped += usize::from(!accepted);
+                if accepted {
+                    if let Some(entry) = panel.registry.0.get(profile) {
+                        *entry.watch.action.lock().unwrap() = "Назначение движения снято.".into();
+                    }
+                }
                 panel.log.record(format_args!(
                     "event=group_follow_stop profile_id={profile} accepted={accepted}"
                 ))?;
@@ -737,6 +742,8 @@ impl Orders {
                             return Err(changed.into());
                         }
                         team.formation = plan;
+                        drop(team);
+                        *watch.action.lock().unwrap() = "Проверяем позиции ведущих.".into();
                         "route_restored"
                     }
                     _ => {

@@ -16,7 +16,8 @@
 |---|---|
 | Схемы приложения | [`docs/architecture/diagrams`](docs/architecture/diagrams/INVARIANTS.md) |
 | Синхронизация справочника | [`docs/protocol`](docs/protocol/INVARIANTS.md) |
-| Схемы интерфейсов | [`docs/protocol/client-reference/diagrams`](docs/protocol/client-reference/diagrams/INVARIANTS.md) |
+| Схемы интерфейсов | [`docs/protocol/client-reference`](docs/protocol/client-reference/INVARIANTS.md) |
+| Схемы наблюдений в клиенте | [`docs/protocol/client-reference/diagrams`](docs/protocol/client-reference/diagrams/INVARIANTS.md) |
 | Публичный интерфейс IG | [`docs/protocol/ig-api/diagrams`](docs/protocol/ig-api/diagrams/INVARIANTS.md) |
 | Требования и обмен | [`docs/requirements`](docs/requirements/INVARIANTS.md) |
 | Схемы исследований Eidolon | [`docs/research/diagrams`](docs/research/diagrams/INVARIANTS.md) |
